@@ -792,54 +792,6 @@ defmodule CinderWeb.SettingsIndexersTest do
       {:ok, lv, _html} = live(conn, ~p"/settings")
       assert confirm?(lv, indexer.id, @question)
     end
-
-    # `IndexerState.passes_gate?/1` reads the whole list, so with one enabled indexer at a time
-    # it answers for that indexer alone, which the per-row check the Delete warning reads must
-    # match.
-    test "the per-row gate check IndexerState.passes?/1 matches passes_gate?/1 in every state" do
-      cases = [
-        usable: &record!(&1, [{:success, 0}]),
-        limit_backoff: &record!(&1, [{{:limit, at(600)}, 0}]),
-        limit_ended: &record!(&1, [{:success, -7_200}, {{:limit, nil}, -3_600}]),
-        failure_backoff: &record!(&1, [{:success, -60}, {:timeout, 0}]),
-        retry_due: &record!(&1, [{:success, -600}, {:timeout, -300}]),
-        rejected: &record!(&1, [{:success, -60}, {:rejected_credentials, 0}]),
-        not_supported: fn indexer ->
-          record!(indexer, [{:success, 0}])
-
-          {:ok, _row} =
-            Indexers.update(nil, indexer.id, indexer.lock_version, %{flaresolverr: true})
-        end,
-        never_checked: & &1,
-        disabled: &(&1 |> record!([{:success, 0}]) |> disable!()),
-        undecryptable: fn indexer ->
-          record!(indexer, [{:success, 0}])
-          undecryptable!(indexer)
-        end
-      ]
-
-      answers =
-        for {name, seed} <- cases do
-          indexer = indexer!(:newznab, "#{name}.example")
-          seed.(indexer)
-          row = entry(indexer.id)
-          gate = IndexerState.passes_gate?(@now)
-          answer = {name, IndexerState.passes?(row), gate, row.state}
-          :ok = Indexers.delete(nil, indexer.id)
-          answer
-        end
-
-      for {name, row_check, gate, _state} <- answers,
-          do: assert(row_check == gate, "#{name}")
-
-      gates =
-        Map.new(answers, fn {name, row_check, gate, state} -> {name, {row_check, gate, state}} end)
-
-      assert {true, true, {:usable, _at}} = gates.usable
-      assert {true, true, {:limit_backoff, _until}} = gates.limit_backoff
-      assert {false, false, :never_checked} = gates.never_checked
-      assert {false, false, {:not_supported, :flaresolverr}} = gates.not_supported
-    end
   end
 
   describe "forged events" do

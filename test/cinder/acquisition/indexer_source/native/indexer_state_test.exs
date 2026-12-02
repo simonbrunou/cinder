@@ -63,6 +63,33 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
     end
   end
 
+  describe "passes?/1" do
+    # One entry passes the gate when it is usable (rule 9, a definition code that is not red
+    # included) or in a running limit backoff. `passes_gate?/1` is true when some entry of the
+    # list passes.
+    test "answers for a sample entry of each state variant" do
+      for {state, expected} <- [
+            {:disabled, false},
+            {:undecryptable, false},
+            {{:not_supported, :flaresolverr}, false},
+            {{:definition_no_longer_loads, :not_utf8}, false},
+            {{:credentials_rejected, {:code, 101}}, false},
+            {{:limit_backoff, @now}, true},
+            {{:failure_backoff, @now, :timeout, 1}, false},
+            {{:retry_due, @now, :timeout, 1}, false},
+            # An ended limit with no success after it fails the gate until the next answer.
+            {{:retry_due, @now, :limit, 0}, false},
+            {{:usable, @now}, true},
+            {{:definition_update_held, :hosts, @now}, true},
+            {{:removed_upstream, @now}, true},
+            {{:replaced_by, "successor.yml", @now}, true},
+            {:never_checked, false}
+          ],
+          IndexerState.passes?(%{state: state}) != expected,
+          do: flunk("#{inspect(state)} is not #{expected}")
+    end
+  end
+
   describe "list/1" do
     test "lists every configured indexer, disabled and undecryptable included, as plain maps" do
       usenet = indexer!(:newznab, "nzb.example", %{priority: 1})
