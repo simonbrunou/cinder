@@ -67,12 +67,15 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
 
   ## Writes
 
-  `record/3` writes the row only when the answer, or a `config_version` reset the row had not
-  stored yet, changes a field other than the last success, or for a success when the stored last
-  success is missing, 15 minutes old or more, or not newer than the stored last failure. So a
-  clean search on a clean indexer usually writes nothing. It drops the answer of a request that
-  started under another `config_version` than the configured indexer has now, and the answer for
-  a deleted indexer.
+  `record/3` drops the answer of a request that started under another `config_version` than the
+  configured indexer has now, and the answer for a deleted indexer. A query error and a deadline
+  cut write nothing, not even a `config_version` reset the row has not stored yet (#1761). Any
+  other answer writes the row only when it, or such a reset, changes a field other than the last
+  success, or for a success when the stored last success is missing, 15 minutes old or more, or
+  not newer than the stored last failure. A pending reset changes `config_version`, so the next
+  write of such an answer, or of a Test (`record_test/3`), stores it; until then `read/1` applies
+  it for an indexer that carries the new `config_version`. So a clean search on a clean indexer
+  usually writes nothing.
   """
   use Ecto.Schema
 
@@ -479,6 +482,12 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     end
   end
 
+  # A query error and a deadline cut skip the row read, the reset and the write, so they store no
+  # pending `config_version` reset (#1761). Like every other answer, they answer `:dropped` when
+  # the indexer is gone or its `config_version` is no longer the one `indexer` carries.
+  defp outcome(indexer, {:query_error, _code}, _now), do: unchanged_or_dropped(indexer)
+  defp outcome(indexer, :deadline, _now), do: unchanged_or_dropped(indexer)
+
   defp outcome(indexer, answer, now) do
     case transitioned(indexer, answer, now) do
       {:ok, stored, changed} ->
@@ -488,6 +497,9 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
         :dropped
     end
   end
+
+  defp unchanged_or_dropped(%ConfiguredIndexer{id: id, config_version: started}),
+    do: if(current_version(id) == started, do: :unchanged, else: :dropped)
 
   # The stored row and the status after `answer`, from the row `indexer`'s `config_version`
   # resets, or `:dropped` when the indexer is gone or its `config_version` is no longer the one

@@ -617,6 +617,57 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
       assert IndexerStatus.record(indexer, :timeout, @now) == :dropped
       assert raw_row(indexer.id) == []
     end
+
+    test "a query error or a deadline cut after a config_version rise changes no column (#1761)" do
+      for answers <- [Enum.map([201, 200, 202, 203, 300], &{:query_error, &1}), [:deadline]] do
+        indexer = indexer!()
+        :written = IndexerStatus.record(indexer, :timeout, @now)
+        edited = moved!(indexer)
+        before = full_row(indexer.id)
+        assert [_row] = before
+
+        for answer <- answers do
+          assert {answer, recorded(edited, answer, at(5))} == {answer, {:unchanged, []}}
+          assert {answer, full_row(indexer.id)} == {answer, before}
+        end
+
+        # The control: a timeout writes the reset row, so the failure climbs from level 0.
+        assert {:written, [_write | _rest]} = recorded(edited, :timeout, at(10))
+        assert [[config_version, _backoff, level, _until, failures | _rest]] = raw_row(indexer.id)
+
+        assert {answers, config_version, level, failures} ==
+                 {answers, edited.config_version, 1, 1}
+      end
+    end
+
+    test "a query error or a deadline cut with no row, or with a current row, writes nothing" do
+      for answer <- [{:query_error, 201}, :deadline] do
+        indexer = indexer!()
+        assert {answer, recorded(indexer, answer, @now)} == {answer, {:unchanged, []}}
+        assert {answer, full_row(indexer.id)} == {answer, []}
+
+        :written = IndexerStatus.record(indexer, :timeout, @now)
+        before = full_row(indexer.id)
+        assert {answer, recorded(indexer, answer, at(5))} == {answer, {:unchanged, []}}
+        assert {answer, full_row(indexer.id)} == {answer, before}
+      end
+    end
+
+    test "a query error or a deadline cut of an edited-away or deleted indexer is dropped" do
+      for answer <- [{:query_error, 201}, :deadline] do
+        indexer = indexer!()
+        :written = IndexerStatus.record(indexer, :timeout, @now)
+        _edited = moved!(indexer)
+        before = full_row(indexer.id)
+
+        assert {answer, recorded(indexer, answer, at(5))} == {answer, {:dropped, []}}
+        assert {answer, full_row(indexer.id)} == {answer, before}
+
+        gone = indexer!()
+        :ok = Indexers.delete(nil, gone.id)
+        assert {answer, recorded(gone, answer, at(5))} == {answer, {:dropped, []}}
+      end
+    end
   end
 
   describe "record_test/3" do
@@ -675,6 +726,21 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
       assert raw_row(indexer.id) == before
     end
 
+    test "a query error after a config_version rise stores the reset row with the last Test" do
+      indexer = indexer!()
+      :written = IndexerStatus.record(indexer, :timeout, @now)
+      edited = moved!(indexer)
+
+      last_test = %{outcome: {:query_error, 201}, at: ~U[2026-11-26 12:00:30Z]}
+
+      assert IndexerStatus.record_test(edited, {:query_error, 201}, at(30)) ==
+               {:written, last_test}
+
+      assert [[config_version, backoff, level | _rest]] = raw_row(indexer.id)
+      assert {config_version, backoff, level} == {edited.config_version, "none", 0}
+      assert IndexerStatus.last_test(Repo.get(IndexerStatus, indexer.id)) == last_test
+    end
+
     test "a search's write afterwards keeps the last Test" do
       indexer = indexer!()
       {:written, _last_test} = IndexerStatus.record_test(indexer, :test_success, @now)
@@ -716,6 +782,59 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
   end
 
   defp last_success(indexer), do: IndexerStatus.read([indexer])[indexer.id].last_success_at
+
+  # `indexer` after an edit of its base URL, which raises its `config_version`.
+  defp moved!(indexer) do
+    {:ok, edited} =
+      Indexers.update(nil, indexer.id, indexer.lock_version, %{base_url: "https://moved.example"})
+
+    assert edited.config_version == indexer.config_version + 1
+    edited
+  end
+
+  # `record/3`'s answer, and each INSERT, UPDATE or DELETE on the status table that this process
+  # sent during it, so a test sees a write that leaves every column as it was. The handler runs
+  # in the process that sends the query and keeps this process's own, since an async test
+  # beside it writes the same table.
+  defp recorded(indexer, answer, now) do
+    ref = make_ref()
+    test = self()
+
+    :telemetry.attach(
+      ref,
+      [:cinder, :repo, :query],
+      fn _event, _measurements, %{query: query}, _config ->
+        if self() == test and status_write?(query), do: send(test, {ref, query})
+      end,
+      nil
+    )
+
+    try do
+      result = IndexerStatus.record(indexer, answer, now)
+      {result, drain_writes(ref)}
+    after
+      :telemetry.detach(ref)
+    end
+  end
+
+  defp status_write?(query),
+    do: query =~ ~r/^\s*(INSERT|UPDATE|DELETE)\b/i and query =~ "native_indexer_status"
+
+  defp drain_writes(ref) do
+    receive do
+      {^ref, query} -> [query | drain_writes(ref)]
+    after
+      0 -> []
+    end
+  end
+
+  # Every column of the row, `SELECT *`, the last Test and the last partial included.
+  defp full_row(id) do
+    %{rows: rows} =
+      Repo.query!("SELECT * FROM native_indexer_status WHERE configured_indexer_id = ?", [id])
+
+    rows
+  end
 
   # The row as SQLite stores it, every column in table order.
   defp raw_row(id) do
