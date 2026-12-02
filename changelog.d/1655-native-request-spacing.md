@@ -8,7 +8,7 @@
   that process dies. The next request to that indexer starts at least 2 s after the previous one
   ended. The one retry that `Indexer.request/3` gives an HTTP 502, 503, 504 or 408 is sent inside
   the same hold, `retry_delay_ms` (2 s) after the first answer, when the deadline leaves more time
-  than that. A request granted the slot reads
+  than that and a parity run's request budget allows it. A request granted the slot reads
   the backoff state again before it is sent, so one queued behind a failure or a credentials
   rejection sends nothing and reports that backoff or rejection. The manual-search panels run
   their search inside `IndexerSource.interactive/1`, so their requests are granted before every

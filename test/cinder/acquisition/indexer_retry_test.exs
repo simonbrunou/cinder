@@ -1,8 +1,12 @@
 defmodule Cinder.Acquisition.IndexerRetryTest do
   # The one retry of `Cinder.Acquisition.Indexer.request/3` (#1654, #1619 point 2): HTTP 502, 503,
   # 504 and 408 get one more request after 2 s, inside the search deadline, and only the retry's
-  # answer counts. Not async: the retry delay is `Cinder.Acquisition.Indexer`'s global config,
-  # which `config/test.exs` shortens and the 2 s case unsets.
+  # answer counts. With `retry: false`, or a parity run's budget that refuses the send, none is
+  # sent (`request/3`'s doc), and none for a first answer the caller's `keep:` takes as it is: a
+  # Cardigann challenge (#1682), and a Newznab or Torznab `<error>` answer of rejected
+  # credentials or a limit, which `newznab_retry_test.exs` covers (#1759). Not async: the retry
+  # delay is `Cinder.Acquisition.Indexer`'s global config, which `config/test.exs` shortens and
+  # the 2 s case unsets.
   use ExUnit.Case, async: false
 
   alias Cinder.Acquisition.Indexer

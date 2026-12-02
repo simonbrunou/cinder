@@ -22,8 +22,8 @@ defmodule Cinder.Acquisition.Indexer do
   ## Requests
 
   Every adapter request goes through `request/3`, which gives it the smaller of its own timeout
-  and the time left before the search deadline in `t:context/0`, and one retry after an HTTP 502,
-  503, 504 or 408.
+  and the time left before the search deadline in `t:context/0`, and at most one retry after an
+  HTTP 502, 503, 504 or 408. `request/3`'s doc says when that retry is sent.
 
   Every search request and caps fetch runs inside `leased/4`, which holds the indexer's slot of
   `Cinder.Acquisition.IndexerSource.Native.Lease` while the adapter sends the request and records
@@ -121,7 +121,8 @@ defmodule Cinder.Acquisition.Indexer do
   @request_timeout_ms 30_000
   @max_response_bytes 4 * 1024 * 1024
 
-  # #1619 point 2: these statuses get one retry before the answer counts.
+  # #1619 point 2: these statuses can get one retry before the answer counts. `request/3`'s doc
+  # says when: `retry: false`, `keep:` (#1682, #1759), the deadline and a budget can stop it.
   @retry_statuses [502, 503, 504, 408]
 
   @doc """
@@ -179,10 +180,11 @@ defmodule Cinder.Acquisition.Indexer do
   refuses is never sent and answers `{:error, :deadline}`, as a send with no time left does: an
   adapter reads it as the cut it already handles, and records nothing for it.
 
-  An HTTP 502, 503, 504 or 408 answer gets one retry, sent `retry_delay_ms` after it (2 s unless
-  `config :cinder, #{inspect(__MODULE__)}` sets it), and the retry's answer is the answer. When
-  that delay is not shorter than the time left before the deadline, the retry is never sent and
-  the request answers `{:error, :deadline}`. No other answer is retried.
+  Unless `retry: false` or `keep:` (below) declines it, an HTTP 502, 503, 504 or 408 answer gets
+  one retry, sent `retry_delay_ms` after it (2 s unless `config :cinder, #{inspect(__MODULE__)}`
+  sets it), and the retry's answer is the answer. When that delay is not shorter than the time
+  left before the deadline, the retry is never sent and the request answers `{:error,
+  :deadline}`. No other status is retried.
 
   Answers `{:ok, response}` or `{:error, tag}`, a closed tag that never carries a URL, a header or
   a body:
@@ -203,8 +205,11 @@ defmodule Cinder.Acquisition.Indexer do
   `Cinder.Download.Client.DownloadCheck` (#1672).
 
   With `retry: false` no answer is retried: a Cardigann grab's requests (#1672). With `keep:`, a
-  function of the response, an answer it is true for is not retried either: a Cardigann
-  request's Cloudflare challenge (#1682), which a resend after 2 s meets again.
+  function of the first response, an answer it is true for is not retried either: a Cardigann
+  request's Cloudflare challenge (#1682), which a resend after 2 s meets again, and a Newznab or
+  Torznab `<error>` answer of rejected credentials or a limit
+  (`Cinder.Acquisition.Indexer.NewznabAnswer.final?/2`, #1759), where a resend is one more
+  request to an indexer that has rejected the key or reported a limit.
 
   With `redact_path: true` the request's URL path stays out of `Cinder.HTTPPolicy`'s request
   telemetry (`Cinder.HTTPPolicy.redact_path/1`): a Cardigann path can hold a setting's value.

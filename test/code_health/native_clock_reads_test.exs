@@ -54,6 +54,7 @@ defmodule Cinder.CodeHealth.NativeClockReadsTest do
   @clock_takers [
     {NewznabAnswer, :classify, 4},
     {NewznabAnswer, :classify_caps, 4},
+    {NewznabAnswer, :final?, 2},
     {NewznabAnswer, :limit_until, 2},
     {NewznabAnswer, :read, 2},
     {NewznabAnswer, :read_caps, 2},

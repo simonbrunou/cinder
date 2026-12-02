@@ -25,8 +25,11 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
   - `{[], {:failed, reason}}` when the caps could not be read, `reason` the fetch's class read
     through `Cinder.Acquisition.Indexer.NewznabAnswer.reason/1`.
   - Otherwise it sends the planned requests one after another, id-scoped first, each once (plus
-    the one retry `Cinder.Acquisition.Indexer.request/3` gives an HTTP 502, 503, 504 or 408),
-    with no `limit` or `offset`. Each answer is read by
+    the one retry `Cinder.Acquisition.Indexer.request/3` can give an HTTP 502, 503, 504 or 408,
+    when its doc's deadline and budget allow it),
+    with no `limit` or `offset`. The caps fetch, each search request and the Test's two
+    requests skip that retry when the first answer is an `<error>` answer of rejected
+    credentials or a limit (`NewznabAnswer.final?/2`, #1759). Each answer is read by
     `Cinder.Acquisition.Indexer.NewznabAnswer.read/2` and its items by
     `Cinder.Acquisition.Indexer.Newznab.Items.rows/2`, every row tagged with its request's query
     origin. A `{:query_error, code}` answer fails that query only: the next one is
@@ -251,7 +254,7 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
   # One `t=caps` request and its answer read, recording nothing: `{:ok, caps, now}` or
   # `{:error, class, now}`, `now` read once the answer came in.
   defp caps_answer(indexer, context) do
-    response = Indexer.request(context, request_options(indexer, t: "caps"), raw_body: true)
+    response = request_indexer(context, request_options(indexer, t: "caps"))
     now = now()
 
     response
@@ -282,9 +285,11 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
      an empty one included, is a pass.
 
   Each request holds the indexer's slot in `context`'s class (`Indexer.leased/4`, with no gate),
-  and `Indexer.request/3` gives each one its one retry after an HTTP 502, 503, 504 or 408. The
-  request that settles the Test calls `record` once, before its slot frees: a failed caps fetch
-  with its class or tag, else the search with `:test_success` for a pass or its class or tag.
+  and `Indexer.request/3` can give each one its one retry after an HTTP 502, 503, 504 or 408,
+  under the same rules as a search request: the moduledoc's `keep:` skip (#1759), and the
+  deadline and budget of `request/3`'s doc. The request that settles the Test calls `record`
+  once, before its slot frees: a failed caps fetch with its class or tag, else the search with
+  `:test_success` for a pass or its class or tag.
   A deadline cut reads as `:timeout`. A caps fetch that succeeds frees its slot without calling
   `record`. Answers `{:ran, value}` with `record`'s value, or `{:not_run, {:skipped, :deadline}}`
   when a request never left the slot queue, with nothing recorded.
@@ -327,7 +332,7 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
 
   defp test_search(indexer, caps, context, record) do
     params = search_params(indexer, [t: "search"] ++ test_category(indexer.type, caps))
-    response = Indexer.request(context, request_options(indexer, params), raw_body: true)
+    response = request_indexer(context, request_options(indexer, params))
 
     case NewznabAnswer.read(response, now()) do
       {:ok, _items} -> record.(:test_success)
@@ -410,7 +415,7 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
     do: leased(indexer, context, fn -> send_request(indexer, request, context) end)
 
   defp send_request(indexer, %{params: params, origin: origin}, context) do
-    response = Indexer.request(context, request_options(indexer, params), raw_body: true)
+    response = request_indexer(context, request_options(indexer, params))
     now = now()
 
     response
@@ -423,6 +428,16 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
       {:error, class} ->
         {:error, recorded(indexer, class, now)}
     end
+  end
+
+  # Sends one Newznab or Torznab request through `Indexer.request/3`, the body left for
+  # `NewznabAnswer` to read. A first answer that `NewznabAnswer.final?/2` reads as rejected
+  # credentials or a limit gets no retry (#1759).
+  defp request_indexer(context, options) do
+    Indexer.request(context, options,
+      raw_body: true,
+      keep: &NewznabAnswer.final?(&1, now())
+    )
   end
 
   # Records `class` in the indexer's backoff state and answers it with a limit's wait ended as

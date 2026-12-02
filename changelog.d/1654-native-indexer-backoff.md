@@ -25,5 +25,7 @@
   after the search when that comes first and the deadline cut another indexer. A change to an
   indexer's base URL, API path, settings, FlareSolverr toggle or secrets raises its
   `config_version`, which ends its failure backoff and rejected credentials, not a limit. Every
-  Newznab and Torznab request now gets one retry 2 s after an HTTP 502, 503, 504 or 408 answer,
-  when the search deadline leaves time for it.
+  Newznab and Torznab search request and caps fetch now gets one retry 2 s after an HTTP 502,
+  503, 504 or 408 answer, when the search deadline leaves time for it and a parity run's request
+  budget allows it, unless the answer's body is an `<error>` of rejected credentials or a limit
+  (#1759).

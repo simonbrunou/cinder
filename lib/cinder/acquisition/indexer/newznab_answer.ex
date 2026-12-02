@@ -112,6 +112,23 @@ defmodule Cinder.Acquisition.Indexer.NewznabAnswer do
   def read_caps({:error, tag}, _now) when is_atom(tag), do: {:error, tag}
 
   @doc """
+  Whether `response`, a first answer with a status that `Cinder.Acquisition.Indexer.request/3`
+  retries (502, 503, 504 or 408), is the answer as it is (#1759): true when `classify/4` reads
+  it as rejected credentials or a limit, an `<error>` answer on those statuses (rule 6). A
+  retry would send the indexer one more request after it has rejected the key or reported a
+  limit. Every other answer is false, so `request/3` retries it as its doc says. The Newznab and
+  Torznab adapters pass it as `request/3`'s `keep:`.
+  """
+  @spec final?(Req.Response.t(), DateTime.t()) :: boolean()
+  def final?(%Req.Response{status: status, headers: headers, body: body}, now) do
+    case classify(status, headers, body, now) do
+      {:error, {:rejected_credentials, _by}} -> true
+      {:error, {:limit, _wait}} -> true
+      _answer -> false
+    end
+  end
+
+  @doc """
   When a limit that `now` answered ends (#1654): `wait`, the time a limit class carries or a
   number of seconds after `now`, else 1 h after `now`, clamped between 1 min and 24 h after
   `now`. The answer is whole seconds. `Cinder.Download.Client.DownloadCheck` ends a grab's limit
