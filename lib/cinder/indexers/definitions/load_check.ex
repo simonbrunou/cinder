@@ -59,8 +59,12 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
   which translates the .NET-only syntax first. A .NET balancing group or class subtraction, which
   PCRE lacks, or a `(?` outside `check/1`'s allowlist of groups, such as `(?x)`, adds
   `{:regex, :dotnet_only}`, and any other pattern the engine refuses `{:regex, :invalid}`, each
-  once, after the selector codes. A `re_replace` written inside a template is not checked here:
-  it runs, and fails its field, when the template is evaluated.
+  once, after the selector codes. It checks the same way the pattern of each `re_replace` written
+  inside a template (#1804), in every string the loaded copy holds as a value, a filter argument
+  included: `Cinder.Acquisition.Indexer.Cardigann.Template.patterns/1` reads it as `render/4`
+  parses the template, in both branches of an `if` and in each `range` body. `Template` reads a
+  template `re_replace` only with a literal pattern, so the check reads every pattern a template
+  can run. A template that does not parse gives no pattern and no code here.
 
   Last come the checks of #1678, each code once, in this order:
 
@@ -82,8 +86,8 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
   features #1671 switched on, to 4, and the download selector templates, with the download block
   #1672 switched on, to 5, the JSON, XML and certificate checks, with what #1678 switched on,
   to 6, and the `.Result` field renderings and the download `remove` checks, with what #1679
-  switched on, to 7, and the `login.inputs` keys, with the logins #1680 switched on, to 8, for
-  #1667 to store the answer under.
+  switched on, to 7, and the `login.inputs` keys, with the logins #1680 switched on, to 8, and
+  the template patterns to 12 (#1804), for #1667 to store the answer under.
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.{
@@ -243,9 +247,19 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
     do: Enum.any?(paths, &match?(%{response: %{type: ^type}}, &1))
 
   @doc false
-  # The static patterns `check/2` reads, in walk order; public for its test.
+  # The patterns `check/2` reads: the filter patterns in walk order, then the template ones, each
+  # once; public for its test.
   @spec patterns(map()) :: [String.t()]
-  def patterns(definition), do: definition |> walk([]) |> Enum.uniq()
+  def patterns(definition),
+    do: Enum.uniq(walk(definition, []) ++ template_patterns(definition))
+
+  # The pattern of each `re_replace` a template writes, in every string the copy holds as a
+  # value, filter arguments included (`Template.patterns/1`).
+  defp template_patterns(text) when is_binary(text), do: Template.patterns(text)
+  defp template_patterns(map) when is_map(map), do: map |> Map.values() |> template_patterns()
+  defp template_patterns(list) when is_list(list), do: Enum.flat_map(list, &template_patterns/1)
+  defp template_patterns({_key, value}), do: template_patterns(value)
+  defp template_patterns(_value), do: []
 
   # `search.rows.filters` holds row filters, which take no pattern.
   defp walk(map, path) when is_map(map) do

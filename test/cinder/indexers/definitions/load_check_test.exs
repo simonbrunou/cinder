@@ -305,6 +305,193 @@ defmodule Cinder.Indexers.Definitions.LoadCheckTest do
     end
   end
 
+  # #1804: the pattern of each `re_replace` a template writes, in any string of the copy.
+  describe "the template pattern check" do
+    @bad_template ~S'{{ re_replace .Keywords "(unclosed" "x" }}'
+
+    defp unsupported(copy) do
+      assert {:ok, %{unsupported: unsupported}} = LoadCheck.check(yaml(copy))
+      unsupported
+    end
+
+    defp with_field(field), do: put_in(@base, ["search", "fields", "extra"], field)
+
+    test "a refused pattern in a path, an input, a header, a field or a filter argument reads invalid" do
+      copies = %{
+        "search path" =>
+          put_in(@base, ["search", "paths"], [%{"path" => "/s?q=" <> @bad_template}]),
+        "path input" =>
+          put_in(@base, ["search", "paths"], [
+            %{"path" => "/", "inputs" => %{"q" => @bad_template}}
+          ]),
+        "search input" => put_in(@base, ["search", "inputs"], %{"q" => @bad_template}),
+        "search header" => put_in(@base, ["search", "headers"], %{"X-Q" => [@bad_template]}),
+        "login input" =>
+          Map.put(@base, "login", %{
+            "method" => "post",
+            "path" => "/l",
+            "inputs" => %{"user" => @bad_template}
+          }),
+        "download header" =>
+          Map.put(@base, "download", %{
+            "selectors" => [%{"selector" => "a"}],
+            "headers" => %{"X-Q" => [@bad_template]}
+          }),
+        "field text" => with_field(%{"text" => @bad_template}),
+        "optional field default" =>
+          with_field(%{"selector" => "b", "optional" => true, "default" => @bad_template}),
+        "append argument" =>
+          with_field(%{
+            "selector" => "b",
+            "filters" => [%{"name" => "append", "args" => @bad_template}]
+          }),
+        "re_replace replacement" =>
+          with_field(%{
+            "selector" => "b",
+            "filters" => [%{"name" => "re_replace", "args" => ["a", @bad_template]}]
+          })
+      }
+
+      for {slot, copy} <- copies do
+        assert {slot, unsupported(copy)} == {slot, [{:regex, :invalid}]}
+      end
+    end
+
+    test "a balancing group in a template reads dotnet_only" do
+      template = ~S'/s?q={{ re_replace .Keywords "(?<o>a)(?<-o>b)" "x" }}'
+      copy = put_in(@base, ["search", "paths"], [%{"path" => template}])
+      assert unsupported(copy) == [{:regex, :dotnet_only}]
+    end
+
+    test "a pattern in the branch an if leaves out, or in a range body, is read too" do
+      for template <- [
+            "{{ if .Keywords }}a{{ else }}" <> @bad_template <> "{{ end }}",
+            "{{ if .Keywords }}" <> @bad_template <> "{{ else }}a{{ end }}",
+            "{{ range .Categories }}" <> @bad_template <> "{{ end }}"
+          ] do
+        copy = put_in(@base, ["search", "paths"], [%{"path" => "/" <> template}])
+        assert {template, unsupported(copy)} == {template, [{:regex, :invalid}]}
+      end
+    end
+
+    test "a pattern that compiles is listed and adds no code" do
+      copy =
+        put_in(@base, ["search", "paths"], [
+          %{"path" => ~S'/s?q={{ re_replace .Keywords "(a)" "x" }}'}
+        ])
+
+      {:ok, definition} = Loader.load(yaml(copy))
+      assert LoadCheck.patterns(definition) == ["(a)"]
+      assert unsupported(copy) == []
+    end
+
+    test "the filter patterns come first, then the template ones, each pattern once" do
+      copy =
+        @base
+        |> put_in(["search", "fields", "title", "filters"], [
+          %{"name" => "regexp", "args" => "b"},
+          %{"name" => "re_replace", "args" => ["(a)", "x"]}
+        ])
+        |> put_in(["search", "inputs"], %{
+          "q" => ~S'{{ re_replace .Keywords "(a)" "x" }}{{ re_replace .Keywords "c" "x" }}'
+        })
+
+      {:ok, definition} = Loader.load(yaml(copy))
+      assert LoadCheck.patterns(definition) == ["b", "(a)", "c"]
+    end
+
+    test "template patterns add dotnet_only then invalid, once each, after the selector codes" do
+      copy =
+        @base
+        |> put_in(["search", "fields", "title", "selector"], "td /* x */")
+        |> put_in(["search", "paths"], [
+          %{"path" => ~S'/s?q={{ re_replace .Keywords "(?<o>a)(?<-o>b)" "x" }}'}
+        ])
+        |> put_in(["search", "inputs"], %{
+          "a" => @bad_template,
+          "b" => ~S'{{ re_replace .Keywords "[" "x" }}'
+        })
+
+      assert unsupported(copy) == [
+               {:selector, :comment},
+               {:regex, :dotnet_only},
+               {:regex, :invalid}
+             ]
+    end
+
+    # docs/agents/testing.md: a reader of untrusted input never raises. `patterns/1` reads every
+    # string of the copy, so the sweep adds to `every_place_copy/1`'s copy a template that holds a
+    # pattern in the search path, the path and search inputs, the search, login and download
+    # headers and the download.before inputs.
+    test "patterns/1 raises on none of seven value shapes in any slot" do
+      template = ~S'{{ re_replace .Keywords "(a)" "x" }}'
+
+      copy =
+        [%{"path" => "/" <> template, "inputs" => %{"p" => template}}]
+        |> every_place_copy()
+        |> put_in(["search", "inputs"], %{"q" => template})
+        |> put_in(["search", "headers"], %{"X-Q" => [template]})
+        |> put_in(["login", "headers"], %{"X-Q" => [template]})
+        |> put_in(["download", "headers"], %{"X-Q" => [template]})
+        |> put_in(["download", "before", "inputs"], %{"id" => template})
+
+      {:ok, definition} = Loader.load(yaml(copy))
+      assert LoadCheck.patterns(definition) == ["(a)"]
+
+      problems =
+        for(
+          path <- slot_paths(copy, []),
+          value <- [nil, "x", ["x"], [nil], [%{}], %{}, %{"a" => nil}],
+          do: {path, value}
+        )
+        |> Task.async_stream(fn {path, value} ->
+          try do
+            case Loader.load(yaml(put_in(copy, path, value))) do
+              {:ok, definition} ->
+                patterns = LoadCheck.patterns(definition)
+                if Enum.all?(patterns, &is_binary/1), do: nil, else: {path, value, patterns}
+
+              {:error, _reason} ->
+                nil
+            end
+          rescue
+            error -> {path, value, Exception.message(error)}
+          end
+        end)
+        |> Enum.flat_map(fn {:ok, result} -> List.wrap(result) end)
+
+      assert problems == []
+    end
+
+    test "a rows selector template reads as a template, then its pattern as invalid" do
+      copy = put_in(@base, ["search", "rows", "selector"], "tr" <> @bad_template)
+      assert unsupported(copy) == [{:selector, :template}, {:regex, :invalid}]
+    end
+
+    test "a refused pattern in a download.before input reads invalid" do
+      copy = fn template ->
+        Map.put(@base, "download", %{
+          "before" => %{"path" => "/b", "inputs" => %{"id" => template}},
+          "selectors" => [%{"selector" => "a"}]
+        })
+      end
+
+      assert unsupported(copy.(~S'{{ re_replace .Keywords "(a)" "x" }}')) == []
+      assert unsupported(copy.(@bad_template)) == [{:regex, :invalid}]
+    end
+
+    test "a template that does not parse adds no code" do
+      for template <- [
+            @bad_template <> "{{ end }}",
+            @bad_template <> "{{ .Keywords",
+            ~S'{{ re_replace .Keywords .Config.x "(unclosed" }}'
+          ] do
+        copy = put_in(@base, ["search", "paths"], [%{"path" => "/" <> template}])
+        assert {template, unsupported(copy)} == {template, []}
+      end
+    end
+  end
+
   describe "check/2" do
     test "lists every code it adds, in its order" do
       assert LoadCheck.codes() ==
@@ -862,9 +1049,11 @@ defmodule Cinder.Indexers.Definitions.LoadCheckTest do
           }
         })
 
+      # The search input's template holds a pattern (#1804).
       html =
         Map.put(@base, "search", %{
           "paths" => [%{"path" => "/"}],
+          "inputs" => %{"q" => ~S'{{ re_replace .Keywords "(a)" "x" }}'},
           "rows" => %{"selector" => "tr"},
           "fields" => %{
             "title" => %{"selector" => "td.t"},

@@ -11,8 +11,8 @@
   a character a charset lacks encodes as `?`, or `??` past U+FFFF, where .NET can write a near
   letter. The definition loader no longer reports those 18 filters, or the row filter `strdump`,
   as not supported, and it raised its revision to 3. `LoadCheck` adds `{:regex, :dotnet_only}`
-  for a .NET balancing group, a class subtraction or a `(?` group outside an allowlist, such as
-  `(?x)` or `(?(`, and `{:regex, :invalid}` for any other `regexp` or `re_replace` filter pattern
-  the engine refuses; a `re_replace` inside a template is not checked at load. #1802 lifts
-  `fuzzytime`, and #1678 lifts `jsonjoinarray` and those nine charsets. A Cardigann indexer's
-  search or Test (#1671) calls these modules.
+  for a .NET balancing group, a class subtraction or a `(?` group outside an allowlist, such
+  as `(?x)` or `(?(`, and `{:regex, :invalid}` for any other `regexp` or `re_replace` filter
+  pattern the engine refuses, and checks the same way the pattern of a `re_replace` inside a
+  template the engine can parse (#1804). #1802 lifts `fuzzytime`, and #1678 lifts `jsonjoinarray`
+  and those nine charsets. A Cardigann indexer's search or Test (#1671) calls these modules.

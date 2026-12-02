@@ -236,6 +236,38 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.TemplateTest do
     end
   end
 
+  # #1804: what `Cinder.Indexers.Definitions.LoadCheck` checks at load.
+  describe "patterns/1" do
+    test "lists each re_replace pattern in template order, both if branches and range bodies" do
+      template =
+        ~S'{{ re_replace .K "one" "x" }}' <>
+          ~S'{{ if .A }}{{ re_replace .K "two" "x" }}{{ else }}{{ re_replace .K "three" "x" }}{{ end }}' <>
+          ~S'{{ range .L }}{{ if .B }}b{{ else }}{{ re_replace .K "four" "x" }}{{ end }}{{ end }}' <>
+          ~S'{{ range $i, $e := .L }}{{ re_replace .K "one" "y" }}{{ end }}{{ join .L "," }}'
+
+      assert Template.patterns(template) == ~w(one two three four one)
+    end
+
+    test "a template with no re_replace lists none" do
+      assert Template.patterns("/search/x.html") == []
+      assert Template.patterns("{{ .Keywords }}{{ if .A }}a{{ else }}b{{ end }}") == []
+    end
+
+    test "a template that does not parse lists none" do
+      pattern = ~S'{{ re_replace .K "one" "x" }}'
+
+      for template <- [
+            pattern <> "{{ .X",
+            pattern <> "{{ end }}",
+            pattern <> "{{ if .A }}a{{ end }}",
+            pattern <> "{{ printf .X }}",
+            ~S'{{ re_replace .K .Config.x "y" }}'
+          ] do
+        assert {template, Template.patterns(template)} == {template, []}
+      end
+    end
+  end
+
   describe "unknown variables" do
     test "are an error tag naming the construct" do
       for {template, construct} <- [

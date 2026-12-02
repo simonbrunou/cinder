@@ -89,14 +89,41 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Template do
       dot: nil
     }
 
-    with {:ok, tokens} <- tokenize(template, []),
-         {:ok, nodes} <- parse(tokens),
+    with {:ok, nodes} <- parse_template(template),
          {:ok, {acc, _size}} <- eval(nodes, env, {[], 0}) do
       {:ok, IO.iodata_to_binary(acc)}
     end
   end
 
   def render(_template, _variables, _now, _opts), do: {:error, {:template, :invalid_input}}
+
+  @doc """
+  The pattern of each `re_replace` action in `template`, in template order, as `render/4` parses
+  the template: both branches of each `if` and each `range` body, whichever a rendering would
+  take. A template that `render/4` cannot parse gives `[]`.
+  """
+  @spec patterns(String.t()) :: [String.t()]
+  def patterns(template) when is_binary(template) do
+    case parse_template(template) do
+      {:ok, nodes} -> node_patterns(nodes)
+      {:error, _reason} -> []
+    end
+  end
+
+  # The one parse `render/4` and `patterns/1` share.
+  defp parse_template(template) do
+    with {:ok, tokens} <- tokenize(template, []), do: parse(tokens)
+  end
+
+  defp node_patterns(nodes), do: Enum.flat_map(nodes, &node_pattern/1)
+
+  defp node_pattern({:re_replace, _var, pattern, _replacement}), do: [pattern]
+
+  defp node_pattern({:if, _condition, then_nodes, else_nodes}),
+    do: node_patterns(then_nodes) ++ node_patterns(else_nodes)
+
+  defp node_pattern({:range, _var, _index, body}), do: node_patterns(body)
+  defp node_pattern(_node), do: []
 
   ## Tokens: text and the content of each `{{ }}`.
 

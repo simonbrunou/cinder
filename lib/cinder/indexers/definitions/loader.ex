@@ -148,7 +148,8 @@ defmodule Cinder.Indexers.Definitions.Loader do
   # 10: the `fuzzytime` filter loads, and a `date` field reads more of the dates Prowlarr's
   #     `FromUnknown` reads (#1802).
   # 11: an image captcha on a `form` login loads (#1681).
-  @revision 11
+  # 12: `LoadCheck` checks the pattern of each `re_replace` written inside a template (#1804).
+  @revision 12
 
   @field_filters ~w(querystring timeparse dateparse regexp re_replace split replace trim prepend
                     append tolower toupper base64decode base64encode urldecode urlencode
