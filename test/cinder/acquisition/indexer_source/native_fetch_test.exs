@@ -610,6 +610,15 @@ defmodule Cinder.Acquisition.IndexerSource.NativeFetchTest do
       assert status(indexer) == before
     end
 
+    test "an NZB cut short is :bad_download_file and records nothing" do
+      indexer = lan_indexer!()
+      before = failing!(indexer)
+      link_answers(fn _conn -> "<nzb><file>" end)
+
+      assert {:error, :bad_download_file} = fetch(indexer, "#{@lan}/getnzb/1")
+      assert status(indexer) == before
+    end
+
     test "a recognised NZB records nothing" do
       indexer = lan_indexer!()
       before = failing!(indexer)

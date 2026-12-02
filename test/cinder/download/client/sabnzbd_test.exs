@@ -488,6 +488,26 @@ defmodule Cinder.Download.Client.SabnzbdTest do
              Sabnzbd.add(%{download_url: "http://x/nzb"}, fetch: &Fetch.bytes/3)
   end
 
+  # The fetch refuses an NZB root with no end tag (`DownloadCheck`, #1763), so SABnzbd never
+  # hears of the cut file.
+  test "add/2 answers :bad_download_file for a cut NZB, with no addfile request" do
+    test_pid = self()
+
+    stub(fn conn ->
+      send(test_pid, {:request, conn.host, conn.request_path})
+
+      case conn.request_path do
+        "/api" -> Req.Test.json(conn, %{"status" => true, "nzo_ids" => ["nzo-cut"]})
+        _ -> Req.Test.text(conn, "<nzb><file>")
+      end
+    end)
+
+    assert {:error, :bad_download_file} =
+             Sabnzbd.add(%{download_url: "https://provider.test/cut.nzb"}, fetch: &Fetch.bytes/3)
+
+    assert drain_requests() == [{"93.184.216.34", "/cut.nzb"}]
+  end
+
   test "add/1 rejects a non-binary download_url without calling SABnzbd" do
     assert {:error, :unsupported_download_url} = Sabnzbd.add(%{download_url: nil})
   end

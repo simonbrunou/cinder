@@ -43,13 +43,14 @@ defmodule Cinder.Acquisition.Indexer.Newznab.XML do
   end
 
   @doc """
-  The name of `body`'s root element, read as far as its start tag and no further:
-  `{:ok, name}` or `{:error, :bad_response}`. A body that holds `<!DOCTYPE` or `<!ENTITY`
-  anywhere is refused before Saxy reads it, so the part after the start tag, which Saxy never
-  reads, holds neither. Anything before the start tag must parse. `Cinder.Download.Client.DownloadCheck`
-  recognises an NZB by it (#1658), and the download client reads the rest.
+  The name of `body`'s root element, read as far as its start tag and no further, beside the
+  bytes after that start tag: `{:ok, name, rest}` or `{:error, :bad_response}`. A body that holds
+  `<!DOCTYPE` or `<!ENTITY` anywhere is refused before Saxy reads it, so `rest`, which Saxy never
+  reads, holds neither. Anything before the start tag must parse.
+  `Cinder.Download.Client.DownloadCheck` recognises an NZB by it (#1658) and searches `rest` for
+  the root's end tag (#1763).
   """
-  @spec root(term()) :: {:ok, String.t()} | {:error, :bad_response}
+  @spec root(term()) :: {:ok, String.t(), binary()} | {:error, :bad_response}
   def root(body) when is_binary(body) do
     if String.contains?(body, [@declaration, "<!ENTITY"]),
       do: {:error, :bad_response},
@@ -60,7 +61,7 @@ defmodule Cinder.Acquisition.Indexer.Newznab.XML do
 
   defp stream_root(body) do
     case Saxy.parse_string(body, __MODULE__.RootHandler, nil, expand_entity: :keep) do
-      {:halt, name, _rest} when is_binary(name) -> {:ok, name}
+      {:halt, name, rest} when is_binary(name) -> {:ok, name, rest}
       _error -> {:error, :bad_response}
     end
   rescue

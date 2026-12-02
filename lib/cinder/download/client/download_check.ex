@@ -14,14 +14,24 @@ defmodule Cinder.Download.Client.DownloadCheck do
      own refusal of a raw body that size. Bytes after the last member that open no other member
      are dropped. A body with a member that does not inflate stays as it came.
   2. A 200 answer whose body is an NZB or a torrent is the file. An NZB is a document whose root
-     element is `nzb`, read by `Cinder.Acquisition.Indexer.Newznab.XML.root/1` as far as that
-     start tag, on a Latin-1 reading of the body, so an NZB that declares ISO-8859-1 or holds a
-     byte that is not UTF-8 is still one. A UTF-8 byte order mark and the XML declaration are
-     skipped first, and then, after any comments, one document type declaration when it names
-     the `nzb` root, the NZB 1.0 or 1.1 public identifier and an `http(s)` system literal, and
-     nothing else: the form every NZB Cinder grabbed in production carries. Any other document
-     type declaration, an internal subset included, and any `<!ENTITY` is refused there, so the
-     body is no NZB. A torrent is a body `Cinder.Download.Torrent.infohash/1` reads.
+     element is `nzb` or `<prefix>:nzb`, read by `Cinder.Acquisition.Indexer.Newznab.XML.root/1`
+     as far as that start tag, on a Latin-1 reading of the body, so an NZB that declares
+     ISO-8859-1 or holds a byte that is not UTF-8 is still one. A UTF-8 byte order mark and the
+     XML declaration are skipped first, and then, after any comments, one document type
+     declaration when it names the `nzb` root, the NZB 1.0 or 1.1 public identifier and an
+     `http(s)` system literal, and nothing else: the form every NZB Cinder grabbed in production
+     carries. Any other document type declaration, an internal subset included, and any
+     `<!ENTITY` is refused there, so the body is no NZB. A torrent is a body
+     `Cinder.Download.Torrent.infohash/1` reads.
+
+     On a 200, an NZB root with no end tag after its start tag is a file cut short (#1763), and
+     `:bad_download_file` whatever the answer's content type or host. The end tag is `</`, the
+     root's name as read, any XML blank space, then `>`, found by a byte search of the same
+     reading, so one inside a comment counts too. The rest of the document is never parsed, so an
+     XML error after the root's start tag, such as a stray `&`, still leaves the body an NZB, and
+     bytes after the end tag change nothing but a `<!DOCTYPE` or `<!ENTITY`, which makes the body
+     no NZB as above. An empty root, `<nzb/>`, has no end tag and lists no file, so it is refused
+     too.
   3. A login sign from the link's source origin is `:indexer_auth_failed`: a redirect on that
      origin whose target path ends in `/login` (`Fetch` stops there and sets `:login_redirect`),
      or an HTML page on a 2xx, 401 or 403 answer with an `<input` tag whose bytes up to the first
@@ -83,6 +93,8 @@ defmodule Cinder.Download.Client.DownloadCheck do
   @password_type ~r/\stype\s*=\s*["']?password\b/i
   # The bytes a regex `\s` matches.
   @space ~c"\t\n\v\f\r "
+  # XML's blank space (the `S` production of XML 1.0).
+  @xml_space ~c"\t\n\r "
   # A body that opens as HTML, after a UTF-8 byte order mark and blank space.
   @html_start ~r/\A(?:\xEF\xBB\xBF)?\s*<(?:!doctype\s+html|html|head|body)\b/i
 
@@ -94,8 +106,9 @@ defmodule Cinder.Download.Client.DownloadCheck do
   @doc """
   `check/2`'s answer, beside the class `NewznabAnswer.classify/4` gave the answer the check
   sorted, its stated wait included, or nil when the check read none: a magnet, a fetch error, a
-  body that inflates past `max_bytes`, a recognised file, a login sign, or an answer the parser
-  reads as an RSS document. The class is the parser's own, whatever host sent the answer.
+  body that inflates past `max_bytes`, a recognised file, an NZB cut short, a login sign, or an
+  answer the parser reads as an RSS document. The class is the parser's own, whatever host sent
+  the answer.
   `Cinder.Acquisition.Indexer.Newznab` reads a disabled-till wait from it for Native's backoff
   state (#1659).
   """
@@ -109,14 +122,7 @@ defmodule Cinder.Download.Client.DownloadCheck do
     case inflate(answer.body, Keyword.fetch!(opts, :max_bytes)) do
       {:ok, body} ->
         answer = %{answer | body: body}
-
-        if answer.status == 200 and file?(body) do
-          {{:ok, body}, nil}
-        else
-          now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-          {reason, class} = sort(answer, Keyword.fetch!(opts, :error_tag), now)
-          {{:error, reason}, class}
-        end
+        checked(answer, if(answer.status == 200, do: file(body), else: :none), opts)
 
       too_large ->
         {too_large, nil}
@@ -124,6 +130,15 @@ defmodule Cinder.Download.Client.DownloadCheck do
   end
 
   def check_classified(magnet_or_error, _opts), do: {magnet_or_error, nil}
+
+  defp checked(answer, :file, _opts), do: {{:ok, answer.body}, nil}
+  defp checked(_answer, :cut, _opts), do: {{:error, :bad_download_file}, nil}
+
+  defp checked(answer, :none, opts) do
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    {reason, class} = sort(answer, Keyword.fetch!(opts, :error_tag), now)
+    {{:error, reason}, class}
+  end
 
   # --- gzip ---
 
@@ -210,23 +225,53 @@ defmodule Cinder.Download.Client.DownloadCheck do
 
   # --- the file ---
 
-  defp file?(body) when is_binary(body),
-    do: nzb?(body) or match?({:ok, _}, Torrent.infohash(body))
+  # `:file`, `:cut` for an NZB root with no end tag after it, or `:none`.
+  defp file(body) when is_binary(body) do
+    case nzb(body) do
+      :none -> if match?({:ok, _}, Torrent.infohash(body)), do: :file, else: :none
+      nzb -> nzb
+    end
+  end
 
-  defp file?(_body), do: false
+  defp file(_body), do: :none
 
-  defp nzb?(body) do
+  defp nzb(body) do
     rest =
       body
       |> String.replace_prefix("\xEF\xBB\xBF", "")
       |> drop_xml_declaration()
       |> drop_nzb_doctype()
 
-    case rest |> :unicode.characters_to_binary(:latin1, :utf8) |> XML.root() do
-      {:ok, name} -> name == "nzb" or String.ends_with?(name, ":nzb")
-      {:error, :bad_response} -> false
+    with {:ok, name, after_start} <-
+           rest |> :unicode.characters_to_binary(:latin1, :utf8) |> XML.root(),
+         true <- name == "nzb" or String.ends_with?(name, ":nzb") do
+      closing_prefix = :binary.compile_pattern("</" <> name)
+      if end_tag?(after_start, closing_prefix, 0), do: :file, else: :cut
+    else
+      _no_nzb -> :none
     end
   end
+
+  # Whether `text` holds `closing_prefix` (`</` and the root's name) at or after byte `from`,
+  # then any XML blank space, then `>`. Each search starts where the last one's blank space ended.
+  defp end_tag?(text, closing_prefix, from) do
+    case match_end(text, closing_prefix, from) do
+      nil -> false
+      after_prefix -> closes?(text, closing_prefix, after_prefix)
+    end
+  end
+
+  # Whether the byte at `at`, after any XML blank space, is `>`; else the search for
+  # `closing_prefix` goes on from the first other byte.
+  defp closes?(text, closing_prefix, at) when at < byte_size(text) do
+    case :binary.at(text, at) do
+      ?> -> true
+      byte when byte in @xml_space -> closes?(text, closing_prefix, at + 1)
+      _other -> end_tag?(text, closing_prefix, at)
+    end
+  end
+
+  defp closes?(_text, _closing_prefix, _at), do: false
 
   # After blank space, `<?xml`, a blank, and every byte to the first `>`, which follows a `?`.
   # A body with no such declaration comes back whole.

@@ -2,8 +2,8 @@
 - **Cinder now checks each download it fetches through a Prowlarr link before the download client
   gets it (#1658).** A body that is neither an NZB nor a torrent never reaches the client. Cinder
   handles a plain body of that kind as it handles a torrent the client cannot read, and an HTML
-  page without a login form as a failed attempt. An NZB sent gzip-compressed reaches the client
-  decompressed, unless it grows past the download's size cap. An answer that reached Cinder
+  page without a login form as a failed attempt. A whole NZB sent gzip-compressed reaches the
+  client decompressed, unless it grows past the download's size cap. An answer that reached Cinder
   only through Prowlarr's own address and rejects Cinder's credentials drops the grab as one
   with rejected credentials: HTTP 401, a Newznab error 100 to 102 or 910 of at most 4 MiB on
   any status but 404, 410 or 429, a redirect to a /login path, or a login page on a 2xx, 401 or

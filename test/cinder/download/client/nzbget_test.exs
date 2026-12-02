@@ -75,6 +75,29 @@ defmodule Cinder.Download.Client.NzbgetTest do
              )
   end
 
+  # The fetch refuses an NZB root with no end tag (`DownloadCheck`, #1763), so NZBGet never
+  # hears of the cut file.
+  test "add/2 answers :bad_download_file for a cut NZB, with no append request" do
+    test_pid = self()
+
+    Req.Test.stub(Cinder.NzbgetStub, fn conn ->
+      send(test_pid, {:request, conn.host, conn.request_path})
+
+      case conn.request_path do
+        "/jsonrpc" -> result(conn, 42)
+        _ -> Req.Test.text(conn, "<nzb><file>")
+      end
+    end)
+
+    assert {:error, :bad_download_file} =
+             Nzbget.add(%{download_url: "https://provider.test/cut.nzb"},
+               operation_key: @key,
+               fetch: &Fetch.bytes/3
+             )
+
+    assert drain_requests() == [{"93.184.216.34", "/cut.nzb"}]
+  end
+
   defp drain_requests(acc \\ []) do
     receive do
       {:request, host, path} -> drain_requests([{host, path} | acc])

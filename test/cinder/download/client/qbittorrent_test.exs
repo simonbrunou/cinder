@@ -373,6 +373,53 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     end
   end
 
+  # Each of these cut torrents passes the fetch's check, since `Torrent.infohash/1` reads its
+  # whole `info` dictionary, and `Torrent.sanitize_embedded_urls/2` refuses it before any request
+  # to qBittorrent (#1763).
+  for {name, body} <- [
+        {"whose top dictionary never closes", "d4:infode"},
+        {"cut in an announce value after its info dictionary",
+         "d4:infod6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee8:announce11:http://x"}
+      ] do
+    @body body
+
+    test "add/2 answers :bad_torrent for a torrent #{name}, with no request to qBittorrent" do
+      test_pid = self()
+
+      Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
+        send(test_pid, {:request, conn.host, conn.request_path})
+
+        case conn.request_path do
+          "/api/v2/auth/login" ->
+            conn
+            |> Plug.Conn.put_resp_header("set-cookie", "SID=testsid; path=/")
+            |> Req.Test.text("Ok.")
+
+          "/api/v2/" <> _ ->
+            Req.Test.text(conn, "Ok.")
+
+          _fetch ->
+            Req.Test.text(conn, @body)
+        end
+      end)
+
+      assert {:error, :bad_torrent} ==
+               QBittorrent.add(%{download_url: "https://tracker.test/dl/cut"},
+                 fetch: &Fetch.bytes/3
+               )
+
+      assert drain_requests() == [{"93.184.216.34", "/dl/cut"}]
+    end
+  end
+
+  defp drain_requests(acc \\ []) do
+    receive do
+      {:request, host, path} -> drain_requests([{host, path} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   test "status/1 normalizes a completed torrent" do
     stub_qbit(fn conn ->
       assert conn.request_path == "/api/v2/torrents/info"

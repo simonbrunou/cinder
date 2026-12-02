@@ -96,7 +96,7 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       assert fetch() == {:ok, body}
     end
 
-    # The root's start tag is as far as the check reads, so the Latin-1 byte sits before it.
+    # The root's start tag is as far as the check parses, so the Latin-1 byte sits before it.
     test "an NZB with a Latin-1 byte before its root is recognised" do
       body = NzbFixture.prolog() <> "<!-- G\xe9n\xe9r\xe9 -->\n" <> NzbFixture.document()
       from_source(200, body)
@@ -156,13 +156,10 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       end
     end
 
-    # The first member holds the root start tag, so it alone would read as an NZB.
+    # The first member holds a whole NZB, so it alone would read as one.
     test "a gzip body whose second member is cut short is no file" do
-      nzb = NzbFixture.minimal()
-      {at, _length} = :binary.match(nzb, "<file")
-      {first, second} = String.split_at(nzb, at)
-      cut = binary_part(:zlib.gzip(second), 0, 12)
-      from_source(200, :zlib.gzip(first) <> cut)
+      cut = binary_part(:zlib.gzip("\n"), 0, 12)
+      from_source(200, :zlib.gzip(NzbFixture.minimal()) <> cut)
       assert fetch() == {:error, :bad_download_file}
     end
 
@@ -306,8 +303,8 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       assert failures == []
     end
 
-    # A cut member comes back raw, which is no file, not as the part that inflated, which holds
-    # the root start tag and would read as an NZB.
+    # A cut member comes back raw, which is no file, not as the part that inflated. With only its
+    # trailer cut, that part is the whole NZB and would read as one.
     test "a member cut short in its stream or its trailer is no file" do
       failures =
         for length <- @lengths,
@@ -448,6 +445,98 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
         from_source(200, body)
         assert {body, fetch()} == {body, {:error, :bad_download_file}}
       end
+    end
+  end
+
+  # An NZB root with no end tag after its start tag is a file cut short (#1763).
+  describe "an NZB cut short" do
+    defp cut(body, bytes \\ 20), do: binary_part(body, 0, byte_size(body) - bytes)
+
+    defp latin1_nzb,
+      do:
+        ~s(<?xml version="1.0" encoding="iso-8859-1" ?>\n) <>
+          String.replace(NzbFixture.document(), "WEB-DL", "Caf\xe9")
+
+    test "each cut form is :bad_download_file, from the source or another host" do
+      for body <- [
+            "<nzb><file>",
+            cut(NzbFixture.minimal()),
+            cut(latin1_nzb()),
+            ~s(<n:nzb xmlns:n="x"><n:file/>),
+            :zlib.gzip(cut(NzbFixture.minimal())),
+            "<nzb/>",
+            "<!-- </nzb> --><nzb><file>",
+            "<nzb><file></nzb   ",
+            "<nzb><file></nzbx></nzb-a>",
+            "<nzb><file></nzb\v></nzb\f>",
+            ~s(<n:nzb xmlns:n="x"><n:file/></nzb>)
+          ],
+          send <- [&from_source/2, &from_other_host/2] do
+        send.(200, body)
+        assert {body, fetch()} == {body, {:error, :bad_download_file}}
+      end
+    end
+
+    test "a cut NZB labelled text/html is :bad_download_file, not :challenge_page" do
+      from_source(200, "<nzb><file>", [{"content-type", "text/html"}])
+      assert fetch() == {:error, :bad_download_file}
+    end
+
+    test "a cut NZB on a 203 keeps its status" do
+      from_source(203, "<nzb><file>")
+      assert fetch() == {:error, {:nzb_fetch_status, 203}}
+    end
+
+    test "the refusal carries no class" do
+      answer = %{
+        status: 200,
+        headers: %{},
+        body: "<nzb><file>",
+        url: URI.parse(@link),
+        trusted: true
+      }
+
+      assert DownloadCheck.check_classified({:ok, answer},
+               max_bytes: @max_bytes,
+               error_tag: :nzb_fetch_status
+             ) == {{:error, :bad_download_file}, nil}
+    end
+
+    test "an NZB with bytes after its end tag, blank space inside it or a later XML error is the file" do
+      minimal = NzbFixture.minimal()
+
+      for body <- [
+            minimal <> "<!-- c -->\n",
+            minimal <> "trailing bytes",
+            String.replace(minimal, "</nzb>", "</nzb >"),
+            String.replace(minimal, "</nzb>", "</nzb\r\n\t>"),
+            String.replace(minimal, "alt.binaries.test", "alt.binaries.a&b"),
+            String.replace(minimal, "</nzb>", "</nzbx></nzb </nzb>"),
+            ~s(<n:nzb xmlns:n="x"><n:file/></n:nzb >)
+          ] do
+        from_source(200, body)
+        assert {body, fetch()} == {body, {:ok, body}}
+      end
+    end
+
+    # The end tag is a byte search, not a parse, so it counts inside a comment too.
+    test "an end tag inside a comment after the root counts, an <!ENTITY after it makes no NZB" do
+      in_comment = "<nzb><!-- </nzb> --><file>"
+      from_source(200, in_comment)
+      assert fetch() == {:ok, in_comment}
+
+      from_source(200, NzbFixture.minimal() <> "<!ENTITY x>")
+      assert fetch() == {:error, :bad_download_file}
+    end
+
+    test "near the 20 MiB cap, a cut NZB is refused and the same NZB whole is the file" do
+      padded = NzbFixture.padded(20 * 1024 * 1024 - 1024)
+      near_misses = "<nzb>" <> :binary.copy("</nzb a", 2_500_000)
+
+      assert check(cut(padded)) == {:error, :bad_download_file}
+      assert check(padded) == {:ok, padded}
+      assert check(near_misses) == {:error, :bad_download_file}
+      assert check(near_misses <> "</nzb>") == {:ok, near_misses <> "</nzb>"}
     end
   end
 

@@ -196,6 +196,38 @@ defmodule Cinder.Download.Client.TransmissionTest do
     end
   end
 
+  # Each of these cut torrents passes the fetch's check, since `Torrent.infohash/1` reads its
+  # whole `info` dictionary, and `Torrent.sanitize_embedded_urls/2` refuses it before any request
+  # to Transmission (#1763).
+  for {name, body} <- [
+        {"whose top dictionary never closes", "d4:infode"},
+        {"cut in an announce value after its info dictionary",
+         "d4:infod6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee8:announce11:http://x"}
+      ] do
+    @body body
+
+    test "add/2 answers :bad_torrent for a torrent #{name}, with no request to Transmission" do
+      test_pid = self()
+
+      Req.Test.stub(Cinder.TransmissionStub, fn conn ->
+        send(test_pid, {:request, conn.host, conn.request_path})
+
+        if conn.host == "93.184.216.34",
+          do: Req.Test.text(conn, @body),
+          else: serve_rpc(conn, fn conn, _request -> success(conn, %{}) end)
+      end)
+
+      assert {:error, :bad_torrent} ==
+               Transmission.add(%{download_url: "https://tracker.test/cut.torrent"},
+                 operation_key: "op-123",
+                 fetch: &Fetch.bytes/3
+               )
+
+      assert_received {:request, "93.184.216.34", "/cut.torrent"}
+      refute_received {:request, _host, _path}
+    end
+  end
+
   # RFC 3986 section 3.1: a URI scheme is case-insensitive, and an indexer may send `MAGNET:`.
   test "add/2 submits an upper- or mixed-case magnet as the lower-case link it submits" do
     stub_rpc(report_submission(self()))
