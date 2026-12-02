@@ -556,7 +556,7 @@ defmodule Cinder.Download.GrabRetryTest do
 
   defp assert_in_future(%DateTime{} = at, seconds) do
     diff = DateTime.diff(at, DateTime.utc_now(:second))
-    assert diff in (seconds - 5)..seconds, "next attempt #{diff} s ahead, not #{seconds} s"
+    assert diff in (seconds - 5)..seconds//1, "next attempt #{diff} s ahead, not #{seconds} s"
   end
 
   defp due!(intent) do

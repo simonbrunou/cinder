@@ -76,7 +76,7 @@ defmodule Cinder.BoundedWalkHelpersTest do
         ~r/, (\d+) ms after the walk sent \{:walking, #{Regex.escape(inspect(walk))}\}\./
 
       assert [_match, elapsed] = Regex.run(after_walk, error.message)
-      assert String.to_integer(elapsed) in @delay_ms..(after_close - before_walk)
+      assert String.to_integer(elapsed) in @delay_ms..(after_close - before_walk)//1
     end
 
     test "says the page had exited too when the scan went down with it" do

@@ -872,7 +872,7 @@ defmodule Cinder.Download.IntentTest do
     # one second, and later only by the seconds the call crossed (#1251).
     call_seconds = DateTime.diff(after_retry, before_retry, :second)
     retry_seconds = DateTime.diff(capped.next_attempt_at, before_retry, :second)
-    assert retry_seconds in 300..(300 + call_seconds)
+    assert retry_seconds in 300..(300 + call_seconds)//1
     assert capped.last_error == ":http_error"
     refute capped.last_error =~ "secret"
   end
