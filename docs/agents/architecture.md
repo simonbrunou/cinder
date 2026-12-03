@@ -125,6 +125,9 @@ exceptions each own the tables named here and nothing derived:
 - `lib/cinder/library/import_stage.ex` owns `import_stages`.
 - `lib/cinder/library/sidecar_quarantine.ex` owns `sidecar_quarantines`.
 - `lib/cinder/download.ex` writes only its own `download_intents` tables.
+- `lib/cinder/download/intent_completion.ex` (`Cinder.Download.IntentCompletion`) deletes
+  `download_intents` rows for `Download` and is the one writer of `download_grab_records`, also
+  inside `Grabs.create_grab_from_intent/1`'s transaction (#1981).
 - `lib/cinder/indexers.ex` (`Cinder.Indexers`) is the one writer of `configured_indexers`.
 - `lib/cinder/acquisition/indexer_source/native/` (`Cinder.Acquisition.IndexerSource.Native`'s
   modules) is the one writer of Native's runtime tables: `native_indexer_caps`

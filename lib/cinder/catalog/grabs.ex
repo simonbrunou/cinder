@@ -27,7 +27,7 @@ defmodule Cinder.Catalog.Grabs do
 
   alias Cinder.Catalog.SeriesCatalog
   alias Cinder.Download
-  alias Cinder.Download.Intent
+  alias Cinder.Download.{Intent, IntentCompletion}
   alias Cinder.GuardedWrite
   alias Cinder.Library.{ImportedQuality, ImportStage}
   alias Cinder.Notifier
@@ -70,8 +70,9 @@ defmodule Cinder.Catalog.Grabs do
   end
 
   @doc """
-  Atomically transfers an anime intent's frozen mapping snapshot and episode ownership. The
-  episode links announce like `create_grab/5`'s.
+  Atomically transfers an anime intent's frozen mapping snapshot and episode ownership, and
+  consumes the intent with its grab record (`Cinder.Download.IntentCompletion.consume/1`) in the same
+  transaction. The episode links announce like `create_grab/5`'s.
   """
   def create_grab_from_intent(%Intent{} = intent) do
     GuardedWrite.transaction(fn ->
@@ -104,7 +105,8 @@ defmodule Cinder.Catalog.Grabs do
 
       if linked != length(fresh.episode_ids), do: Repo.rollback(:episode_ownership_changed)
 
-      Repo.delete!(fresh)
+      # The intent's deletion and its grab record commit with the grab (#1981).
+      if IntentCompletion.consume(fresh) != :recorded, do: Repo.rollback(:stale_intent)
       grab
     end)
   end

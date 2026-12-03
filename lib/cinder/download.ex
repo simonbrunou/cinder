@@ -27,6 +27,7 @@ defmodule Cinder.Download do
   alias Cinder.Books.{BookGrab, BookTarget}
   alias Cinder.Catalog.{Grab, MediaProfile, Movie, MovieLifecycle}
   alias Cinder.Download.{GrabFailure, GrabReserve, Intent, IntentEpisode, PollerProgress}
+  alias Cinder.Download.IntentCompletion
 
   # The indexer source that fetches a link, by the source name an intent records.
   @fetch_sources %{"prowlarr" => IndexerSource.Prowlarr, "native" => IndexerSource.Native}
@@ -405,13 +406,13 @@ defmodule Cinder.Download do
   defp release_ineligible_after_not_found(intent) do
     case Repo.get(Intent, intent.id) do
       nil -> :ok
-      fresh -> complete_intent(fresh, :absent)
+      fresh -> IntentCompletion.finish(fresh, :absent)
     end
 
     {:error, ineligible_reason(intent)}
   end
 
-  @doc "Attaches a durable intent's remote ID to its movie/grab owner and removes the intent."
+  @doc "Attaches an intent's remote ID to its owner, then `IntentCompletion` tries to consume it."
   def reconcile_intent(%Intent{} = intent), do: with_intent_lock(intent, &do_reconcile_intent/1)
 
   defp do_reconcile_intent(%Intent{status: :cleanup_pending} = intent), do: do_cleanup(intent)
@@ -438,7 +439,7 @@ defmodule Cinder.Download do
   defp do_reconcile_valid_intent(%Intent{} = intent), do: reconcile_episodes(intent)
 
   defp reject_invalid_episode_intent(%Intent{remote_id: nil} = intent, reason) do
-    delete_intent(intent)
+    IntentCompletion.delete(intent)
     {:error, reason}
   end
 
@@ -748,7 +749,7 @@ defmodule Cinder.Download do
 
   defp find_for_cleanup(intent, client) do
     case client.find_by_operation_key(intent.operation_key) do
-      :not_found -> complete_intent(intent, :absent)
+      :not_found -> IntentCompletion.finish(intent, :absent)
       {:ok, remote_id} -> persist_then_remove(intent, client, remote_id)
       {:error, reason} -> schedule_retry(intent, reason)
     end
@@ -763,7 +764,7 @@ defmodule Cinder.Download do
 
   defp remove_for_cleanup(intent, client, remote_id) do
     case strict_remove(client, remote_id) do
-      :ok -> complete_intent(intent, :removed)
+      :ok -> IntentCompletion.finish(intent, :removed)
       {:error, reason} -> schedule_retry(intent, reason)
     end
   end
@@ -1020,7 +1021,7 @@ defmodule Cinder.Download do
     Logger.warning("book target #{target_id} submission rejected: #{inspect(reason)}")
     title = if GrabFailure.blocks_book_release?(reason), do: release["title"]
     hold_book_target(target_id, reason, title, replace?(intent))
-    delete_intent(intent)
+    IntentCompletion.delete(intent)
     {:error, reason}
   end
 
@@ -1040,12 +1041,12 @@ defmodule Cinder.Download do
       Catalog.block_series_release(series_id, release_title(intent), reason, block_scope(intent))
     end
 
-    delete_intent(intent)
+    IntentCompletion.delete(intent)
     {:error, reason}
   end
 
   defp abandon_reserved(intent, reason) do
-    delete_intent(intent)
+    IntentCompletion.delete(intent)
     {:error, reason}
   end
 
@@ -1067,7 +1068,8 @@ defmodule Cinder.Download do
   defp indexer_source(nil), do: "prowlarr"
   defp indexer_source(source), do: source
 
-  defp block_scope(%Intent{release: stored} = intent) do
+  @doc false
+  def block_scope(%Intent{release: stored} = intent) do
     if id = indexer_id(intent), do: {indexer_source(stored["indexer_source"]), id}
   end
 
@@ -1177,7 +1179,7 @@ defmodule Cinder.Download do
   defp reconcile_book_target(%Intent{remote_id: remote_id, target_id: target_id} = intent) do
     case Books.Grabs.by_download(remote_id, intent.protocol) do
       %BookGrab{book_target_id: ^target_id} = grab ->
-        complete_intent(intent, grab)
+        IntentCompletion.complete(intent, grab)
 
       %BookGrab{} ->
         # The remote job belongs to a DIFFERENT target's grab. Never adopt it — two targets would
@@ -1187,7 +1189,7 @@ defmodule Cinder.Download do
         # `client.remove(remote_id, delete_files: true)` on a download the other target owns and
         # is still using, destroying its bytes. This intent never created that job (it found it
         # already claimed), so it has nothing of its own to clean up.
-        delete_intent(intent)
+        IntentCompletion.delete(intent)
         {:error, :download_intent_busy}
 
       nil ->
@@ -1206,7 +1208,7 @@ defmodule Cinder.Download do
 
     case Books.Grabs.create(target_id, remote_id, intent.protocol, intent.release["title"], opts) do
       {:ok, grab} ->
-        complete_intent(intent, grab)
+        IntentCompletion.complete(intent, grab)
 
       # Lost the insert race, or an operator grabbed a different release for this target between
       # this intent's reservation and now. Either way the target already has its one in-flight
@@ -1214,7 +1216,7 @@ defmodule Cinder.Download do
       # the grab row, not the client), so removing it would destroy the winner's download. Drop
       # the intent and let the winning grab own the job.
       {:error, :book_grab_exists} ->
-        delete_intent(intent)
+        IntentCompletion.delete(intent)
         {:error, :download_intent_busy}
 
       {:error, _changeset} ->
@@ -1225,7 +1227,7 @@ defmodule Cinder.Download do
   defp reconcile_movie(%Intent{remote_id: remote_id, target_id: movie_id} = intent) do
     case Repo.get(Movie, movie_id) do
       %Movie{download_id: ^remote_id} = movie ->
-        complete_intent(intent, movie)
+        IntentCompletion.complete(intent, movie)
 
       %Movie{} = movie ->
         attach_movie(intent, movie)
@@ -1245,7 +1247,7 @@ defmodule Cinder.Download do
     }
 
     case MovieLifecycle.attach(movie, download) do
-      {:ok, updated} -> complete_intent(intent, updated)
+      {:ok, updated} -> IntentCompletion.complete(intent, updated)
       {:error, _} -> cleanup_failed_ownership(intent, :stale_target)
     end
   end
@@ -1253,7 +1255,7 @@ defmodule Cinder.Download do
   defp reconcile_episodes(%Intent{remote_id: remote_id} = intent) do
     case Repo.get_by(Grab, download_id: remote_id, download_protocol: intent.protocol) do
       %Grab{} = grab ->
-        complete_intent(intent, grab)
+        IntentCompletion.complete(intent, grab)
 
       nil ->
         # Only an operator's grab (a manual pick, the upgrade sweep) gives its episodes a fresh
@@ -1276,7 +1278,7 @@ defmodule Cinder.Download do
           end
 
         case result do
-          {:ok, grab} -> complete_intent(intent, grab)
+          {:ok, grab} -> IntentCompletion.complete(intent, grab)
           {:error, _} -> cleanup_failed_ownership(intent, :no_episodes_linked)
         end
     end
@@ -1299,15 +1301,8 @@ defmodule Cinder.Download do
     end
   end
 
-  defp complete_intent(intent, owner) do
-    delete_intent(intent)
-    {:ok, owner}
-  end
-
-  defp delete_intent(intent) do
-    Repo.delete(intent, allow_stale: true)
-    :ok
-  end
+  @doc "An item's grab records, newest first, for `bin/cinder rpc` (`IntentCompletion`, #1981)."
+  defdelegate grab_records(kind, id), to: IntentCompletion
 
   defp configured_client(protocol) do
     case client_for(protocol) do
