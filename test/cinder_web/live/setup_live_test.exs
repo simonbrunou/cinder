@@ -7,6 +7,7 @@ defmodule CinderWeb.SetupLiveTest do
   import Cinder.NewznabFixtures, only: [indexer!: 2]
   import Cinder.TestRunnerHelpers
 
+  alias Cinder.Acquisition.IndexerSource
   alias Cinder.Acquisition.IndexerSource.{Native, Prowlarr}
   alias Cinder.Acquisition.IndexerSource.Native.{IndexerState, IndexerStatus, TestRunner}
   alias Cinder.{ConfigCase, Indexers, Settings}
@@ -765,6 +766,133 @@ defmodule CinderWeb.SetupLiveTest do
       assert has_element?(lv, "#test-target-indexer ~ .badge-success", "OK")
     end
 
+    # #2008: a Test result recorded while the page recomputes its gate lands on the badge and the
+    # row alike. The clock records it on the page's first read after the notice, so a badge read
+    # before that one, as `main` read it before #2008, would miss it. The next test takes a badge
+    # read after it.
+    test "a result recorded during an indexer change's recompute reaches the badge and the row",
+         %{conn: conn} do
+      indexer = indexer!(:newznab, "nzb.example")
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "native")
+      # The save's queued table refresh sends its own notice: let it run before the clock records.
+      render(lv)
+      assert has_element?(lv, "#setup-check-indexer .hero-x-circle")
+      assert has_element?(lv, "#test-reason-indexer.text-error", "nzb.example")
+
+      record_on_first_page_read(lv, indexer)
+      send(lv.pid, {CinderWeb.IndexersComponent, :indexers_changed})
+
+      assert has_element?(lv, "#setup-check-indexer .hero-check-circle.text-success")
+      refute has_element?(lv, "#test-reason-indexer")
+      assert has_element?(lv, "#test-target-indexer ~ .badge-success", "OK")
+    end
+
+    # A second read of the saved states in the same recompute, in either order and at any clock
+    # value, would see the result the first read missed.
+    test "a result recorded after an indexer change's one read waits for the next recompute",
+         %{conn: conn} do
+      indexer = indexer!(:newznab, "nzb.example")
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "native")
+      render(lv)
+      assert has_element?(lv, "#test-reason-indexer.text-error", "nzb.example")
+
+      record_after_first_status_read(indexer)
+      send(lv.pid, {CinderWeb.IndexersComponent, :indexers_changed})
+
+      assert has_element?(lv, "#setup-check-indexer .hero-x-circle")
+      assert has_element?(lv, "#test-reason-indexer.text-error", "nzb.example")
+      refute has_element?(lv, "#test-target-indexer ~ .badge-success")
+
+      # The next recompute reads the recorded result on both.
+      send(lv.pid, {CinderWeb.IndexersComponent, :indexers_changed})
+      assert has_element?(lv, "#setup-check-indexer .hero-check-circle.text-success")
+      assert has_element?(lv, "#test-target-indexer ~ .badge-success", "OK")
+    end
+
+    # The badge keeps the source's health: with no indexer usable it is red, while the row,
+    # passed by the running limit, is yellow.
+    test "an indexer waiting out a limit keeps the Indexers check red beside a yellow row",
+         %{conn: conn} do
+      indexer!(:newznab, "nzb.example") |> record!({:limit, DateTime.add(@now, 600)})
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "native")
+      render(lv)
+
+      assert has_element?(lv, "#setup-check-indexer .text-warning", "nzb.example")
+      assert has_element?(lv, "#test-reason-indexer.text-error", "nzb.example")
+    end
+
+    # The save checks every setup target in tasks, then recomputes the gate: the clock records on
+    # the recompute's read, after the tasks' read.
+    test "a result recorded during a save's recompute reaches the badge and the row",
+         %{conn: conn} do
+      indexer = indexer!(:newznab, "nzb.example")
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      record_on_first_page_read(lv, indexer)
+
+      # The save's own render, before its queued table refresh recomputes again.
+      html = LazyHTML.from_fragment(validate(lv, "native"))
+
+      assert html
+             |> LazyHTML.query("#setup-check-indexer .hero-check-circle.text-success")
+             |> Enum.any?()
+
+      assert html |> LazyHTML.query("#test-target-indexer ~ .badge-success") |> Enum.any?()
+      refute html |> LazyHTML.query("#test-reason-indexer") |> Enum.any?()
+    end
+
+    test "finish reads the Indexers check from the same saved indexers as the row",
+         %{conn: conn} do
+      indexer = usable!(:newznab, "nzb.example")
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "native")
+      # Runs the save's queued table refresh and its notice before the disable (#2014).
+      render(lv)
+      assert has_element?(lv, "#finish-setup:not([disabled])")
+      assert has_element?(lv, "#test-target-indexer ~ .badge-success", "OK")
+
+      # Another tab disables it: no message tells this page.
+      {:ok, _row} = Indexers.set_enabled(nil, indexer.id, indexer.lock_version, false)
+
+      lv |> element("#finish-setup") |> render_click()
+      refute Settings.setup_complete?()
+      assert has_element?(lv, "#setup-check-indexer .text-error", "No indexer is enabled")
+      assert has_element?(lv, "#test-reason-indexer.text-error", "No indexer is enabled")
+      refute has_element?(lv, "#test-target-indexer ~ .badge-success")
+    end
+
+    test "a Test of another target reads the Indexers check from the same saved indexers as the row",
+         %{conn: conn} do
+      indexer = indexer!(:newznab, "nzb.example")
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "native")
+      render(lv)
+      assert has_element?(lv, "#test-reason-indexer.text-error", "nzb.example")
+
+      # A success written behind the page, with no notice to it.
+      record!(indexer, :success)
+
+      lv |> element("#test-target-usenet") |> render_click()
+      assert has_element?(lv, "#setup-check-indexer .hero-check-circle.text-success")
+      refute has_element?(lv, "#test-reason-indexer")
+      assert has_element?(lv, "#test-target-indexer ~ .badge-success", "OK")
+    end
+
+    # The badge shows once a save or a Test checked the indexers on this page.
+    test "an indexer change shows no Indexers check before one ran on the page", %{conn: conn} do
+      {:ok, saved, _html} = live(conn, ~p"/setup")
+      validate(saved, "native")
+      assert IndexerSource.configured() == Native
+      assert has_element?(saved, "#test-target-indexer ~ .badge")
+
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      send(lv.pid, {CinderWeb.IndexersComponent, :indexers_changed})
+      assert has_element?(lv, "#setup-check-indexer .text-error", "No indexer added")
+      refute has_element?(lv, "#test-target-indexer ~ .badge")
+    end
+
     test "a saved switch to Built-in makes Delete warn about the only working indexer",
          %{conn: conn} do
       %{id: id} = usable!(:newznab, "nzb.example")
@@ -1110,6 +1238,24 @@ defmodule CinderWeb.SetupLiveTest do
       refute has_element?(lv, "#setup-check-indexer", @coverage)
       assert has_element?(lv, "#finish-setup:not([disabled])")
     end
+
+    # Built-in, with no indexer added, would read "No indexer added", and a new probe would fail.
+    test "an indexer change keeps the Indexers check of the last Prowlarr probe", %{conn: conn} do
+      conn = log_in_user(conn, Cinder.AccountsFixtures.admin_fixture())
+      ConfigCase.put_env(Native, clock: fn -> @now end)
+      stub_all_services_ok()
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "prowlarr")
+      render(lv)
+      assert has_element?(lv, "#test-target-indexer ~ .badge-success", "OK")
+
+      Req.Test.stub(Cinder.ProwlarrStub, &Req.Test.transport_error(&1, :econnrefused))
+      send(lv.pid, {CinderWeb.IndexersComponent, :indexers_changed})
+
+      assert has_element?(lv, "#test-target-indexer ~ .badge-success", "OK")
+      refute has_element?(lv, "#test-reason-indexer")
+      assert has_element?(lv, "#setup-check-indexer .hero-check-circle")
+    end
   end
 
   test "a SABnzbd configuration warning shows yellow with its reason in the download row",
@@ -1170,6 +1316,47 @@ defmodule CinderWeb.SetupLiveTest do
   end
 
   defp usable!(type, host), do: indexer!(type, host) |> record!(:success)
+
+  # Native's clock records a success for `indexer` on the page process's first call to it, so
+  # the record lands between whatever the page read before that call and what it reads after.
+  defp record_on_first_page_read(lv, indexer) do
+    page = lv.pid
+
+    ConfigCase.put_env(Native,
+      clock: fn ->
+        if self() == page and not Process.get(:recorded_on_first_read, false) do
+          Process.put(:recorded_on_first_read, true)
+          :written = IndexerStatus.record(indexer, :success, @now)
+        end
+
+        @now
+      end
+    )
+  end
+
+  # Records a success for `indexer` right after the first read of the saved states by any process
+  # but the test's: the first `native_indexer_status` SELECT, which the repo's query telemetry
+  # reports in the process that ran it. A recompute that reads them once records nothing until the
+  # next one, whatever clock value its reads share.
+  defp record_after_first_status_read(indexer) do
+    test = self()
+    reads = :atomics.new(1, [])
+    ref = make_ref()
+
+    :telemetry.attach(
+      ref,
+      [:cinder, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if self() != test and metadata.source == "native_indexer_status" and
+             String.starts_with?(metadata.query, "SELECT") and
+             :atomics.add_get(reads, 1, 1) == 1,
+           do: :written = IndexerStatus.record(indexer, :success, @now)
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+  end
 
   defp record!(indexer, answer) do
     assert IndexerStatus.record(indexer, answer, @now) in [:written, :unchanged]

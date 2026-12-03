@@ -27,7 +27,11 @@ defmodule CinderWeb.SetupLive do
   (`{CinderWeb.IndexersComponent, :indexers_changed}`, after a saved add or edit, enable switch
   and Delete, a finished Test, a backoff's end and the refresh after each saved form), and again
   on `finish`, from the saved indexer states and the latest check of every other target, before
-  it marks setup complete. On Prowlarr the indexer requirement stays the latest live probe.
+  it marks setup complete. Each recompute on Built-in, on a notice, `finish`, a Test or a save,
+  also sets the Indexers Test badge, once a check has shown it, from the same read of the saved
+  states as the requirement (#2008). On Prowlarr the gate and the badge read no saved indexer:
+  the indexer requirement and the badge keep the page's last indexer check, a live probe once a
+  Test or a save ran on Prowlarr.
   """
   use CinderWeb, :live_view
 
@@ -120,18 +124,10 @@ defmodule CinderWeb.SetupLive do
     {:noreply, socket}
   end
 
-  # On Built-in the Indexers check (`Native.health/0`) reads the saved indexers' states and sends
-  # no request, so a check the page shows is read again on the same changes as the row. Prowlarr's
-  # check reads no saved indexer and stays as its last Test or save left it.
+  # On Built-in the recompute reads the Indexers check again with the row (`assign_gate/2`). On
+  # Prowlarr the requirement and the badge keep the page's last indexer check.
   def handle_info({IndexersComponent, :indexers_changed}, socket) do
-    health = socket.assigns.health
-
-    health =
-      if Map.has_key?(health, "indexer") and IndexerSource.configured() == Native,
-        do: Map.put(health, "indexer", Health.check("indexer")),
-        else: health
-
-    {:noreply, assign_gate(socket, health)}
+    {:noreply, assign_gate(socket, socket.assigns.health)}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -160,30 +156,46 @@ defmodule CinderWeb.SetupLive do
     end
   end
 
-  # `health` holds each target's last check as it answered, for the Test badges. The gate reads
-  # `statuses`, the same map with the indexer's requirement in place of its check on Built-in.
+  # `health` holds each target's last check, for the Test badges: as it answered, except the
+  # indexer's on Built-in, which each recompute reads again (`indexer_requirement/1`). The gate
+  # reads `statuses`, the same map with the indexer's requirement in place of its check on
+  # Built-in.
   defp assign_gate(socket, health) do
-    statuses = Map.put(health, "indexer", indexer_requirement(health))
+    {health, requirement} = indexer_requirement(health)
+    statuses = Map.put(health, "indexer", requirement)
     assign(socket, health: health, statuses: statuses, can_finish: all_passing?(statuses))
   end
 
+  # On Built-in, one read of the saved states, judged at one instant, gives the requirement and,
+  # once the Indexers check was shown, that check (#2008): a Test result recorded between two
+  # reads would pair a green row with the badge's old reason. The check is `Native.health/0`'s
+  # answer for that read.
   defp indexer_requirement(health) do
-    if IndexerSource.configured() == Native,
-      do: native_requirement(health),
-      else: health["indexer"]
+    if IndexerSource.configured() == Native do
+      now = Native.now()
+      entries = IndexerState.list(now)
+      source_health = IndexerState.health(entries, now)
+
+      health =
+        if Map.has_key?(health, "indexer"),
+          do: Map.put(health, "indexer", source_health),
+          else: health
+
+      {health, native_requirement(entries, source_health, health)}
+    else
+      {health, health["indexer"]}
+    end
   end
 
-  # One read of the saved states, judged at one instant, for the gate, the reason and the
-  # protocols. With no indexer passing, `IndexerState.health/2` is an error.
-  defp native_requirement(health) do
-    now = Native.now()
-    entries = IndexerState.list(now)
+  # The gate, the reason and the protocols, from `entries` and the `source_health` they give.
+  # With no indexer passing, `source_health` is an error.
+  defp native_requirement(entries, source_health, health) do
     passing = Enum.filter(entries, &IndexerState.passes?/1)
 
     cond do
-      passing == [] -> IndexerState.health(entries, now)
+      passing == [] -> source_health
       not covers_a_working_client?(passing, health) -> {:error, :no_protocol_match}
-      true -> passing_level(IndexerState.health(entries, now))
+      true -> passing_level(source_health)
     end
   end
 
