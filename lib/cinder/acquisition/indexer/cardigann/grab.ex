@@ -62,10 +62,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
      details page, fetched first when one needs it. In file order, each selector's value,
      trimmed, runs through its `filters`, in the definition's charset. The first that gives a
      value that is not blank wins:
-     - a magnet holding a secret off the credential hosts
-       (`Cinder.Acquisition.Indexer.Cardigann.Fetch.secret_link?/2`) is
-       `{:cardigann_grab, :secret_host}`; any other magnet is `{:magnet, link}` under the
-       client's `allow_magnet`, else `:unsupported_download_url`;
+     - a magnet that carries a secret, as "Limits" says, is `{:cardigann_grab, :secret_host}`
+       (`Cinder.Acquisition.Indexer.Cardigann.Fetch.secret_link?/2`), and no later selector
+       runs; any other magnet is `{:magnet, link}` under the client's `allow_magnet`, else
+       `:unsupported_download_url`;
      - any other value is resolved against the URL that answered the details page, or the link
        for a value from the `before` answer, as Prowlarr's `ResolvePath(href, link)`, its
        fragment dropped. One that is not an http(s) URL is skipped. Otherwise it is fetched, and
@@ -120,10 +120,29 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   - Every request takes `Cinder.HTTPPolicy`'s untrusted path through
     `Cinder.Acquisition.Indexer.Cardigann.Fetch`: a validated public address, and before each
     request and each redirect, before its DNS lookup, the secret check: a hop that would carry a
-    secret off the credential hosts is never sent, `{:cardigann_grab, :secret_host}`. Here a URL
-    or a POST body carries one when it holds a secret value, or when the definition's row fields
-    or download block (`Variables.download_texts/1`: its selectors, `infohash` and `before`, the
-    headers aside) reference a secret setting.
+    secret off the credential hosts is never sent, `{:cardigann_grab, :secret_host}`, and a
+    magnet that carries one is that answer too. A hop or a magnet carries one when its URL, its
+    POST body or the magnet holds a secret value in a form the check reads
+    (`Fetch.carries_secret?/3`), or by reference, when the template that built it names a
+    secret setting that holds a value (#1854; `Variables.download_groups/1`, the headers aside):
+    - the grab's link, the details page fetched from it, and the link fetched with no selector:
+      a row field template, as the search reads it;
+    - the `before` request, its URL and its body: its `path` or one of its `inputs`;
+    - a link or a magnet a selector gives: that selector's `selector` or one of its `filters`'
+      arguments;
+    - the `infohash` magnet: the `hash` or `title` selector, or one of their filters' arguments;
+    - a redirect hop and a magnet a redirect names: never, with two exceptions. A 307 or 308
+      that keeps a `before` POST body whose `inputs` name one keeps that reference, since the
+      body can hold the secret in a form the check does not read; a 301, 302 or 303 drops the
+      body and the reference with it. A `Location` with no scheme and no host keeps the
+      reference that the template of the answered hop's URL gave it, since it can keep that
+      URL's path or query; the reference of a body the redirect drops stays behind.
+
+    A download template that names a `.DownloadUri.*` variable names a secret setting whenever
+    the row field templates name one, since it can copy the secret out of the link in a form the
+    check does not read. A hop's FlareSolverr step reads the same answer: a challenged hop that
+    carries a secret, by value or by reference, solves on the base URL
+    (`FlareSolverr.handed/4`), never on its own URL or body.
   - A 301, 302 or 303 turns a POST into a GET with no body; a 307 or 308 keeps the method and the
     body, which the secret check reads again before that hop (`Fetch.redirected/2`).
   - Each request follows at most `Fetch.max_redirects/0` redirects, whatever the definition's
@@ -208,7 +227,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   @deadline_ms 90_000
   @worker_ms 30_000
   @redirect_statuses [301, 302, 303, 307, 308]
-  @get %{method: :get, body: nil, site_headers: nil}
+  # `secret_body?`: the body was built by a template that names a secret setting (#1854).
+  @get %{method: :get, body: nil, site_headers: nil, secret_body?: false}
   # A 40-digit hex or 32-character base32 info hash, as `xt=urn:btih:` takes.
   @info_hash ~r/\A(?:[0-9a-fA-F]{40}|[A-Za-z2-7]{32})\z/
 
@@ -267,7 +287,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     variables = variables(copy, url)
 
     state = %{
-      request: request,
+      request: with_reference(request, true),
+      references: references(request),
       deadline_at: deadline_at,
       jar: Jar.new(),
       store: nil,
@@ -415,7 +436,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
             download_block(copy, url, before_page, state)
 
           true ->
-            state |> fetch(url, Keyword.fetch!(state.opts, :max_bytes), state.final) |> elem(0)
+            max_bytes = Keyword.fetch!(state.opts, :max_bytes)
+            state |> fetch(url, max_bytes, state.final, state.references.link) |> elem(0)
         end
 
       {:stop, answer} ->
@@ -438,20 +460,28 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     end
   end
 
+  # The grab's request. The state keeps it with both reference flags true, the safe answer: each
+  # check of a hop or a magnet sets them from the template that built it (`with_reference/2`).
   defp request(copy, deadline_at, opts) do
-    request = copy.request.(context(deadline_at, opts), Native.now())
-    referenced? = request.link_secret_referenced? or request.download_secret_referenced?
-
-    # Every URL the grab sends, and every magnet it returns, holds a secret when the row's
-    # fields or the download block reference one.
-    Map.merge(request, %{
+    copy.request.(context(deadline_at, opts), Native.now())
+    |> Map.merge(%{
       follow_redirects?: true,
-      secret_referenced?: referenced?,
-      link_secret_referenced?: referenced?,
       resolver: Keyword.get(opts, :resolver),
       req_options: if(plug = Keyword.get(opts, :plug), do: [plug: plug])
     })
   end
+
+  # Which template groups name a secret setting (#1854): the row fields, for the grab's link,
+  # its details page and the plain link (`link`), and each group of the download block
+  # (`Cinder.Acquisition.Indexer.Cardigann.Variables.download_groups/1`).
+  defp references(request) do
+    Map.put(request.download_references, :link, request.link_secret_referenced?)
+  end
+
+  # `request` as the secret check reads it for a hop or a magnet that carries a secret by
+  # reference when `referenced?` is true; its own text is read either way.
+  defp with_reference(request, referenced?),
+    do: %{request | secret_referenced?: referenced?, link_secret_referenced?: referenced?}
 
   # --- download.before ---
 
@@ -465,8 +495,16 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   defp before(block, copy, url, state) do
     case before_request(block, copy, url, state) do
       {:ok, before_url, out} ->
+        %{before_path: path?, before_inputs: inputs?} = state.references
+
         {{answer, trusted}, after_before} =
-          fetch(Map.delete(state, :trusted?), before_url, Fetch.max_bytes(), out)
+          fetch(
+            Map.delete(state, :trusted?),
+            before_url,
+            Fetch.max_bytes(),
+            out,
+            path? or (inputs? and out.method == :get)
+          )
 
         before_answer(answer, trusted, %{state | jar: after_before.jar})
 
@@ -506,8 +544,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
       query = Query.encode_pairs(pairs, state.charset)
       out = %{@get | site_headers: with_referer(state.site_headers, url, state)}
 
+      # The inputs build a POST's body, so a 307 or 308 that keeps it keeps their reference.
       if String.downcase(block.method || "", :ascii) == "post",
-        do: {:ok, URI.to_string(uri), %{out | method: :post, body: query}},
+        do:
+          {:ok, URI.to_string(uri),
+           %{out | method: :post, body: query, secret_body?: state.references.before_inputs}},
         else: {:ok, URI.to_string(Query.with_query(uri, query)), out}
     else
       {:error, kind} when kind in [:regex_limit, :filter_output_cap] -> {:error, kind}
@@ -548,7 +589,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   # `{:ok, page, trusted, state}` for a 2xx page that is no login redirect; any other answer
   # goes to the check as it is, `{:answer, answer}`.
   defp page(nil, url, state) do
-    case fetch(Map.delete(state, :trusted?), url, Fetch.max_bytes()) do
+    case fetch(Map.delete(state, :trusted?), url, Fetch.max_bytes(), @get, state.references.link) do
       {{{:ok, %{status: status, login_redirect: false} = page}, trusted}, state}
       when status in 200..299 ->
         {:ok, page, trusted, state}
@@ -592,7 +633,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
          {:ok, hash} <- infohash_value(values, "hash", state),
          true <- Regex.match?(@info_hash, hash) || :infohash_not_found,
          {:ok, title} <- infohash_value(values, "title", state) do
-      magnet_or_refusal(Magnet.from_infohash(hash, title), state)
+      magnet_or_refusal(Magnet.from_infohash(hash, title), state.references.infohash, state)
     else
       {:error, reason} -> {:error, {:cardigann_grab, reason}}
       {:limit, kind} -> {:error, {:cardigann_grab, kind}}
@@ -669,8 +710,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
             state}
   end
 
-  # Every selector's value in file order, `{value, filters, base, trusted}`, beside the first
-  # limit a template hit, in file order; or `{:answer, answer}` for a page that does not read.
+  # Every selector's value in file order, `{value, filters, base, trusted, referenced?}`,
+  # `referenced?` whether its own templates name a secret setting, beside the first limit a
+  # template hit, in file order; or `{:answer, answer}` for a page that does not read.
   defp entries(sources, state) do
     Enum.reduce_while(sources, {:ok, []}, fn source, {:ok, entries} ->
       case source_entries(source, state) do
@@ -693,8 +735,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
 
         {:ok,
          for(
-           {_index, value, filters, base, trusted} <- sorted,
-           do: {value, filters, base, trusted}
+           {index, value, filters, base, trusted} <- sorted,
+           do: {value, filters, base, trusted, Enum.at(state.references.selectors, index)}
          ), limit}
 
       answer ->
@@ -838,14 +880,14 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
       else: {{:error, {:cardigann_grab, limit || :no_link}}, page_trusted}
   end
 
-  defp try_values(copy, [{value, filters, base, trusted} | rest], fallback, limit, state) do
+  defp try_values(copy, [{value, filters, base, trusted, ref?} | rest], fallback, limit, state) do
     case selector_link(value, filters, state.variables, base, state) do
       {:magnet, magnet} ->
-        magnet_answer(magnet, trusted, state)
+        {magnet_or_refusal(magnet, ref?, state), trusted}
 
       {:link, link} ->
         copy
-        |> link_answer(link, trusted, state)
+        |> link_answer({link, ref?}, trusted, state)
         |> next_or_answer(copy, rest, fallback, limit)
 
       {:limit, kind} ->
@@ -893,18 +935,16 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     ArgumentError -> :next
   end
 
-  defp magnet_answer(magnet, trusted, state), do: {magnet_or_refusal(magnet, state), trusted}
-
   # The selector link's answer, or `{:next, state}`, `state` holding the cookies its chain kept,
   # when its chain ends on `:unsupported_download_url` (the URL rules refuse the link or a
   # redirect's scheme, or a redirect names a magnet the client cannot take): the value comes from
   # a page that can change, so it says nothing lasting about the release. Also `{:next, state}`
-  # when `testlinktorrent` moves on from it.
-  defp link_answer(copy, link, page_trusted, state) do
+  # when `testlinktorrent` moves on from it. `referenced?`: the selector names a secret setting.
+  defp link_answer(copy, {link, referenced?}, page_trusted, state) do
     max_bytes = Keyword.fetch!(state.opts, :max_bytes)
 
     {{fetched, from_source}, after_link} =
-      fetch(Map.put(state, :trusted?, page_trusted), link, max_bytes, state.final)
+      fetch(Map.put(state, :trusted?, page_trusted), link, max_bytes, state.final, referenced?)
 
     cond do
       fetched == {:error, :unsupported_download_url} ->
@@ -952,11 +992,15 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   # Fetches `url` and its redirects under the grab's deadline: `{{answer, from_source}, state}`,
   # `answer` shaped as `Cinder.Download.Client.Fetch.answer/3`'s.
   # `out` is the request's method, body and site headers (nil for the grab's own), which a
-  # redirect keeps or drops as `Fetch.redirected/2` says.
-  defp fetch(state, url, max_bytes, out \\ @get) do
-    state = state |> Map.put_new(:trusted?, true) |> Map.merge(%{max_bytes: max_bytes, out: out})
+  # redirect keeps or drops as `Fetch.redirected/2` says. `url_referenced?`: the template that
+  # built `url` names a secret setting; a body's reference is `out.secret_body?`.
+  defp fetch(state, url, max_bytes, out, url_referenced?) do
+    state =
+      state
+      |> Map.put_new(:trusted?, true)
+      |> Map.merge(%{max_bytes: max_bytes, out: out, url_referenced?: url_referenced?})
 
-    case Fetch.request_target(url, state.request, out.body) do
+    case Fetch.request_target(url, with_reference(state.request, referenced?(state)), out.body) do
       {:ok, target} ->
         # A replay's request and deadline hold for its own redirects only: the next fetch
         # starts from the grab's own, so it can solve a challenge of its own.
@@ -999,8 +1043,13 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   defp step_error(kind) when kind in [:forbidden_address, :dns], do: kind
   defp step_error(kind), do: {:cardigann_grab, kind}
 
-  defp hop_request(state),
-    do: Map.put(state.request, :context, context(state.deadline_at, state.opts))
+  # FlareSolverr reads the hop's own answer of the secret check (#1854): a hop that carries a
+  # secret, by value or by reference, solves on the base URL.
+  defp hop_request(state) do
+    state.request
+    |> with_reference(referenced?(state))
+    |> Map.put(:context, context(state.deadline_at, state.opts))
+  end
 
   # The replay runs under the solve's budget end, which `FlareSolverr.step/5` put in its context.
   defp replayed(state, request),
@@ -1020,7 +1069,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   defp redirect(response, target, location, state, hops) do
     cond do
       Torrent.magnet?(location) ->
-        {{magnet_or_refusal(location, state), state.trusted?}, state}
+        {{magnet_or_refusal(location, false, state), state.trusted?}, state}
 
       hops >= Fetch.max_redirects() ->
         {{{:error, :too_many_redirects}, state.trusted?}, state}
@@ -1030,20 +1079,38 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     end
   end
 
-  # A magnet, from a selector or a redirect, under the secret check and the client's
-  # `allow_magnet`.
-  defp magnet_or_refusal(magnet, state) do
+  # A magnet, from a selector, `infohash` or a redirect, under the secret check and the client's
+  # `allow_magnet`. `referenced?`: the template that built it names a secret setting; never for
+  # a redirect's magnet, which is read by its own text.
+  defp magnet_or_refusal(magnet, referenced?, state) do
     cond do
-      Fetch.secret_link?(magnet, state.request) -> {:error, {:cardigann_grab, :secret_host}}
-      Keyword.get(state.opts, :allow_magnet, false) -> {:magnet, magnet}
-      true -> {:error, :unsupported_download_url}
+      Fetch.secret_link?(magnet, with_reference(state.request, referenced?)) ->
+        {:error, {:cardigann_grab, :secret_host}}
+
+      Keyword.get(state.opts, :allow_magnet, false) ->
+        {:magnet, magnet}
+
+      true ->
+        {:error, :unsupported_download_url}
     end
   end
 
+  # A redirect hop is read by its own text (#1854). It carries a secret by reference only through
+  # a body a template that names a secret setting built, which a 307 or 308 keeps, or through the
+  # part of the previous hop's URL that a relative `Location` keeps, when that URL's template
+  # named one.
   defp follow(response, target, location, state, hops) do
-    state = %{state | out: Fetch.redirected(state.out, response.status)}
+    out = Fetch.redirected(state.out, response.status)
+    out = %{out | secret_body?: is_binary(out.body) and out.secret_body?}
+    url_referenced? = state.url_referenced? and relative?(location)
+    state = %{state | out: out, url_referenced?: url_referenced?}
 
-    case Fetch.redirect_target(target, location, state.request, state.out.body) do
+    case Fetch.redirect_target(
+           target,
+           location,
+           with_reference(state.request, referenced?(state)),
+           out.body
+         ) do
       {:ok, next} ->
         if state.trusted? and credential?(next.uri, state) and login_path?(next.uri) do
           answer = %{answer_of(response, next.uri, true) | login_redirect: true}
@@ -1056,6 +1123,16 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
         {{{:error, redirect_refusal(reason)}, state.trusted?}, state}
     end
   end
+
+  # A `Location` with no scheme and no host merges with the URL it answers, which gives it that
+  # URL's host and, as RFC 3986 section 5.2 merges it, that URL's path or query when it names none
+  # or a relative path. It is parsed with `URI.parse/1`, as `Cinder.HTTPPolicy` parses it for
+  # that merge.
+  defp relative?(location), do: match?(%URI{scheme: nil, host: nil}, URI.parse(location))
+
+  # A hop carries a secret by reference when its URL's template or its body's names a secret
+  # setting. `out.secret_body?` is true only while `out` holds a body.
+  defp referenced?(state), do: state.url_referenced? or state.out.secret_body?
 
   defp send_get(target, state) do
     left_ms = state.deadline_at - System.monotonic_time(:millisecond)

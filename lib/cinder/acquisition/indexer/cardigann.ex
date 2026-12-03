@@ -175,14 +175,16 @@ defmodule Cinder.Acquisition.Indexer.Cardigann do
         values: Map.merge(plain, secrets)
       },
       request: fn context, now ->
+        link_referenced? = referenced?(field_texts(definition.search), secret_values)
+
         %{
           context: context,
           follow_redirects?: definition.followredirect == true,
           secrets: Map.values(secret_values),
           secret_referenced?: referenced?(search_texts(definition.search), secret_values),
-          link_secret_referenced?: referenced?(field_texts(definition.search), secret_values),
-          download_secret_referenced?:
-            referenced?(Variables.download_texts(definition.download), secret_values),
+          link_secret_referenced?: link_referenced?,
+          download_references:
+            download_references(definition.download, secret_values, link_referenced?),
           credential_hosts:
             CredentialHosts.hosts(definition, %{
               stored_url: indexer.base_url,
@@ -229,6 +231,26 @@ defmodule Cinder.Acquisition.Indexer.Cardigann do
   # Whether any of `texts`, a definition's templates, reads one of the secret settings.
   defp referenced?(texts, secret_values),
     do: Enum.any?(Map.keys(secret_values), &Query.reads_setting?(texts, &1))
+
+  # Whether each template group of the download block (`Variables.download_groups/1`) names a
+  # secret setting, for the grab (#1854): by `.Config.<key>`, or by a `.DownloadUri.*` variable
+  # while the row fields name one (`link_referenced?`), since such a template can copy the secret
+  # out of the grab's link in a form the value check does not read.
+  defp download_references(download, secret_values, link_referenced?) do
+    names? = fn texts ->
+      referenced?(texts, secret_values) or
+        (link_referenced? and Enum.any?(texts, &String.contains?(&1, ".DownloadUri.")))
+    end
+
+    groups = Variables.download_groups(download)
+
+    %{
+      selectors: Enum.map(groups.selectors, names?),
+      infohash: names?.(groups.infohash),
+      before_path: names?.(groups.before_path),
+      before_inputs: names?.(groups.before_inputs)
+    }
+  end
 
   defp search_texts(search) do
     paths =

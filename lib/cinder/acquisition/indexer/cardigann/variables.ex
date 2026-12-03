@@ -82,25 +82,47 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Variables do
   only to the definition's own hosts.
   """
   @spec download_texts(map() | nil) :: [String.t()]
-  def download_texts(nil), do: []
-
   def download_texts(download) do
+    groups = download_groups(download)
+
+    List.flatten(groups.selectors) ++
+      groups.infohash ++ groups.before_path ++ groups.before_inputs
+  end
+
+  @doc """
+  The texts of `download_texts/1` by the template group a grab renders apart (#1854): each
+  selector's texts, in file order (`selectors`), `infohash`'s `hash` and `title` texts together
+  (`infohash`), `before`'s `path` (`before_path`) and its input values (`before_inputs`). Every
+  group is empty for no block.
+  """
+  @spec download_groups(map() | nil) :: %{
+          selectors: [[String.t()]],
+          infohash: [String.t()],
+          before_path: [String.t()],
+          before_inputs: [String.t()]
+        }
+  def download_groups(nil), do: %{selectors: [], infohash: [], before_path: [], before_inputs: []}
+
+  def download_groups(download) do
     infohash = download.infohash || %{}
     before = download.before || %{}
+    inputs = for {_key, value} <- before[:inputs] || [], do: value
 
-    blocks =
-      download.selectors ++ Enum.reject([infohash[:hash], infohash[:title]], &is_nil/1)
+    %{
+      selectors: Enum.map(download.selectors, &block_texts/1),
+      infohash:
+        [infohash[:hash], infohash[:title]]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.flat_map(&block_texts/1),
+      before_path: Enum.filter([before[:path]], &is_binary/1),
+      before_inputs: Enum.filter(inputs, &is_binary/1)
+    }
+  end
 
-    selector_texts =
-      for block <- blocks,
-          text <-
-            [block.selector] ++
-              for(filter <- block.filters || [], arg <- List.wrap(filter.args), do: arg),
-          do: text
-
-    before_texts = [before[:path] | for({_key, value} <- before[:inputs] || [], do: value)]
-
-    Enum.filter(selector_texts ++ before_texts, &is_binary/1)
+  # A selector block's `selector`, then each of its filters' arguments, the binaries only.
+  defp block_texts(block) do
+    args = for filter <- block.filters || [], arg <- List.wrap(filter.args), do: arg
+    Enum.filter([block.selector | args], &is_binary/1)
   end
 
   @doc """

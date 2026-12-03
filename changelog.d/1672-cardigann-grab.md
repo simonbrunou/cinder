@@ -20,7 +20,7 @@
   but for #1679's `before` request and #1680's form login. A request that would carry a secret
   setting to a host outside the indexer's own hosts is never sent, and a magnet that would
   carry one is refused. A URL or magnet carries one when it holds a secret value, or when the
-  definition's row fields or download block name a secret setting that holds one. A cookie one
+  template that built it names a secret setting that holds one, as #1854 says. A cookie one
   of the indexer's own hosts sets on a request of the download block goes back only to that
   scheme, host and port, and only for the rest of the grab, but for #1680's stored login
   cookies. A failure of the download block, such as no link, a parser worker crash, a regex

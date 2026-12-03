@@ -9,8 +9,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
   1. the secret check: when the URL or a POST's form body holds a secret value (raw,
      `application/x-www-form-urlencoded` or percent-encoded, spaces as `+` or `%20`, each encoded
      from UTF-8 and from the request's `charset`, the definition's, #1678; or encoded twice, as a
-     `$raw` input's value is, #1679), or the definition's search templates reference a secret
-     setting (`secret_referenced?: true`), the URL's host must be in the copy's
+     `$raw` input's value is, #1679), or the request carries one by reference
+     (`secret_referenced?: true`: for a search, its templates reference a secret setting; for a
+     grab's hop, the template that built it does, as `Cardigann.Grab` says), the URL's host
+     must be in the copy's
      `credential_hosts`; otherwise nothing is sent and the answer is `:secret_host`. A secret is a
      declared setting's stored secret that is not blank and differs from the copy's default
      (`Cinder.Indexers.Definitions.Hold`'s rule);
@@ -81,7 +83,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
           required(:secrets) => [String.t()],
           required(:secret_referenced?) => boolean(),
           required(:link_secret_referenced?) => boolean(),
-          optional(:download_secret_referenced?) => boolean(),
+          optional(:download_references) => %{
+            selectors: [boolean()],
+            infohash: boolean(),
+            before_path: boolean(),
+            before_inputs: boolean()
+          },
           required(:credential_hosts) => MapSet.t(),
           required(:now) => DateTime.t(),
           optional(:charset) => Cinder.Acquisition.Indexer.Cardigann.Charset.t(),
@@ -345,10 +352,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
   defp resolver(request), do: Map.get(request, :resolver) || Keyword.get(config(), :resolver)
 
   @doc """
-  True when `link`, a row's link, holds a secret under `request` and is not an http(s) URL on a
-  credential host. It holds one when it holds a secret value in a form the secret check reads,
-  or when the definition's field templates reference a secret setting
-  (`link_secret_referenced?: true`). A magnet has no host, so such a magnet always holds one.
+  True when `link`, a row's link or a grab's magnet, holds a secret under `request` and is not
+  an http(s) URL on a credential host. It holds one when it holds a secret value in a form the
+  secret check reads, or when `link_secret_referenced?` is true: for a search's row, when the
+  definition's field templates reference a secret setting; for a grab's magnet, when the
+  template that built it names one, as `Cinder.Acquisition.Indexer.Cardigann.Grab`'s
+  "Limits" says. A magnet has no host, so such a magnet always holds one.
   """
   @spec secret_link?(String.t(), request()) :: boolean()
   def secret_link?(link, request) when is_binary(link) do
@@ -406,8 +415,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
 
   @doc """
   Whether a request to `url` with the form body `body` (nil for none) carries a secret under
-  `request`, as the secret check reads it: the definition's templates reference a secret setting
-  (`secret_referenced?`), or the URL or the body holds a secret value in a form the check reads.
+  `request`, as the secret check reads it: the request carries one by reference
+  (`secret_referenced?`, as the moduledoc's secret check says), or the URL or the body holds a
+  secret value in a form the check reads.
   """
   @spec carries_secret?(String.t(), binary() | nil, request()) :: boolean()
   def carries_secret?(url, body, request) do
