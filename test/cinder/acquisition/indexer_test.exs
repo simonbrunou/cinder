@@ -25,20 +25,33 @@ defmodule Cinder.Acquisition.IndexerTest do
   end
 
   describe "the budget" do
+    # `RequestDeadlines.capture/1` reads the budget from the event `Cinder.HTTPPolicy` emits once
+    # the request task exists, so these matches take any answer the request gives after that: a
+    # loaded host that stalls the stub past the budget turns it into an error, `:deadline` with
+    # 10 s left and `:timeout` at the 30 s own timeout (#1819). A request that finds no time left
+    # starts no task and emits no event, which fails the match.
     test "is the 30 s own timeout when 90 s are left" do
       options = stubbed(&Plug.Conn.send_resp(&1, 200, "ok"))
 
-      assert {{:ok, %Req.Response{status: 200}}, [{"/api", 30_000}]} =
+      assert {_answer, [{"/api", 30_000}]} =
                RequestDeadlines.capture(fn -> Indexer.request(context(90_000), options) end)
     end
 
     test "is the time left when that is shorter than the own timeout" do
       options = stubbed(&Plug.Conn.send_resp(&1, 200, "ok"))
+      started = System.monotonic_time(:millisecond)
+      context = context(10_000)
 
-      assert {{:ok, _response}, [{"/api", deadline_ms}]} =
-               RequestDeadlines.capture(fn -> Indexer.request(context(10_000), options) end)
+      assert {_answer, [{"/api", deadline_ms}]} =
+               RequestDeadlines.capture(fn -> Indexer.request(context, options) end)
 
-      assert deadline_ms in 9_000..10_000
+      # The lower bound gives back the time this test spent from just before it builds the context
+      # to just after the answer, as #1819 decided: headroom for a loaded host that stalls the
+      # test. A stall between building the context and the request reading the clock for its
+      # budget lowers the budget and the bound alike. A stall after that, in the stub or after the
+      # answer, lets a budget cut by less than the stall pass.
+      elapsed_ms = System.monotonic_time(:millisecond) - started
+      assert deadline_ms in (10_000 - elapsed_ms)..10_000//1
     end
 
     test "with no time left sends nothing and reads as the deadline" do
@@ -72,10 +85,12 @@ defmodule Cinder.Acquisition.IndexerTest do
   end
 
   describe "an error" do
+    # 25 s left is under the 30 s own timeout, so the deadline still sets the budget. The time left
+    # is headroom for a loaded host that stalls the stub before its timeout (#1819).
     test "a timeout that comes before the deadline is the request's own" do
       options = stubbed(&Req.Test.transport_error(&1, :timeout))
 
-      assert {:error, :timeout} = Indexer.request(context(10_000), options)
+      assert {:error, :timeout} = Indexer.request(context(25_000), options)
     end
 
     for {name, answer, tag} <- [
