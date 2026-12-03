@@ -437,6 +437,18 @@
   run of "a reset names no Test that still runs" in that module passed while its `refute` was
   the first call after the send. On that page a probe's first call found the reset's notice in
   0 of 20 runs, and its second call in 20 of 20.
+- A test that fires an event, such as `render_submit` or `render_click`, whose handler passes
+  work on with `send_update/3` or `send(self(), ...)`, counts its `render(view)` calls as the
+  bullet above does: one for each message the view sends itself while it handles an earlier
+  queued message. The handler's own messages queue before its reply reaches the test, so they
+  take none. A `send(self(), ...)` from the component's `update/2` takes one. Count them before
+  the test's next database write too, since the view can read the database after that write. On
+  #2014 (PR #2027) `SetupLive`'s `validate` sent the indexers table a refresh, whose `update/2`
+  sent the page `:indexers_changed`, and the page recomputed its Finish gate on it. A
+  `has_element?` right after the submit could be answered before that message, and on a loaded
+  host the gate then read the indexer the test disabled next. With a `Native` clock stub that
+  slowed the refresh by 300 ms in the page process, the test failed with no `render(view)` before
+  the check and passed with one.
 - `render_change` and `render_submit`, given a view and an event or given an element, send their
   value through `Plug.Conn.Query.encode/1`, which leaves out an empty map or an empty list
   (`deps/phoenix_live_view/lib/phoenix_live_view/test/client_proxy.ex`):
