@@ -1078,9 +1078,15 @@ defmodule Cinder.HTTPPolicyTest do
               plug: {Req.Test, Cinder.HTTPPolicyTelemetryOkStub}
             ],
             64,
-            # A call meant to finish gets the 10 s deadline of testing.md: a loaded host stalled
-            # this one past 5 s (#1511).
-            10_000
+            # The deadline starts once the caller lets the request task run and covers the stub's
+            # answer, so a stall after that start and past the deadline turns the result into
+            # {:error, :request_timeout}. A loaded host stalled this call past its old 5 s
+            # deadline (#1511), and the :error case below past 10 s (#1997). The deadline is
+            # headroom: the largest `bounded_request/3` runs with (`@max_deadline_ms` in
+            # `Cinder.HTTPPolicy`), so under ExUnit's default 60 s per-test timeout a call that
+            # never returns fails as an ExUnit.TimeoutError. The crash-isolation test below names
+            # the flags that turn that timeout off.
+            4_294_967_295
           )
         end)
 
@@ -1107,8 +1113,10 @@ defmodule Cinder.HTTPPolicyTest do
               plug: {Req.Test, Cinder.HTTPPolicyTelemetryErrorStub}
             ],
             4,
-            # 10 s, as the :ok case above: a loaded host stalled this one past 5 s too (#1511).
-            10_000
+            # As in the :ok case above, a stall after the deadline starts and past it turns the
+            # size cap's {:error, :response_too_large} into {:error, :request_timeout}: the old
+            # 10 s deadline returned that on a loaded host (#1997). The same headroom as there.
+            4_294_967_295
           )
         end)
 
