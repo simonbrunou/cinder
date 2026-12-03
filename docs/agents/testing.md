@@ -461,6 +461,17 @@
   host the gate then read the indexer the test disabled next. With a `Native` clock stub that
   slowed the refresh by 300 ms in the page process, the test failed with no `render(view)` before
   the check and passed with one.
+- A test that proves the code reads some rows once per pass, such as one recompute, forces a write
+  between two reads of them, and fires that write from the read itself: a
+  `[:cinder, :repo, :query]` telemetry handler, which runs in the process that ran the query,
+  writes once after the first `SELECT` on the table from a process other than the test's, as
+  `record_after_first_status_read/1` in `CinderWeb.SetupLiveTest` does. A write fired from
+  another call on the way, such as `Native`'s `clock`, lands before both reads when both come
+  after that call. The mutant list holds a second read before the first and after it, each at the
+  first read's instant and at a new clock read. On #2008 (PR #2039) a clock that recorded on the
+  page's first call killed only the old order, whose clock call sat between the two reads: a
+  separate badge read after the clock call and a second `IndexerState.list/1` at the same instant
+  both survived. A review note and a second mutation round found them.
 - `render_change` and `render_submit`, given a view and an event or given an element, send their
   value through `Plug.Conn.Query.encode/1`, which leaves out an empty map or an empty list
   (`deps/phoenix_live_view/lib/phoenix_live_view/test/client_proxy.ex`):
