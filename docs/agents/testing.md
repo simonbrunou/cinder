@@ -303,7 +303,9 @@
   `mix test: no such test path: <path>` when a path under `test/` names no file or directory.
   Mix itself fails only when none of the given paths matches: on #786 a fence run with one
   mistyped file exited 0 without running it. A `<file>:<line>` can select a neighbour of the
-  test you meant, as a bullet below says.
+  test you meant, as a bullet below says. Make a mutation's, probe's or throwaway test's edit in
+  a checkout whose full `mix test` has exited, as the bullet below that starts "While a full
+  `mix test` runs" says.
 - Run a list of one-edit mutants with `scripts/mutation-check <file> <mutants.json> <test>...`.
   Its header gives the JSON shape, the checks it makes before the first mutant runs, the
   verdicts and the exit codes. Read the lines it prints under each verdict: the lines the edit
@@ -745,6 +747,13 @@
   with a probe that prints the awaited message's latency. More full runs make no loop: on #1463
   a one-process and a partitioned run took 18 and 10 minutes at a load of 20 to 65 and never
   repeated the failure.
+- While a full `mix test` runs, keep every mutation check, probe and throwaway edit in another
+  worktree, or wait for the run to exit. The run reads the checkout until it exits: its fences
+  scan the sources, and each partition runs `mix test.unchecked` in that checkout with only the
+  build folder copied (`Cinder.TestPartitions`). On #1819 (PR #2062), a `Process.sleep(30_200)`
+  probe written into a stub in `indexer_test.exs` during the branch's full run failed
+  `test/code_health/req_stub_sleep_test.exs` in that run's fences. The second full run then
+  waited for another checkout's lock and ended about 20 minutes after it started.
 - Once a full `mix test` passed on the branch, a review fix commit takes a short run before its
   push, never a second full suite: the fence run with the test files the four cases below add for
   each file it changes. CI runs the full suite on the push, which runs every file these short
