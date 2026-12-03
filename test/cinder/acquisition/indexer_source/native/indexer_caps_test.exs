@@ -127,4 +127,93 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
     assert IndexerCaps.read(indexer, fetch({:ok, @caps})) == {:ok, caps}
     refute_received :fetched
   end
+
+  describe "read/3" do
+    # A slot function that tells the test it ran, runs `meanwhile` (what happens while the search
+    # waits for the slot), then the function it was handed.
+    defp in_slot(meanwhile \\ fn -> :ok end) do
+      test_pid = self()
+
+      fn held ->
+        send(test_pid, :in_slot)
+        meanwhile.()
+        held.()
+      end
+    end
+
+    # A row of `indexer` stored at 12:00, usable unless `attrs` say otherwise.
+    defp put_row!(indexer, attrs \\ []) do
+      %IndexerCaps{
+        configured_indexer_id: indexer.id,
+        config_version: indexer.config_version,
+        caps: @caps,
+        fetched_at: ~U[2026-11-26 12:00:00.000000Z]
+      }
+      |> struct!(attrs)
+      |> Repo.insert!()
+    end
+
+    test "a usable row answers with no slot and no fetch", %{indexer: indexer} do
+      put_row!(indexer)
+
+      assert IndexerCaps.read(indexer, fetch({:ok, %{}}), in_slot()) == {:ok, @caps}
+      refute_received :in_slot
+      refute_received :fetched
+    end
+
+    test "with no row, the slot's re-read finds none and fetches and stores the caps",
+         %{indexer: indexer} do
+      assert IndexerCaps.read(indexer, fetch({:ok, @caps}), in_slot()) == {:ok, @caps}
+      assert_received :in_slot
+      assert_received :fetched
+      assert %IndexerCaps{config_version: 1, caps: @caps} = Repo.get!(IndexerCaps, indexer.id)
+    end
+
+    test "a usable row stored while the read waited for the slot answers, with no fetch and no write",
+         %{indexer: indexer} do
+      ConfigCase.put_env(Native, clock: fn -> ~U[2026-11-26 13:00:00Z] end)
+
+      assert IndexerCaps.read(indexer, fetch({:ok, %{}}), in_slot(fn -> put_row!(indexer) end)) ==
+               {:ok, @caps}
+
+      assert_received :in_slot
+      refute_received :fetched
+
+      assert %IndexerCaps{fetched_at: ~U[2026-11-26 12:00:00.000000Z]} =
+               Repo.get!(IndexerCaps, indexer.id)
+    end
+
+    for {label, attrs} <- [
+          {"under another config_version", quote(do: [config_version: 2])},
+          {"7 days old", quote(do: [fetched_at: ~U[2026-11-19 12:00:00.000000Z]])},
+          {"of the shape stored before #1744", quote(do: [caps: @old_caps])}
+        ] do
+      test "a row #{label} stored while the read waited is fetched again in the slot",
+           %{indexer: indexer} do
+        meanwhile = fn -> put_row!(indexer, unquote(attrs)) end
+
+        assert IndexerCaps.read(indexer, fetch({:ok, @caps}), in_slot(meanwhile)) ==
+                 {:ok, @caps}
+
+        assert_received :in_slot
+        assert_received :fetched
+
+        assert %IndexerCaps{config_version: 1, caps: @caps, fetched_at: fetched_at} =
+                 Repo.get!(IndexerCaps, indexer.id)
+
+        assert fetched_at == ~U[2026-11-26 12:00:00.000000Z]
+      end
+    end
+
+    test "a slot that answers an error without running the read answers it and stores nothing",
+         %{indexer: indexer} do
+      held_back = fn _held -> {:error, {:skipped, :deadline}} end
+
+      assert IndexerCaps.read(indexer, fetch({:ok, @caps}), held_back) ==
+               {:error, {:skipped, :deadline}}
+
+      refute_received :fetched
+      refute Repo.get(IndexerCaps, indexer.id)
+    end
+  end
 end

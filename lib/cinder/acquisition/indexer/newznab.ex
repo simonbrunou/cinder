@@ -8,10 +8,14 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
 
   ## Caps
 
-  `plan/3` reads the indexer's caps once per seam call through
-  `Cinder.Acquisition.IndexerSource.Native.IndexerCaps`, which fetches `t=caps` when its row is
-  missing, 7 days old or more, or under another `config_version`. The Test (`test/3`) fetches
-  them whatever the row holds. A failed fetch answers a closed tag:
+  `plan/3` gets the indexer's caps once per seam call through
+  `Cinder.Acquisition.IndexerSource.Native.IndexerCaps.read/3`. A search whose row is usable
+  (the `IndexerCaps` moduledoc says when) takes no slot for its caps. Otherwise it waits for the
+  indexer's slot, and once the backoff gate lets it run, it reads the row again and tries to
+  fetch `t=caps` only when the row is still not usable under the configured indexer the search
+  holds. So a search that waited behind another search's caps fetch sends no `t=caps` when the
+  row that fetch stored is usable for it (#1773). The Test (`test/3`) fetches them whatever the
+  row holds. A failed fetch answers a closed tag:
   `Cinder.Acquisition.Indexer.request/3`'s own tag when it answers no response, else the class
   `Cinder.Acquisition.Indexer.NewznabAnswer.classify_caps/4` gives the answer (a 2xx `<error
   code="100">` reads `:rejected_credentials`, a 503 `{:http_status, 503}`), or `:bad_response`
@@ -47,8 +51,10 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
 
   Each search request and each caps fetch is sent inside `Cinder.Acquisition.Indexer.leased/4`,
   which holds the indexer's slot of `Cinder.Acquisition.IndexerSource.Native.Lease` until the
-  answer is recorded, the one retry included. A request that never left the slot queue before the
-  deadline reads as `request/3`'s `:deadline` tag. A request whose re-read backoff state says no
+  answer is recorded, the one retry included. A caps fetch whose re-read in the slot finds a
+  usable row sends nothing, and its slot still counts as used: the next request to the indexer
+  starts the spacing after it. A request that never left the slot queue before the deadline
+  reads as `request/3`'s `:deadline` tag. A request whose re-read backoff state says no
   is never sent, and stops the search with that state's outcome: `{:skipped, {:backoff, until}}`,
   which loses to an earlier query error or answer as a deadline cut does, or `{:failed,
   :rejected_credentials}`, which wins. A caps fetch the state holds back answers that outcome as
@@ -168,8 +174,11 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
   """
   @spec plan(ConfiguredIndexer.t(), Indexer.query(), Indexer.context()) ::
           {:ok, [planned()]} | {:not_asked, :caps} | {:failed, atom() | tuple()}
-  def plan(%ConfiguredIndexer{} = indexer, query, context),
-    do: plan_from(indexer, query, fn -> fetch_caps(indexer, context) end)
+  def plan(%ConfiguredIndexer{} = indexer, query, context) do
+    fetch = fn -> send_caps(indexer, context) end
+    in_slot = &leased(indexer, context, &1)
+    plan_from(indexer, query, IndexerCaps.read(indexer, fetch, in_slot))
+  end
 
   @doc """
   `plan/3` over the stored caps row alone: it sends no request and writes nothing, and answers
@@ -179,10 +188,10 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
   @spec stored_plan(ConfiguredIndexer.t(), Indexer.query()) ::
           {:ok, [planned()]} | {:not_asked, :caps} | {:failed, atom() | tuple()}
   def stored_plan(%ConfiguredIndexer{} = indexer, query),
-    do: plan_from(indexer, query, fn -> {:error, :not_stored} end)
+    do: plan_from(indexer, query, IndexerCaps.read(indexer, fn -> {:error, :not_stored} end))
 
-  defp plan_from(indexer, query, fetch) do
-    case IndexerCaps.read(indexer, fetch) do
+  defp plan_from(indexer, query, caps_result) do
+    case caps_result do
       {:ok, caps} -> query |> requests(caps) |> planned(indexer)
       {:error, tag} -> {:failed, tag}
     end
@@ -225,13 +234,6 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
 
   defp api_key(_indexer), do: []
 
-  # A search's caps fetch: an answer that fails is recorded in the indexer's backoff state, one
-  # that succeeds is not. The fetch holds the indexer's slot (`Indexer.leased/4`) behind the
-  # backoff gate. The Test fetches its caps in `test_caps/3` instead, which records through the
-  # Test's own `record`.
-  defp fetch_caps(indexer, context),
-    do: leased(indexer, context, fn -> send_caps(indexer, context) end)
-
   # `Indexer.leased/4`'s answer as the fetch or request answer: the function's own, or the
   # not-run class.
   defp leased(indexer, context, fun, opts \\ []) do
@@ -246,6 +248,10 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
   defp not_run_class({:not_run, {:skipped, :deadline}}), do: :deadline
   defp not_run_class(not_run), do: not_run
 
+  # A search's caps fetch, which `plan/3` runs inside the indexer's slot (`Indexer.leased/4`),
+  # behind the backoff gate: an answer that fails goes to `IndexerStatus.record/3`, one that
+  # succeeds does not. The Test fetches its caps in `test_caps/3` instead, which records
+  # through the Test's own `record`.
   defp send_caps(indexer, context) do
     case caps_answer(indexer, context) do
       {:ok, caps, _now} -> {:ok, caps}

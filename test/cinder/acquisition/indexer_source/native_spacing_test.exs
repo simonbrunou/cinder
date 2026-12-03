@@ -15,6 +15,7 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
   alias Cinder.Acquisition.IndexerSource.{Native, Report}
   alias Cinder.Acquisition.IndexerSource.Native.{IndexerStatus, Lease}
   alias Cinder.ConfigCase
+  alias Cinder.Indexers
   alias Cinder.Repo
 
   @now ~U[2026-11-26 12:00:00Z]
@@ -83,6 +84,31 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       queued == count -> :ok
       rounds > 0 -> Process.sleep(5) && await_queued(id, queue, count, rounds - 1)
       true -> flunk("#{queued} #{queue} requests queued for #{id}, not #{count}")
+    end
+  end
+
+  # Each used slot of the lease reports the gap it applied (`Native.Lease`), for this test only.
+  # A slot's release by its own holder (`Lease.run/4`) is a call that emits the event before it
+  # returns, so a search that returned has the events of its own slots in the mailbox.
+  defp spacing! do
+    test_pid = self()
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      id,
+      [:cinder, :native, :lease, :spaced],
+      fn _event, measure, meta, _ -> send(test_pid, {:spaced, meta.key, measure.spacing_ms}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  defp spaced do
+    receive do
+      {:spaced, key, ms} -> [{key, ms} | spaced()]
+    after
+      0 -> []
     end
   end
 
@@ -331,6 +357,139 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       assert {:ok, [%{title: "Row 0000002"}], _report} = await_search(queued)
       assert_received {:search, "0000002", _pid, _at}
     end
+  end
+
+  describe "two searches on an indexer with no caps row (#1773)" do
+    # Holds the first `t=caps` until the test sends `{:go, answer}`, after telling the test
+    # `{:caps_held, stub_pid}`. Every `t=caps` tells the test `{:caps, path}`. Later caps requests
+    # and the movie searches answer at once.
+    defp first_caps_held_route do
+      test_pid = self()
+      caps_seen = :counters.new(1, [])
+
+      fn conn, query ->
+        case query do
+          %{"t" => "caps"} -> caps_answer(conn, caps_seen, test_pid)
+          %{"t" => "movie", "imdbid" => digits} -> row(conn, digits)
+        end
+      end
+    end
+
+    defp caps_answer(conn, caps_seen, test_pid) do
+      send(test_pid, {:caps, conn.request_path})
+      :counters.add(caps_seen, 1, 1)
+
+      if :counters.get(caps_seen, 1) == 1 do
+        send(test_pid, {:caps_held, self()})
+        await_go(conn)
+      else
+        :default
+      end
+    end
+
+    # The `t` of each request the stub received for `host`, in order.
+    defp sent(host) do
+      receive do
+        {:newznab_request, ^host, %{"t" => t}} -> [t | sent(host)]
+      after
+        0 -> []
+      end
+    end
+
+    defp caps_paths do
+      receive do
+        {:caps, path} -> [path | caps_paths()]
+      after
+        0 -> []
+      end
+    end
+
+    # Starts a search that holds the first `t=caps`, queues a second search behind it, running
+    # `meanwhile` before the second starts, and answers the held `t=caps` with `answer`.
+    defp two_cold_searches(indexer, answer, meanwhile \\ fn -> :ok end) do
+      first = search_async("tt0000001")
+      assert_receive {:caps_held, stub}, 5_000
+      meanwhile.()
+      second = search_async("tt0000002")
+      await_queued(indexer.id, :background, 1)
+      send(stub, {:go, answer})
+      {await_search(first), await_search(second)}
+    end
+
+    test "the second uses the caps the first stored while it waited, and sends no t=caps" do
+      indexer = indexer!(:newznab, "one.example")
+      route(%{"one.example" => first_caps_held_route()})
+      spacing!()
+
+      assert {{:ok, [%{title: "Row 0000001"}], _first}, {:ok, [%{title: "Row 0000002"}], _second}} =
+               two_cold_searches(indexer, caps())
+
+      assert sent("one.example") == ["caps", "movie", "movie"]
+      # The second search's re-read held a slot that sent nothing, and it still counts as used:
+      # the first's caps fetch, that re-read and the two movie requests.
+      assert spaced() == List.duplicate({indexer.id, 10}, 4)
+    end
+
+    test "the second, holding a newer config_version, sends its own t=caps" do
+      indexer = indexer!(:newznab, "one.example")
+      route(%{"one.example" => first_caps_held_route()})
+
+      edit = fn ->
+        {:ok, _row} = Indexers.update(nil, indexer.id, indexer.lock_version, %{api_path: "/api2"})
+      end
+
+      assert {{:ok, [%{title: "Row 0000001"}], _first}, {:ok, [%{title: "Row 0000002"}], _second}} =
+               two_cold_searches(indexer, caps(), edit)
+
+      assert sent("one.example") == ["caps", "caps", "movie", "movie"]
+      # The control that the second search held the edited indexer: its caps went to the new path.
+      assert caps_paths() == ["/api", "/api2"]
+    end
+
+    test "an edit made after the second started reaches only the next search" do
+      indexer = indexer!(:newznab, "one.example")
+      route(%{"one.example" => first_caps_held_route()})
+
+      first = search_async("tt0000001")
+      assert_receive {:caps_held, stub}, 5_000
+      second = search_async("tt0000002")
+      await_queued(indexer.id, :background, 1)
+      {:ok, _row} = Indexers.update(nil, indexer.id, indexer.lock_version, %{api_path: "/api2"})
+      send(stub, {:go, caps()})
+
+      assert {:ok, [%{title: "Row 0000001"}], _report} = await_search(first)
+      assert {:ok, [%{title: "Row 0000002"}], _report} = await_search(second)
+      # The second search held the indexer as it started, so the row the first stored is usable.
+      assert sent("one.example") == ["caps", "movie", "movie"]
+      assert caps_paths() == ["/api"]
+
+      assert {:ok, [%{title: "Row 0000003"}], _report} = Native.search("tt0000003")
+      assert sent("one.example") == ["caps", "movie"]
+      assert caps_paths() == ["/api2"]
+    end
+
+    test "after the first t=caps fails, no row is stored and the backoff skips the second" do
+      indexer = indexer!(:newznab, "one.example")
+      route(%{"one.example" => first_caps_held_route()})
+
+      assert {{:error, {:no_indexer_answered, _report}},
+              {:error, {:indexers_backing_off, ~U[2026-11-26 12:01:00Z]}}} =
+               two_cold_searches(indexer, {500, "down"})
+
+      assert sent("one.example") == ["caps"]
+      refute Repo.get(Native.IndexerCaps, indexer.id)
+    end
+  end
+
+  test "a search on an indexer whose caps row is usable takes the slot once, for its request" do
+    indexer = indexer!(:newznab, "one.example")
+    route(%{"one.example" => movie_route()})
+    warm!("one.example")
+    spacing!()
+
+    assert {:ok, [%{title: "Row 0000001"}], _report} = Native.search("tt0000001")
+    assert spaced() == [{indexer.id, 10}]
+    assert sent("one.example") == ["movie"]
   end
 
   test "a process killed while it holds an indexer's slot frees it for the next request" do
