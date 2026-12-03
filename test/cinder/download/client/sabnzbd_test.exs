@@ -1,10 +1,8 @@
 defmodule Cinder.Download.Client.SabnzbdTest do
   use ExUnit.Case, async: true
 
-  import Cinder.ConfigCase
   import ExUnit.CaptureLog
 
-  alias Cinder.ConfigCase
   alias Cinder.Download.Client.{Fetch, Sabnzbd}
   alias Cinder.NzbFixture
 
@@ -627,58 +625,6 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     assert drain_requests() == [{"93.184.216.34", "/big.nzb"}]
   end
 
-  # `Req.Test` parses a multipart body of at most 8 MB, so SABnzbd's side here is a Req adapter
-  # function, which reads the posted body as it is.
-  test "add/1 fetches an NZB of exactly the 20 MiB cap and posts all of it to SABnzbd" do
-    test_pid = self()
-    nzb = NzbFixture.padded(20 * 1024 * 1024)
-
-    sabnzbd = fn request ->
-      body = request.body |> Enum.to_list() |> IO.iodata_to_binary()
-      send(test_pid, {:addfile, request.method, request.url.path, String.contains?(body, nzb)})
-
-      response =
-        Req.Response.new(status: 200, body: ~s({"nzo_ids": ["nzo-big"]}))
-        |> Req.Response.put_header("content-type", "application/json")
-
-      {request, response}
-    end
-
-    ConfigCase.put_config(Sabnzbd, req_options: [adapter: sabnzbd, retry: false])
-    stub(fn conn -> Req.Test.text(conn, nzb) end)
-
-    assert {:ok, "nzo-big"} =
-             Sabnzbd.add(%{download_url: "https://indexer.example/big.nzb"},
-               fetch: &Fetch.bytes/3
-             )
-
-    assert_received {:addfile, :post, "/api", true}
-  end
-
-  test "add/1 does not retry a transient failure (no duplicate downloads)" do
-    # Re-enable Req's default retry for this test; the addfile path must override it to false.
-    # Without the fix a 503 on the side-effecting POST would be retried up to 3×, re-queuing it.
-    ConfigCase.put_config(Sabnzbd, req_options: [plug: {Req.Test, Cinder.SabnzbdStub}])
-    test_pid = self()
-
-    stub(fn conn ->
-      case conn.request_path do
-        "/api" ->
-          send(test_pid, :add_called)
-          conn |> Plug.Conn.put_status(503) |> Req.Test.text("busy")
-
-        _ ->
-          Req.Test.text(conn, NzbFixture.minimal())
-      end
-    end)
-
-    assert {:error, {:sabnzbd_status, 503}} =
-             Sabnzbd.add(%{download_url: "http://x/nzb"}, fetch: &Fetch.bytes/3)
-
-    assert_received :add_called
-    refute_received :add_called
-  end
-
   test "add/1 succeeds on a non-empty nzo_ids regardless of the status field's type" do
     # Robust to SABnzbd version variance: a returned job id means success even if
     # `status` is reported as 1/absent rather than the boolean true.
@@ -945,22 +891,6 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     stub_queue_then_history(%{"history" => %{"slots" => []}})
 
     assert {:error, :not_found} = Sabnzbd.status("nzo-1")
-  end
-
-  # The test config's `req_options` set `retry: false`, so this test sets only the plug: Req would
-  # otherwise retry a GET that answers 503 three times, 1, 2 and 4 s apart (#1429).
-  test "status/1 sends one request to a server that answers 503" do
-    test_pid = self()
-    put_config(Sabnzbd, req_options: [plug: {Req.Test, Cinder.SabnzbdStub}])
-
-    stub(fn conn ->
-      send(test_pid, {:request, conn.params["mode"]})
-      Plug.Conn.send_resp(conn, 503, "")
-    end)
-
-    assert {:error, {:sabnzbd_status, 503}} = Sabnzbd.status("nzo-1")
-    assert_received {:request, "queue"}
-    refute_received {:request, _mode}
   end
 
   test "status/1 propagates a bad API key instead of :not_found" do

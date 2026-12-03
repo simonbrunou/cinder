@@ -4,9 +4,10 @@ defmodule Cinder.ConfigCase do
   application-env key, the media-server choice (the stored type row, `PLEX_URL`, the overlay's
   bootstrap impl), and the `PROWLARR_URL` and `PROWLARR_API_KEY` variables.
 
-  Test functions within a module run sequentially (ExUnit only parallelizes across
-  async modules), so an override scoped to the test that owns the config key can't
-  race another test.
+  `put_config/2` and `put_env/2` write a process-global key, which an `on_exit` callback restores.
+  A test of any module that reads the key before that restore can read the written value. So a
+  key that other async modules read is set from an `async: false` module, as
+  docs/agents/testing.md says (#1816).
   """
 
   alias Cinder.Acquisition.AnimePreferences
