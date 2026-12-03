@@ -207,7 +207,13 @@ defmodule Cinder.BoundedCommandTest do
       assert BoundedCommand.run(bin, [], 1_000, input: :binary.copy("x", 1_000_000)) ==
                {:error, {:timeout, ""}}
 
-      assert System.monotonic_time(:millisecond) - started < 5_000
+      # The window times the stub's start, the 1 s deadline and the kill. A deadline that fires
+      # late still returns this result until the stub's 30 s `sleep` ends: one 8 s late passed
+      # in 9.3 s. This ceiling fails one about 19 s late or more (19.5 s late took 20709 ms).
+      # One past the `sleep` fails the result match instead, with `{:port_exit, :epipe}`. A
+      # loaded host took 7977 ms (#1995) against the earlier 5 s ceiling. Per ci.md "Wall-clock
+      # tests", the ceiling sits well under the competing end, the stub's own 30 s `sleep`.
+      assert System.monotonic_time(:millisecond) - started < 20_000
       assert OsProcess.dead?(read_pid!(pidfile))
     end
 
