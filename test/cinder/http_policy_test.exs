@@ -1121,14 +1121,18 @@ defmodule Cinder.HTTPPolicyTest do
     test "isolates an unexpected request crash from the caller" do
       adapter = fn _request -> raise "adapter crashed" end
 
-      # Generous deadline on purpose: this asserts the crash PROPAGATES (isolation), not timeout
-      # behaviour, so the near-instant crash must win the race against the deadline even under a
-      # loaded suite. A tight bound (was 200ms) let the deadline occasionally fire first, returning
-      # {:error, :request_timeout} — the intermittent suite failure. Timeout behaviour is covered by
-      # the :request_timeout tests above.
+      # This asserts that the crash propagates to the caller, not timeout behaviour: the
+      # :request_timeout tests above cover that. The request task runs each :logger handler that
+      # receives its crash report before it exits, and that time counts against the deadline, so a
+      # handler stalled past the deadline turns the crash into {:error, :request_timeout}. The old
+      # 10 s deadline returned that on a loaded host (#1940). The deadline is headroom: the largest
+      # `bounded_request/3` runs with (`@max_deadline_ms` in `Cinder.HTTPPolicy`), so under
+      # ExUnit's default 60 s per-test timeout a crash that never comes back fails as an
+      # ExUnit.TimeoutError. `--trace`, and `--slowest` and `-b`, which set it, turn that timeout
+      # off.
       capture_log(fn ->
         assert {:error, {%RuntimeError{message: "adapter crashed"}, _stacktrace}} =
-                 HTTPPolicy.bounded_request(Req.new(adapter: adapter), 64, 10_000)
+                 HTTPPolicy.bounded_request(Req.new(adapter: adapter), 64, 4_294_967_295)
       end)
     end
 
