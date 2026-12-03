@@ -96,16 +96,20 @@ Work too large for one session starts with `/wayfinder` instead. Incoming issues
   it with `rg -n <term> docs lib`, and point to the place that already says it. On #828 the
   Standards review found the new profile-guard bullet repeating ADR 0004 item 5 and the health
   paragraph repeating the `Cinder.Health` moduledoc.
-- When an edit lengthens a line of a bullet, rewrap the whole bullet: print it rewrapped with
-  `sed -n '<first>,<last>p' <file> | fmt -c -w 100 | sed -E "s/([.?!][])\"']*)  /\1 /g"` (`fmt`
-  puts two spaces after a sentence it joins across a line end, also one that ends in `)` or a
-  quote) and paste that over the bullet with Edit. Then fix three things `fmt` does not see:
-  a one-line bullet's new lines, which it leaves unindented, a line that starts with `- `,
-  `* `, `+ ` or `1. `, which Markdown reads as a new item, and a code span split across two lines,
-  which `test/code_health/agent_doc_line_length_test.exs` fails in `docs/agents`, `docs/adr`
-  and `changelog.d`. On #1502 three hand rewraps each pushed the overflow onto the next line,
-  past that fence's 100-character limit, and on #850 hand rewraps of comment blocks took about
-  12 minutes.
+- When an edit lengthens a line of a bullet, rewrap the whole bullet. First join onto
+  one line each code span the bullet splits across two lines, then print the bullet rewrapped with
+  `sed -n '<first>,<last>p' <file> | perl -pe 's/(?<!\x60)(\x60+)(?!\x60).+?(?<!\x60)\1(?!\x60)/$&=~s| |\x01|gr/ge' | fmt -c -w 100 | sed -E "s/([.?!][])\"']*)  /\1 /g" | tr '\001' ' '`
+  and paste that over the bullet with Edit. The `perl` stage joins the words of
+  each code span, pairing a run of backticks with the next run of the same length as
+  `test/code_health/agent_doc_line_length_test.exs` does, and `tr` splits them again. So `fmt` keeps
+  each span on one line. On #2069 (for #1816) a bare `fmt` split `{:error, {exception, stacktrace}}`
+  across two lines, which that fence fails in `docs/agents`, `docs/adr` and `changelog.d`. The
+  `sed` stage drops the second space `fmt` puts after a sentence it joins across a line end,
+  also one that ends in `)` or a quote. Then fix two things the command does not see. `fmt`
+  leaves a one-line bullet's new lines unindented. A line that starts with `- `, `* `, `+ ` or
+  `1. ` reads as a new Markdown item. On #1502 three hand rewraps each pushed the overflow onto
+  the next line, past that fence's 100-character limit, and on #850 hand rewraps of comment
+  blocks took about 12 minutes.
 
 ## Tool claims
 
