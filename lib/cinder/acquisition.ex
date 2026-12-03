@@ -41,13 +41,16 @@ defmodule Cinder.Acquisition do
 
   With an IMDb id the search is one `search_movie/3` call with the id and the `"Title Year"`
   text (#1632): Prowlarr asks by the id alone, and the built-in source asks an indexer that takes
-  no IMDb id by the text. The guard is `{:imdb, context}`. An id scope is not identity proof, so
-  a release must still spell one of the movie's known titles, and a release only the text query
-  found faces the Title.Year rule instead (`title_guard/2`). With a nil or blank id (TMDB
-  publishes none for some titles, #195) it is a free-text `"Title Year"` search, and the stricter
-  Title.Year guard re-establishes the identity the id would have pinned
-  (`{:title_year, title, year}`). The guard follows the id that was searched, not
-  `context.imdb_id`: the sweep can fetch an id the context doesn't carry yet.
+  no IMDb id by the text. The guard is `{:imdb, context}` (`title_guard/2`). An id scope is not
+  identity proof, so a release must still spell one of the movie's known titles, unless each of
+  them is mostly in another script, such as "Солнце XL", or folds to no letter or digit, such as
+  "?" (`&` folds to "and"). A release only the text query found faces the Title.Year rule instead
+  when the movie has a year, and is dropped when it has none. With a nil or blank id (TMDB
+  publishes none for some titles, #195) it is a free-text `"Title Year"` search, guarded by the
+  stricter Title.Year rule in the id's place (`{:title_year, title, year}`). For a movie with no
+  year that rule anchors on the name's last year, so it can take another film of the same title.
+  The guard follows the id that was searched, not `context.imdb_id`: the sweep can fetch an id
+  the context doesn't carry yet.
 
   The judged record carries the search's report (`Cinder.Acquisition.IndexerSource.Report`). An
   indexer that the built-in source's report lists as failed makes it incomplete, its text
@@ -202,11 +205,15 @@ defmodule Cinder.Acquisition do
   @doc """
   The release judge's title guard: the releases automatic selection keeps as the target's own.
 
-  - `{:imdb, context}`: a movie search with an IMDb id. A release has to spell one of the movie's
-    known titles (`context` is `Cinder.Catalog.movie_acquisition_context/1`'s map). A release
-    only a free-text query found (`Cinder.Acquisition.Release.free_text_only?/1`) faces the
-    Title.Year rule of `{:title_year, context.title, context.year}` instead. The input order is
-    kept.
+  - `{:imdb, context}`: a movie search with an IMDb id (`context` is
+    `Cinder.Catalog.movie_acquisition_context/1`'s map). A release has to spell one of the
+    movie's known titles, or passes when each of them is mostly in another script (less than half
+    its letters and digits fold to Latin ones), such as "Солнце XL", or folds to no letter or
+    digit, such as "?" (`&` folds to "and"). A release only a free-text query found
+    (`Cinder.Acquisition.Release.free_text_only?/1`) faces the Title.Year rule of
+    `{:title_year, context.title, context.year}` instead when `context.year` is set, and is
+    dropped when it is nil: with no year that rule anchors on the name's last year, so another
+    film of the same title would pass it (#1850). The input order is kept.
   - `{:title_year, title, year}`: a free-text movie search. Everything before the year token has
     to be the title.
   - `{:series, series, season_number, wanted_numbers}`: a season search. For a series with no
@@ -233,7 +240,8 @@ defmodule Cinder.Acquisition do
   def title_guard(releases, {:imdb, context}) do
     Enum.filter(releases, fn release ->
       if Release.free_text_only?(release),
-        do: filter_movie_title([release], context.title, context.year) != [],
+        do:
+          context.year != nil and filter_movie_title([release], context.title, context.year) != [],
         else: filter_id_scoped_movie([release], context) != []
     end)
   end
@@ -830,8 +838,8 @@ defmodule Cinder.Acquisition do
   # Deliberately looser than `filter_movie_title/3`'s Title.Year anchoring: the id scope already
   # did most of the work, and this is the main movie path, so it must keep the conventions that
   # guard fails closed on — language before the year ("Dune.German.2021"), an edition tag, a site
-  # prefix, no year at all. A movie with no usable needle (a non-Latin title and no Latin alias)
-  # has nothing to compare names against, so the id scope stays the only evidence.
+  # prefix, no year at all. A movie with no usable needle (each known title mostly in another
+  # script) has nothing to compare names against, so the id scope stays the only evidence.
   defp filter_id_scoped_movie(candidates, context) do
     needles =
       [context.title | context.localized_titles ++ Enum.map(context.aliases, & &1.title)]

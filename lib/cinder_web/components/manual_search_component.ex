@@ -6,7 +6,8 @@ defmodule CinderWeb.ManualSearchComponent do
   anime episode found by TVDB id the title guard: a release naming none of its titles, or for an
   anime episode naming it with another series' year, is flagged "title doesn't match"; a movie
   release only a "Title Year" text query found faces the Title.Year rule, and one it refuses
-  lists with no such flag and the sweep never takes it, as on a search with no IMDb id), except a
+  lists with no such flag and the standard pass never takes it, as on a search with no IMDb id;
+  for a movie with no year, the IMDb guard drops every such release the same way), except a
   release with no client for its protocol or, for anime episodes, no stable episode mapping.
   Grabs are forwarded to the parent
   LiveView, which owns the Catalog writes, via

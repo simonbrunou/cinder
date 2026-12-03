@@ -10,8 +10,9 @@ defmodule Cinder.Acquisition.ReleaseJudge do
 
   The guard names the target and how its search was scoped:
 
-  - `{:imdb, context}`: a movie search with an IMDb id, whose free-text rows face the Title.Year
-    rule (`Cinder.Acquisition.title_guard/2`).
+  - `{:imdb, context}`: a movie search with an IMDb id, whose free-text-only rows
+    (`Cinder.Acquisition.Release.free_text_only?/1`) face the Title.Year rule, or are dropped when
+    the movie has no year (`Cinder.Acquisition.title_guard/2`).
   - `{:title_year, title, year}`: a movie with no IMDb id.
   - `{:series, series, season_number, wanted_numbers}`: a standard TV season and its still-wanted
     episode numbers.
@@ -68,8 +69,8 @@ defmodule Cinder.Acquisition.ReleaseJudge do
     `:title_mismatch` (an anime episode one also for a name carrying another series' year);
     the Title.Year and season guards also reject for a missing year or the language before it, so
     they drop the row without a verdict of their own. So does the IMDb guard for a row only a
-    free-text query found (`Cinder.Acquisition.Release.free_text_only?/1`), which faced the
-    Title.Year rule (#1632).
+    free-text query found (`Cinder.Acquisition.Release.free_text_only?/1`): it faced the
+    Title.Year rule (#1632), or the movie has no year (#1850).
     `:conflicting_standard_numbering` marks a bridged coordinate that resolves two ways, or a
     native one a vetted mapping assigns to an episode other than its native one. An anime
     episode row with no frozen mapping is `:unsafe_anime_mapping` (the panel can't grab it), and
@@ -293,8 +294,10 @@ defmodule Cinder.Acquisition.ReleaseJudge do
 
   defp verdict(_release, :protocol, _guard, _opts), do: {:rejected, :wrong_protocol}
 
-  # A text-only row the IMDb guard drops faced the Title.Year rule, which also drops a name with no
-  # year or a language before it: it gets the verdict a `{:title_year, ...}` drop gets (#1632).
+  # A text-only row the IMDb guard drops either faced the Title.Year rule, which also drops a name
+  # with no year or a language before it (#1632), or belongs to a movie with no year, whose
+  # text-only rows the guard drops unread (#1850). Either way it gets the Scorer's verdict, the
+  # one a `{:title_year, ...}` drop gets, not `:title_mismatch`.
   defp verdict(release, :title_guard, {:imdb, _context}, opts) do
     if Release.free_text_only?(release),
       do: Scorer.verdict(release, opts),

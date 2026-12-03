@@ -697,6 +697,72 @@ defmodule Cinder.AcquisitionTest do
       assert {:ok, %Release{title: "[Group] Dune (2021) [1080p]"}} =
                Acquisition.best_release("tt1160419", dune(), max_size: 20 * @gb)
     end
+
+    # #1850: with no year, the Title.Year rule anchors on the name's last year, so another film of
+    # the same title passed it. The guard drops a yearless movie's text-only rows instead.
+    test "a nil year drops a text-only row with an :ok verdict and keeps the other origins' rows" do
+      origins = [[:free_text], [:id_scoped], [:id_scoped, :free_text], nil, []]
+
+      rows =
+        for origin_tags <- origins,
+            do:
+              raw(
+                title: "Dune.1984.1080p.BluRay.x264-OLD",
+                download_url: inspect(origin_tags),
+                query_origins: origin_tags
+              )
+
+      stub(Cinder.Acquisition.IndexerMock, :search_movie, fn _id, _query, _opts -> {:ok, rows} end)
+
+      assert {:ok, %ReleaseJudge{rows: judged}} =
+               Acquisition.judge_movie("tt1160419", dune(year: nil), max_size: 20 * @gb)
+
+      by_origins =
+        Map.new(judged, &{&1.release.download_url, {&1.dropped_at, &1.verdict}})
+
+      assert by_origins == %{
+               "[:free_text]" => {:title_guard, :ok},
+               "[:id_scoped]" => {nil, :ok},
+               "[:id_scoped, :free_text]" => {nil, :ok},
+               "nil" => {nil, :ok},
+               "[]" => {nil, :ok}
+             }
+    end
+
+    test "a nil year still drops an id-scoped row that spells no known title, as title_mismatch" do
+      for origins <- [nil, [], [:id_scoped], [:id_scoped, :free_text]] do
+        stub(Cinder.Acquisition.IndexerMock, :search_movie, fn _id, _query, _opts ->
+          {:ok, [raw(title: "Arrival.2016.1080p.WEB-DL-GRP", query_origins: origins)]}
+        end)
+
+        row =
+          judged_row(
+            Acquisition.judge_movie("tt1160419", dune(year: nil), []),
+            "Arrival.2016.1080p.WEB-DL-GRP"
+          )
+
+        assert {row.dropped_at, row.verdict} == {:title_guard, {:rejected, :title_mismatch}},
+               inspect(origins)
+      end
+    end
+
+    test "a nil year picks no text-only release of another film of the title" do
+      expect(Cinder.Acquisition.IndexerMock, :search_movie, fn "tt1160419", "Dune", [] ->
+        {:ok, [raw(title: "Dune.1984.1080p.BluRay.x264-OLD", query_origins: [:free_text])]}
+      end)
+
+      assert Acquisition.best_release("tt1160419", dune(year: nil), max_size: 20 * @gb) ==
+               :no_match
+    end
+
+    test "a known year still picks a text-only release that passes Title.Year" do
+      expect(Cinder.Acquisition.IndexerMock, :search_movie, fn "tt1160419", "Dune 2021", [] ->
+        {:ok, [raw(title: "Dune.2021.1080p.WEB-DL-TXT", query_origins: [:free_text])]}
+      end)
+
+      assert {:ok, %Release{title: "Dune.2021.1080p.WEB-DL-TXT"}} =
+               Acquisition.best_release("tt1160419", dune(), max_size: 20 * @gb)
+    end
   end
 
   defp verdicts({:ok, %ReleaseJudge{rows: rows}}), do: Enum.map(rows, &{&1.release, &1.verdict})

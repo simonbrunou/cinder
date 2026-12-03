@@ -6,4 +6,5 @@
   there. An indexer whose movie search takes an IMDb id still gets the id alone. A release that
   only the text query found must pass the title check that a release for a movie with no IMDb id
   passes, such as `Dune.2021.1080p.BluRay` for Dune (2021). For a movie with no year, that check
-  can take another film of the same title, such as `Dune.1984.1080p.BluRay` for a Dune with no year.
+  would take another film of the same title, such as `Dune.1984.1080p.BluRay`, so the standard
+  search picks no release that only the text query found (#1850).
