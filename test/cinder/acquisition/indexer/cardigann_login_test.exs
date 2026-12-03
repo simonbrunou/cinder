@@ -268,6 +268,54 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
       assert stored(indexer) == [["sid", "s3ss10n"], ["uid", "7"]]
     end
 
+    test "a saved cookie pasted with its Cookie: header name goes on the search without it" do
+      indexer =
+        login!(cookie_login(), &with_cookie_setting/1, %{
+          "cookie" => "Cookie: sid=s3ss10n; uid=7"
+        })
+
+      site()
+
+      assert {:ok, [_row], report} = Native.search_tv_query("frieren", categories: [5070])
+      assert outcomes(report) == %{indexer.id => :asked}
+      assert [{"GET", "/", "sid=s3ss10n; uid=7", _}] = sent()
+      assert stored(indexer) == [["sid", "s3ss10n"], ["uid", "7"]]
+    end
+
+    test "under a row stored with the Cookie: header name the search is rejected; after the cookie is saved again it sends the cookie without the name" do
+      text = "Cookie: sid=s3ss10n; uid=7"
+      indexer = login!(cookie_login(), &with_cookie_setting/1, %{"cookie" => text})
+
+      # The site reads its cookies by name: `site/0` only looks for the text `sid=s3ss10n`.
+      route(%{
+        "nyaa.test" => fn conn, _query ->
+          if "sid=s3ss10n" in String.split(cookie(conn), "; "),
+            do: session_page(),
+            else: {:redirect, 302, "https://nyaa.test/login.php"}
+        end
+      })
+
+      # The row a login stored before #1920, with the header name in the first cookie's name.
+      {:ok, old_jar} = Jar.from_list([["Cookie: sid", "s3ss10n"], ["uid", "7"]])
+      assert IndexerCookies.store_login(indexer, old_jar, @now) == :written
+
+      assert {:error, {:no_indexer_answered, report}} =
+               Native.search_tv_query("frieren", categories: [5070])
+
+      assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
+      assert [{"GET", "/", "Cookie: sid=s3ss10n; uid=7", _}] = sent()
+
+      indexer = Repo.get!(Cinder.Indexers.ConfiguredIndexer, indexer.id)
+
+      assert {:ok, _row} =
+               Cinder.Indexers.update(nil, indexer.id, indexer.lock_version, %{}, %{
+                 "cookie" => text
+               })
+
+      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
+      assert [{"GET", "/", "sid=s3ss10n; uid=7", _}] = sent()
+    end
+
     test "the saved cookie goes to every one of the definition's hosts, a redirect's included" do
       follow = fn definition ->
         definition |> with_cookie_setting() |> Map.put("followredirect", "true")

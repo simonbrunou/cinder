@@ -72,6 +72,40 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JarTest do
            ]
   end
 
+  test "a fixed cookie text drops a leading Cookie: header name in mixed, lower or upper case, with spaces, tabs or no-break spaces around it" do
+    assert Jar.put_fixed(Jar.new(), "Cookie: uid=1; pass=abc").fixed == %{
+             "uid" => "1",
+             "pass" => "abc"
+           }
+
+    nbsp = <<0xA0::utf8>>
+
+    for text <- [
+          "cookie:uid=1",
+          "COOKIE :  uid=1",
+          "  Cookie: uid=1",
+          "\tCookie:\tuid=1",
+          "#{nbsp}Cookie#{nbsp}:#{nbsp}uid=1"
+        ] do
+      assert Jar.put_fixed(Jar.new(), text).fixed == %{"uid" => "1"}, inspect(text)
+    end
+
+    # A part that is not UTF-8 is dropped as before, and the header name still goes.
+    assert Jar.put_fixed(Jar.new(), <<"Cookie: uid=1; bad=", 0xFF>>).fixed == %{"uid" => "1"}
+  end
+
+  test "a fixed cookie text keeps a cookie named cookie, and a Cookie: past the start" do
+    assert Jar.put_fixed(Jar.new(), "cookie=abc; uid=1").fixed == %{
+             "cookie" => "abc",
+             "uid" => "1"
+           }
+
+    assert Jar.put_fixed(Jar.new(), "uid=1; Cookie: pass=abc").fixed == %{
+             "uid" => "1",
+             "Cookie: pass" => "abc"
+           }
+  end
+
   test "the stored list reads back, and anything else reads :error" do
     jar = Jar.put_string(Jar.put_fixed(Jar.new(), "f=0"), @site, "a=1; b=2")
 

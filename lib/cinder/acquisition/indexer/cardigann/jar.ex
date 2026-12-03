@@ -66,12 +66,26 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Jar do
 
   @doc """
   `jar` with each `name=value` pair of `text`, a cookie string such as `a=1; b=2`, as fixed
-  cookies, by the moduledoc's pair rules. A part that is not such a pair is left out.
+  cookies, by the moduledoc's pair rules. A part that is not such a pair is left out. A leading
+  `Cookie:` header name, in any case and with blanks around it, is dropped first (#1920), so a
+  pasted `Cookie: a=1; b=2` reads as `a=1; b=2`.
   """
   @spec put_fixed(t(), String.t()) :: t()
   def put_fixed(%__MODULE__{fixed: fixed} = jar, text) when is_binary(text) do
-    pairs = text |> String.split(";") |> Enum.flat_map(&pair/1)
+    pairs = text |> without_header_name() |> String.split(";") |> Enum.flat_map(&pair/1)
     %{jar | fixed: Enum.reduce(pairs, fixed, &put_named(&2, &1))}
+  end
+
+  # A text whose part before its first `:` is `cookie`, in any case and with blanks around it, a
+  # pasted request header, loses that part and the `:`. A Unicode regex would raise on a text
+  # that is not UTF-8, which `pair/1` drops instead.
+  defp without_header_name(text) do
+    with [name, rest] <- String.split(text, ":", parts: 2),
+         "cookie" <- name |> String.trim() |> String.downcase(:ascii) do
+      rest
+    else
+      _no_header_name -> text
+    end
   end
 
   @doc """
