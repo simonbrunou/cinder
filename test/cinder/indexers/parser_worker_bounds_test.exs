@@ -54,9 +54,8 @@ defmodule Cinder.Indexers.ParserWorkerBoundsTest do
     assert run() == {:ok, [[{"t", "x"}]]}
   end
 
-  test "a worker held past its deadline is killed with its process group and reads :timeout", %{
-    tmp_dir: tmp
-  } do
+  test "a worker held past its deadline reads :timeout, and each pid it records in time is dead",
+       %{tmp_dir: tmp} do
     child_pidfile = Path.join(tmp, "child.pid")
     pidfile = Path.join(tmp, "stub.pid")
 
@@ -71,8 +70,13 @@ defmodule Cinder.Indexers.ParserWorkerBoundsTest do
     elapsed = System.monotonic_time(:millisecond) - started
     assert elapsed >= 1_500 and elapsed < 10_000
 
-    {:ok, pid} = OsProcess.await_record(pidfile)
-    assert OsProcess.dead?(pid |> String.trim() |> String.to_integer())
+    # The deadline can kill the stub before it records its pid, so :none passes. A stub the
+    # deadline left alive fails dead?/1 when it records within await_record/1's 1 s wait; one
+    # that records later passes unchecked. The same holds for its child below.
+    case OsProcess.await_record(pidfile) do
+      {:ok, pid} -> assert OsProcess.dead?(pid |> String.trim() |> String.to_integer())
+      :none -> :ok
+    end
 
     case OsProcess.await_record(child_pidfile) do
       {:ok, child} -> assert OsProcess.dead?(child |> String.trim() |> String.to_integer())
@@ -88,8 +92,14 @@ defmodule Cinder.Indexers.ParserWorkerBoundsTest do
     assert run(deadline_ms: 30_000, max_memory_bytes: 100_000) == {:error, :memory}
     assert System.monotonic_time(:millisecond) - started < 15_000
 
-    {:ok, pid} = OsProcess.await_record(pidfile)
-    assert OsProcess.dead?(pid |> String.trim() |> String.to_integer())
+    # The first memory check runs about 50 ms after the start, and the cap sits below the
+    # resident memory of the shell that runs the stub, so that check can kill the stub before it
+    # records its pid, and :none passes. A stub the cap left alive fails dead?/1 when it records
+    # within await_record/1's 1 s wait; one that records later passes unchecked.
+    case OsProcess.await_record(pidfile) do
+      {:ok, pid} -> assert OsProcess.dead?(pid |> String.trim() |> String.to_integer())
+      :none -> :ok
+    end
   end
 
   test "a worker under the memory cap is left to answer", %{tmp_dir: tmp} do
