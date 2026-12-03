@@ -22,6 +22,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
   alias Cinder.Indexers.Definitions.{Loader, LoadResult, Pin}
   alias Cinder.Indexers.ParserWorker
   alias Cinder.Test.OsProcess
+  alias Cinder.Test.WorkerPorts
   alias Cinder.TorrentFixture
 
   @now ~U[2026-11-26 12:00:00Z]
@@ -611,6 +612,118 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
       assert elapsed >= 5_000
       assert elapsed < 6_500
       assert GrabFailure.retry_class({:cardigann_grab, :deadline}) == :capped
+    end
+
+    # #1769: the plain link's answer is a login page only by its bytes (`DownloadCheck`'s byte
+    # reader), so `:indexer_auth_failed` says the worker never answered. The real worker finds no
+    # password input in it.
+    @bytes_login ~s(<html><input <!-- x --> type="password"></html>)
+
+    # A login check worker that never answers.
+    defp silent_login_worker!(tmp), do: erl_stub!(tmp, "exec sleep 30")
+
+    @tag :tmp_dir
+    test "the login check's worker ends at the grab's one deadline", %{tmp_dir: tmp} do
+      grab_deadline!(6_000)
+      indexer = t9!(&without_download/1)
+      silent_login_worker!(tmp)
+      WorkerPorts.trace!()
+      route(%{"t9.test" => fn _conn, _query -> @bytes_login end})
+
+      # The link's one send spends 4 s first, so the check starts at least 4 s into the grab: a
+      # fresh 6 s for its worker would end past 10 s, and `worker_ms/0` past 34 s.
+      budget = fn ->
+        Process.sleep(4_000)
+        :ok
+      end
+
+      started = System.monotonic_time(:millisecond)
+      assert grab(indexer, @details, budget: budget) == {:error, :indexer_auth_failed}
+      elapsed = System.monotonic_time(:millisecond) - started
+
+      assert WorkerPorts.started() == 1
+      assert elapsed >= 6_000
+      assert elapsed < 8_000
+    end
+
+    @tag :tmp_dir
+    test "the details page's login check gets only the time left too", %{tmp_dir: tmp} do
+      grab_deadline!(10_000)
+      indexer = t9!(&selectors(&1, [@link_selector]))
+      WorkerPorts.trace!()
+
+      # The first worker, the grab's own on the details page, is the real one and finds no
+      # link; every later one, the login checks', never answers.
+      erl_stub!(tmp, """
+      if mkdir "#{tmp}/first" 2>/dev/null; then exec '#{ParserWorker.erl_path()}' "$@"; fi
+      exec sleep 30
+      """)
+
+      route(%{"t9.test" => fn _conn, _query -> torrent9_details(extra: @bytes_login) end})
+
+      # The details page's send spends 5 s first, and the grab's own worker more, so the login
+      # check starts at least 5 s into the grab: a fresh 10 s for its worker would end past 15 s.
+      budget = fn ->
+        Process.sleep(5_000)
+        :ok
+      end
+
+      started = System.monotonic_time(:millisecond)
+      assert grab(indexer, @details, budget: budget) == {:error, :indexer_auth_failed}
+      elapsed = System.monotonic_time(:millisecond) - started
+
+      assert [%{path: "/torrent/1"}] = sent()
+      # The grab's own worker and the details page's login check; the final check, with no
+      # time left, starts none.
+      assert WorkerPorts.started() == 2
+      assert elapsed >= 10_000
+      assert elapsed < 12_500
+    end
+
+    @tag :tmp_dir
+    test "the login check's worker ends at the worker cap when that comes first", %{
+      tmp_dir: tmp
+    } do
+      grab_deadline!(10_000)
+      grab_worker!(500)
+      indexer = t9!(&without_download/1)
+      silent_login_worker!(tmp)
+      WorkerPorts.trace!()
+      route(%{"t9.test" => fn _conn, _query -> @bytes_login end})
+
+      started = System.monotonic_time(:millisecond)
+      assert grab(indexer) == {:error, :indexer_auth_failed}
+      elapsed = System.monotonic_time(:millisecond) - started
+
+      assert WorkerPorts.started() == 1
+      assert elapsed >= 500
+      assert elapsed < 5_000
+    end
+
+    @tag :tmp_dir
+    test "with no time left, the login check starts no worker and reads the bytes", %{
+      tmp_dir: tmp
+    } do
+      grab_deadline!(1_000)
+      indexer = t9!(&without_download/1)
+      silent_login_worker!(tmp)
+      WorkerPorts.trace!()
+      route(%{"t9.test" => fn _conn, _query -> @bytes_login end})
+
+      # `Cinder.Acquisition.Indexer.request/3` reads the time left before it calls the budget,
+      # so the send goes out, and its answer comes back past the grab's deadline.
+      budget = fn ->
+        Process.sleep(1_500)
+        :ok
+      end
+
+      assert grab(indexer, @details, budget: budget) == {:error, :indexer_auth_failed}
+      assert WorkerPorts.started() == 0
+
+      # The positive control: the same stub, with time left, starts.
+      grab_deadline!(3_000)
+      assert grab(indexer) == {:error, :indexer_auth_failed}
+      assert WorkerPorts.started() == 1
     end
 
     @tag :tmp_dir

@@ -567,5 +567,7 @@ Two rules keep the accepted risk from growing:
   for a page and plan that hold a secret value, in any case and in any form the secret check
   encodes, that the page as the site answered does not hold in one of those forms as the setting
   writes it. The search page or the grab then fails as a definition error. A new
-  `Cinder.Indexers.ParserWorker.run/3` call takes this check first.
+  `Cinder.Indexers.ParserWorker.run/3` call takes this check first, unless its plan is a constant
+  of Cinder's code that no setting renders and its input is the page alone, as in
+  `Cinder.Download.Client.DownloadCheck`'s login sign (#1769).
 - A worker is never reused or shared between indexers, as the moduledoc says.

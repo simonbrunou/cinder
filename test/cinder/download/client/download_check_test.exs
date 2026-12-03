@@ -629,31 +629,64 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       end
     end
 
-    # A known gap: the check reads bytes, not HTML elements.
-    test "a <!-- inside a script string opens a comment too, so it hides a password input after it" do
-      from_source(200, ~s(<html><script>var s = "<!--";</script><input type="password"></html>))
-      assert fetch() == {:error, :challenge_page}
+    # #1769: the page is read as an HTML parser reads it, so these elements' text holds no
+    # comment and no tag.
+    test "a <!-- in the text of a script, style, textarea or title element hides no password input after it" do
+      for element <- ["script", "style", "textarea", "title"] do
+        page =
+          ~s(<html><#{element}>var s = "<!--";</#{element}><input type="password"></html>)
+
+        from_source(200, page)
+        assert {page, fetch()} == {page, {:error, :indexer_auth_failed}}
+      end
     end
 
-    test "a password input after a closed comment, or in a tag a comment splits, is a login sign" do
+    test "a password input written as the text of a script, style, textarea or title element is no login sign" do
+      for element <- ["script", "style", "textarea", "title"] do
+        page = ~s(<html><#{element}><input type="password"></#{element}></html>)
+        from_source(200, page)
+        assert {page, fetch()} == {page, {:error, :challenge_page}}
+      end
+    end
+
+    test "<!--> and <!---> close their comment at once, so a password input after them is a login sign" do
+      for opener <- ["<!-->", "<!--->"] do
+        page = ~s(<html>#{opener}<input type="password"><!-- c --></html>)
+        from_source(200, page)
+        assert {page, fetch()} == {page, {:error, :indexer_auth_failed}}
+      end
+    end
+
+    test "a type written with a character reference, or in upper case, still reads password" do
       for page <- [
-            ~s(<html><!-- note --><input type="password"></html>),
-            ~s(<html><input <!-- x --> type="password"></html>)
+            ~s(<html><input type="&#112;assword"></html>),
+            ~s(<html><INPUT TYPE=PASSWORD></html>)
           ] do
         from_source(200, page)
         assert {page, fetch()} == {page, {:error, :indexer_auth_failed}}
       end
     end
 
-    test "a password input is read in any case, after other tags and inputs, up to its tag's first >" do
+    test "a password input after a closed comment is a login sign; an input tag ends at a comment's >" do
+      for {page, reason} <- [
+            {~s(<html><!-- note --><input type="password"></html>), :indexer_auth_failed},
+            {~s(<html><input <!-- x --> type="password"></html>), :challenge_page}
+          ] do
+        from_source(200, page)
+        assert {page, fetch()} == {page, {:error, reason}}
+      end
+    end
+
+    test "a password input is read in any case, after other tags and inputs, to its tag's end" do
       for {page, reason} <- [
             {~s(<html><INPUT name="u"><Input\nTYPE = 'Password'></html>), :indexer_auth_failed},
-            {~s(<html><input name="u"><input value=">" type="password"></html>), :challenge_page},
+            {~s(<html><input name="u"><input value=">" type="password"></html>),
+             :indexer_auth_failed},
             {~s(<html><inputs type="password"></html>), :challenge_page},
             {~s(<html><input type="passwords"></html>), :challenge_page},
             {~s(<html><p type="password"><input name="u"></html>), :challenge_page},
             {~s(<html><input name="u"> type="password"</html>), :challenge_page},
-            {~s(<html><input name="u" type="password"), :indexer_auth_failed}
+            {~s(<html><input name="u" type="password"), :challenge_page}
           ] do
         from_source(200, page)
         assert {page, fetch()} == {page, {:error, reason}}

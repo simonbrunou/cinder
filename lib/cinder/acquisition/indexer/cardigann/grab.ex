@@ -106,6 +106,13 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     the smaller of `worker_ms/0` and the time left, and the worker is killed at its own deadline.
     A request or worker the deadline ends is `{:cardigann_grab, :deadline}`; a worker its own cap
     ends first is `{:cardigann_grab, :parser_failed}`.
+  - A login check (`DownloadCheck`'s login sign, read on a page before the final answer and in
+    the final answer's check) that reads a trusted HTML page on a 2xx, 401 or 403 starts a
+    parser worker of its own (#1769). Its deadline is the smaller of `worker_ms/0` and the time
+    left when the check starts, counted from the worker's start. When that deadline ends the
+    worker, or it fails otherwise, the check reads the page by its bytes, as it does when no time
+    is left and it starts no worker. Its answers stay the check's: none is `:deadline` or
+    `:parser_failed`.
   - A worker plan whose rendered selectors hold a secret setting's value that the page does not
     hold already (`Fetch.worker_secret?/3`) reaches no worker: the grab is
     `{:cardigann_grab, :definition_error}`, as no secret goes into the worker's input
@@ -285,7 +292,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
         client_answer
 
       {fetched, from_source} ->
-        NewznabGrab.checked_and_recorded(indexer, fetched, from_source, opts)
+        check_opts = Keyword.put(opts, :login_deadline_ms, login_ms(deadline_at))
+        NewznabGrab.checked_and_recorded(indexer, fetched, from_source, check_opts)
     end
   end
 
@@ -331,7 +339,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     answer = run(copy, url, under(state, run, session))
 
     cond do
-      not login_sign?(answer) ->
+      not login_sign?(answer, state.deadline_at) ->
         answer
 
       session.logged_in? or Login.method(copy.definition) == :cookie ->
@@ -351,7 +359,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
 
   defp rerun(run, copy, url, state, session) do
     answer = run(copy, url, under(state, run, session))
-    if login_sign?(answer), do: rejected(run), else: answer
+    if login_sign?(answer, state.deadline_at), do: rejected(run), else: answer
   end
 
   # The block runs on the session's jar, and a jar its answers change goes to the stored row.
@@ -359,12 +367,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     do: %{state | jar: session.jar, store: {run.indexer, session.logged_in_at}}
 
   # A trusted answer that says the session is not logged in: a redirect to a login path, or an
-  # answer `DownloadCheck` reads as `:indexer_auth_failed` (`login_page?/1`), an HTTP 401 and a
+  # answer `DownloadCheck` reads as `:indexer_auth_failed` (`login_page?/2`), an HTTP 401 and a
   # login page among them.
-  defp login_sign?({{:ok, %{trusted: true} = page}, _from_source}),
-    do: page.login_redirect or login_page?(page)
+  defp login_sign?({{:ok, %{trusted: true} = page}, _from_source}, deadline_at),
+    do: page.login_redirect or login_page?(page, deadline_at)
 
-  defp login_sign?(_answer), do: false
+  defp login_sign?(_answer, _deadline_at), do: false
 
   # A login that did not log in, its class already recorded by the session.
   defp login_refusal({:error, {:rejected_credentials, _by}}), do: refused_login()
@@ -466,7 +474,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
 
   defp before_answer({:ok, page}, trusted, state) do
     if page.trusted and
-         (page.login_redirect or page.status in [401, 429] or login_page?(page)),
+         (page.login_redirect or page.status in [401, 429] or
+            login_page?(page, state.deadline_at)),
        do: {:stop, {{:ok, page}, trusted}},
        else: {:ok, {page, trusted}, state}
   end
@@ -565,7 +574,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
 
     case page(source, url, state) do
       {:ok, page, trusted, state} ->
-        if login_page?(page),
+        if login_page?(page, state.deadline_at),
           do: {{:ok, page}, trusted},
           else: {infohash_magnet(block, page, state), trusted}
 
@@ -820,8 +829,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     |> Map.merge(uri)
   end
 
-  defp try_values(_copy, [], {page, page_trusted}, limit, _state) do
-    if login_page?(page),
+  defp try_values(_copy, [], {page, page_trusted}, limit, state) do
+    if login_page?(page, state.deadline_at),
       do: {{:ok, page}, page_trusted},
       else: {{:error, {:cardigann_grab, limit || :no_link}}, page_trusted}
   end
@@ -898,7 +907,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
       fetched == {:error, :unsupported_download_url} ->
         {:next, %{state | jar: after_link.jar}}
 
-      copy.definition.testlinktorrent and not torrent_start?(fetched, max_bytes) ->
+      copy.definition.testlinktorrent and not torrent_start?(fetched, max_bytes, state) ->
         {:next, %{state | jar: after_link.jar}}
 
       true ->
@@ -909,22 +918,31 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   # True unless `fetched` is a 2xx answer, other than a credential host's login page, whose body
   # starts with a byte other than `d` once inflated. An empty body passes, as Prowlarr's test
   # fetch lets it pass, and so does every other answer: the check reads it.
-  defp torrent_start?({:ok, %{status: status, body: body} = answer}, max_bytes)
+  defp torrent_start?({:ok, %{status: status, body: body} = answer}, max_bytes, state)
        when status in 200..299 do
     case DownloadCheck.inflated(body, max_bytes) do
-      {:ok, <<first, _rest::binary>>} -> first == ?d or login_page?(answer)
+      {:ok, <<first, _rest::binary>>} -> first == ?d or login_page?(answer, state.deadline_at)
       _empty_or_too_large -> true
     end
   end
 
-  defp torrent_start?(_fetched, _max_bytes), do: true
+  defp torrent_start?(_fetched, _max_bytes, _state), do: true
 
-  defp login_page?(answer) do
+  defp login_page?(answer, deadline_at) do
     match?(
       {:error, :indexer_auth_failed},
-      DownloadCheck.check({:ok, answer}, max_bytes: Fetch.max_bytes(), error_tag: :login_check)
+      DownloadCheck.check({:ok, answer},
+        max_bytes: Fetch.max_bytes(),
+        error_tag: :login_check,
+        login_deadline_ms: login_ms(deadline_at)
+      )
     )
   end
+
+  # The login check's worker deadline: the smaller of `worker_ms/0` and the time left before the
+  # grab's one deadline. At 0 or less the check starts no worker and reads the page's bytes.
+  defp login_ms(deadline_at),
+    do: min(worker_ms(), deadline_at - System.monotonic_time(:millisecond))
 
   # --- one chain of requests ---
 

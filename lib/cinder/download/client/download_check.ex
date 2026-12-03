@@ -34,9 +34,17 @@ defmodule Cinder.Download.Client.DownloadCheck do
      too.
   3. A login sign from the link's source origin is `:indexer_auth_failed`: a redirect on that
      origin whose target path ends in `/login` (`Fetch` stops there and sets `:login_redirect`),
-     or an HTML page on a 2xx, 401 or 403 answer with an `<input` tag whose bytes up to the first
-     `>` set `type` to `password`, outside every comment. A comment runs from any `<!--`, one in
-     a script string included, to the next `-->` or the end of the body.
+     or an HTML page on a 2xx, 401 or 403 answer that holds a password input (#1769). A
+     `Cinder.Indexers.ParserWorker` reads the page, its bytes as step 1 left them, as an HTML
+     parser does, and finds one when `input[type=password i]` matches an element. So an input
+     inside a comment, or written as the text of a `script`, `style`, `textarea` or `title`
+     element, is none. The worker's deadline is the `:login_deadline_ms` option, 30,000 ms
+     without it. When the worker answers an error (`:crash`, `:timeout`, `:memory` or
+     `:output_too_large`), or the option is 0 or less, so no worker starts, the page is read by
+     its bytes instead: an `<input` tag whose bytes up to the first `>`, or to the end of the
+     body when no `>` follows, set `type` to `password`, outside every comment, where a comment
+     runs from any `<!--` to the next `-->` or the end of the body. Only the worker's answer is a
+     parser's.
   4. Every other answer is read by `Cinder.Acquisition.Indexer.NewznabAnswer.classify/4` and
      sorted below, the first row that matches winning. "Trusted" means every hop stayed on the
      source origin (`Fetch`'s `:trusted`); `tag` is the fetch's `error_tag`. The status reads
@@ -67,8 +75,15 @@ defmodule Cinder.Download.Client.DownloadCheck do
   alias Cinder.Acquisition.Indexer.NewznabAnswer
   alias Cinder.Download.Client.Fetch
   alias Cinder.Download.Torrent
+  alias Cinder.Indexers.ParserWorker
 
   @capped_codes [900, 500, 501]
+  # The login sign's worker plan: one row per password input, read as an HTML parser reads the
+  # page. Without `i`, lexbor matches the value `password` case-sensitively.
+  @login_plan %{rows: "input[type=password i]", fields: []}
+  # `ParserWorker.check_deadline_ms/0`'s value, and the default of
+  # `Cinder.Acquisition.Indexer.Cardigann.Grab.worker_ms/0`.
+  @login_deadline_ms 30_000
   # A regex that backtracks over a body of several MiB raises `SystemLimitError` once it reaches
   # PCRE's match limit. So each regex below reads one tag or, as `@html_start`, the body's first
   # 512 bytes, but `@password_type`, which searches the whole text and repeats only blank space:
@@ -136,7 +151,8 @@ defmodule Cinder.Download.Client.DownloadCheck do
 
   defp checked(answer, :none, opts) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    {reason, class} = sort(answer, Keyword.fetch!(opts, :error_tag), now)
+    login_ms = Keyword.get(opts, :login_deadline_ms, @login_deadline_ms)
+    {reason, class} = sort(answer, Keyword.fetch!(opts, :error_tag), now, login_ms)
     {{:error, reason}, class}
   end
 
@@ -327,8 +343,8 @@ defmodule Cinder.Download.Client.DownloadCheck do
   # --- every other answer ---
 
   # The reason, and the class the parser gave the answer (nil for a login sign or an RSS read).
-  defp sort(answer, tag, now) do
-    if login?(answer) do
+  defp sort(answer, tag, now, login_ms) do
+    if login?(answer, login_ms) do
       {:indexer_auth_failed, nil}
     else
       classified = classify(answer, now)
@@ -339,13 +355,23 @@ defmodule Cinder.Download.Client.DownloadCheck do
   defp class_of({:error, class}), do: class
   defp class_of({:ok, _items}), do: nil
 
-  defp login?(%{trusted: true, login_redirect: true}), do: true
+  defp login?(%{trusted: true, login_redirect: true}, _login_ms), do: true
 
-  defp login?(%{trusted: true, status: status} = answer)
+  defp login?(%{trusted: true, status: status} = answer, login_ms)
        when status in 200..299 or status in [401, 403],
-       do: html?(answer) and password_input?(answer.body)
+       do: html?(answer) and login_form?(answer.body, login_ms)
 
-  defp login?(_answer), do: false
+  defp login?(_answer, _login_ms), do: false
+
+  # The worker's answer, or the byte reader's when no worker starts or the worker fails.
+  defp login_form?(body, login_ms) when is_binary(body) and login_ms > 0 do
+    case ParserWorker.run(body, @login_plan, deadline_ms: login_ms) do
+      {:ok, rows} -> rows != []
+      {:error, _failure} -> password_input?(body)
+    end
+  end
+
+  defp login_form?(body, _login_ms), do: password_input?(body)
 
   # The answer parser refuses a body over its own 4 MiB as `:too_large` before it reads the
   # status, so such a body reaches it as none and the status still sorts the answer.
@@ -398,8 +424,8 @@ defmodule Cinder.Download.Client.DownloadCheck do
 
   defp html_body?(_body), do: false
 
-  # A password input is a `@password_type` hit inside an input tag: after an `<input` and before
-  # the next `>`. A text with no hit reads no tag.
+  # The byte reader: a password input is a `@password_type` hit inside an input tag, after an
+  # `<input` and before the next `>`. A text with no hit reads no tag.
   defp password_input?(body) when is_binary(body) do
     text = body |> outside_comments(0, []) |> IO.iodata_to_binary()
     in_input_tag?(text, :binary.compile_pattern(@input_tags), 0, next_hit(text, 0))
