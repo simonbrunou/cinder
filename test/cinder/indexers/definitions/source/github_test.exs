@@ -4,7 +4,7 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
   import ExUnit.CaptureLog
 
   alias Cinder.Indexers.Definitions.Source.GitHub
-  alias Cinder.Test.{GitAdvertisement, RequestDeadlines}
+  alias Cinder.Test.{BoundedRequestWait, GitAdvertisement, RequestDeadlines}
 
   import GitAdvertisement, only: [pkt: 1]
 
@@ -46,11 +46,29 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
     |> Plug.Conn.send_resp(status, body)
   end
 
+  # Runs `GitHub.master_commit/0` in a caller task and waits 20 s for its reply (#1832). Full
+  # runs on a loaded host got `{:error, :timeout}` from calls whose stub answers at once: the
+  # call's 30 s info/refs deadline ended them, and the result said nothing of where the request
+  # task stood. 20 s is headroom under that deadline. When the test process's 20 s wait ends with
+  # no reply in its mailbox, `BoundedRequestWait.await/3` fails with where the caller task stood
+  # and each request task whose `[:cinder, :http, :request_task]` event had reached the test,
+  # with the state and stack of each one still alive. A test process that wakes late still takes
+  # a reply that reached its mailbox after 20 s but before it woke. A stub held 27 s, which the
+  # direct call passed, failed that way. The caller task holds no access to the stub to grant,
+  # so the request task reaches the test process's stub through the `$callers` it inherits. The
+  # deadline test keeps the direct call, since `RequestDeadlines.capture/1` keeps only the
+  # calling process's events, and the log test keeps it as #1832 decided.
+  defp awaited_master_commit do
+    watch = BoundedRequestWait.watch()
+    task = Task.async(&GitHub.master_commit/0)
+    BoundedRequestWait.await(watch, task, 20_000)
+  end
+
   describe "master_commit/0" do
     test "reads master's commit from a body shaped like GitHub's, from the fixed URL" do
       stub(&answer(&1, 200, real_shaped()))
 
-      assert {:ok, @commit} = GitHub.master_commit()
+      assert {:ok, @commit} = awaited_master_commit()
       assert_received {:request, "github.com", @info_refs_path, "service=git-upload-pack"}
     end
 
@@ -63,13 +81,13 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
 
       stub(&answer(&1, 200, body))
 
-      assert {:ok, @commit} = GitHub.master_commit()
+      assert {:ok, @commit} = awaited_master_commit()
     end
 
     test "reads a master line with no line feed" do
       stub(&answer(&1, 200, GitAdvertisement.advertisement(["#{@commit} refs/heads/master"])))
 
-      assert {:ok, @commit} = GitHub.master_commit()
+      assert {:ok, @commit} = awaited_master_commit()
     end
 
     test "gives :no_master_ref when no line names exactly refs/heads/master by a 40-hex id" do
@@ -91,7 +109,7 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
           ] do
         stub(&answer(&1, 200, advertisement(lines)))
 
-        assert {lines, {:error, :no_master_ref}} == {lines, GitHub.master_commit()}
+        assert {lines, {:error, :no_master_ref}} == {lines, awaited_master_commit()}
       end
     end
 
@@ -102,7 +120,7 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
 
       # The shape every case below breaks one part of.
       stub(&answer(&1, 200, service <> "0000" <> line <> "0000"))
-      assert {:ok, @commit} = GitHub.master_commit()
+      assert {:ok, @commit} = awaited_master_commit()
 
       for body <- [
             # No closing flush.
@@ -130,7 +148,7 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
           ] do
         stub(&answer(&1, 200, body))
 
-        assert {body, {:error, :no_master_ref}} == {body, GitHub.master_commit()}
+        assert {body, {:error, :no_master_ref}} == {body, awaited_master_commit()}
       end
     end
 
@@ -140,13 +158,13 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
       too_long = "fff1" <> :binary.copy("#", 65_517)
 
       stub(&answer(&1, 200, advertisement(["#{@commit} refs/heads/master\n"]) |> insert(longest)))
-      assert {:ok, @commit} = GitHub.master_commit()
+      assert {:ok, @commit} = awaited_master_commit()
 
       stub(
         &answer(&1, 200, advertisement(["#{@commit} refs/heads/master\n"]) |> insert(too_long))
       )
 
-      assert {:error, :no_master_ref} = GitHub.master_commit()
+      assert {:error, :no_master_ref} = awaited_master_commit()
     end
   end
 
@@ -187,7 +205,7 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
         |> answer(301, "")
       end)
 
-      assert {:error, {:http_status, 301}} = GitHub.master_commit()
+      assert {:error, {:http_status, 301}} = awaited_master_commit()
       assert_received {:request, "github.com", @info_refs_path, _query}
       refute_received {:request, _host, _path, _query}
 
@@ -199,14 +217,14 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
     test "a 404 gives {:http_status, 404}" do
       stub(&answer(&1, 404, "Not Found", "text/plain"))
 
-      assert {:error, {:http_status, 404}} = GitHub.master_commit()
+      assert {:error, {:http_status, 404}} = awaited_master_commit()
       assert {:error, {:http_status, 404}} = GitHub.download(@commit)
     end
 
     test "another 2xx than 200 gives its status" do
       stub(&answer(&1, 204, ""))
 
-      assert {:error, {:http_status, 204}} = GitHub.master_commit()
+      assert {:error, {:http_status, 204}} = awaited_master_commit()
     end
 
     test "an info/refs body of 1,048,576 bytes reads, and one byte more is :too_large" do
@@ -214,10 +232,10 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
       assert byte_size(at_cap) == 1_048_576
 
       stub(&answer(&1, 200, at_cap))
-      assert {:ok, @commit} = GitHub.master_commit()
+      assert {:ok, @commit} = awaited_master_commit()
 
       stub(&answer(&1, 200, at_cap <> "0"))
-      assert {:error, :too_large} = GitHub.master_commit()
+      assert {:error, :too_large} = awaited_master_commit()
     end
 
     test "a zip of 16,777,216 bytes downloads, and one byte more is :too_large" do
@@ -242,11 +260,11 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
 
     test "a receive timeout gives :timeout and another transport error :transport" do
       stub(&Req.Test.transport_error(&1, :timeout))
-      assert {:error, :timeout} = GitHub.master_commit()
+      assert {:error, :timeout} = awaited_master_commit()
       assert {:error, :timeout} = GitHub.download(@commit)
 
       stub(&Req.Test.transport_error(&1, :econnrefused))
-      assert {:error, :transport} = GitHub.master_commit()
+      assert {:error, :transport} = awaited_master_commit()
       assert {:error, :transport} = GitHub.download(@commit)
     end
 
@@ -254,15 +272,15 @@ defmodule Cinder.Indexers.Definitions.Source.GitHubTest do
       for body <- [~s({"refs": "#{@commit} refs/heads/master"}), ~s("zip"), "{not json"] do
         stub(&answer(&1, 200, body, "application/json"))
 
-        assert {body, {:error, :no_master_ref}} == {body, GitHub.master_commit()}
+        assert {body, {:error, :no_master_ref}} == {body, awaited_master_commit()}
         assert {body, {:ok, body}} == {body, GitHub.download(@commit)}
       end
 
       stub(&answer(&1, 200, real_shaped(), "application/json"))
-      assert {:ok, @commit} = GitHub.master_commit()
+      assert {:ok, @commit} = awaited_master_commit()
 
       stub(&answer(&1, 301, "{not json", "application/json"))
-      assert {:error, {:http_status, 301}} = GitHub.master_commit()
+      assert {:error, {:http_status, 301}} = awaited_master_commit()
       assert {:error, {:http_status, 301}} = GitHub.download(@commit)
     end
 
