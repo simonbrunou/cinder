@@ -208,10 +208,22 @@
   `@max_heap_words` in `Cinder.Acquisition.IndexerSource.Native` says, and the repo's caps leave it
   out. On OTP 29 one 8,000,000-byte binary lives under a 1,000,000-word cap without the option and
   is killed with it. The cap sits between what the fixed code needs and what the costly build needs,
-  each found by a run, and a mutation check that restores the costly build proves it. `JsonTextTest`
-  "refuses a text past the budget without building it" (#1881) sets no option: it builds a million
-  list cells in the capped process, and without the option counting them lived at 8,000,000 words
-  while building their text died at 16,000,000. Its cap is 12,000,000.
+  each found by a run, and a mutation check that restores the costly build proves it. Read each need
+  from the flag's own report: set `%{size: <a cap below the need>, kill: false, error_logger: true}`
+  and take the largest `Total Heap Size` it logs. Read it in three states, since the
+  need changes with the VM's state. For a fresh VM, run `MIX_ENV=test mix compile`,
+  then `MIX_ENV=test mix run --no-compile --no-start <probe>.exs`: a bare `mix run`
+  compiles a stale build in the probe's VM. For a compile in the same VM, run
+  `MIX_ENV=test mix do compile --force + run --no-start <probe>.exs`. For the test, set the
+  flag that way in the test and run its file. Then set the margins from the largest need of the
+  fixed code and the smallest need of the costly build. On #1895 the refusal in `FiltersTest`
+  "refuses a joined text past the budget without building it" needed 14,613,262 words in each
+  of 40 fresh VMs, 17,536,052 after a compile in the same VM and 13,037,975 in the test. The
+  test itself never measured past 16,000,000, so what killed it at that old cap in suites, file
+  runs and CI is not known. `JsonTextTest` "refuses a text past the budget without building it"
+  (#1881) sets no option: it builds a million list cells in the capped process, and without the
+  option counting them lived at 8,000,000 words while building their text died at 16,000,000. Its
+  cap is 12,000,000.
 - A Cardigann engine rule that copies Prowlarr's .NET behaviour, such as a regex, a date format or
   the replacement syntax, takes its expected values from a `dotnet fsi` run. The test names the rows
   that came from it, the .NET call with its options and the SDK version, as the header comment of
