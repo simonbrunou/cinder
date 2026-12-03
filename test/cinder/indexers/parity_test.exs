@@ -1332,6 +1332,11 @@ defmodule Cinder.Indexers.ParityTest do
       assert_line(result.report, "confirmed difference: pick of Alpha (#1) alone")
     end
 
+    # Each row-cap try holds about 1,000 Alpha rows per side. The compare replays the movie caller
+    # over a try's rows with no known difference applied, then again for each subset of
+    # `Parity.Rows.subsets/0` it tries, up to seven per try. Two compares hold three row-cap tries.
+    # At a load near 60 the test timed out at ExUnit's 60 s default (#1896).
+    @tag timeout: 300_000
     test "the row cap explains a gap only when Prowlarr held more than 1,000 rows and Native exactly 1,000" do
       filler = fn side, n ->
         for i <- 1..n, do: row("Dune.2021.480p.WEB-DL-F#{i}", side, @alpha, size: 1 * @gb)
