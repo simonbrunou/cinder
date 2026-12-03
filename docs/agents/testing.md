@@ -482,13 +482,17 @@
   found why.
 - When the code computes a value that a message or a return reports, such as an elapsed time or
   a count, the mutant list holds mutants that report a wrong value, such as a constant and `0`,
-  besides one that drops the value. The test pins the value, or bounds it on both sides where it
-  varies: for an elapsed time, a floor the test sets up and a ceiling from clock reads around
+  besides one that drops the value. The test pins the value, or bounds it on both sides where
+  it varies: for an elapsed time, a floor the test sets up and a ceiling from clock reads around
   the call. A `Process.sleep/1` inside the timed span sets that floor. It waits for no process,
-  so the usage rules' advice against sleeping to wait for one (`deps/phoenix/usage-rules`)
-  does not apply. On #1404 (for #1361) the test matched only the elapsed time's digits: a
-  Standards review found a constant surviving and a re-check found `0` surviving, 23 minutes
-  from the first finding to the last fix.
+  so the usage rules' advice against sleeping to wait for one (`deps/phoenix/usage-rules`) does
+  not apply. On #1404 (for #1361) the test matched only the elapsed time's digits: a Standards
+  review found a constant surviving and a re-check found `0` surviving, 23 minutes from the
+  first finding to the last fix. A value the code sends, such as a field of a request payload,
+  takes the same mutants. When an issue's Agent Brief lists mutants, run these as well. On
+  #1962 (PR #2058) the brief listed a constant-`maxTimeout` mutant (55_000) and neither `0`
+  nor a dropped key. The author ran the brief's list alone, and a Standards review asked for
+  the dropped key: a fix commit and a re-check.
 - When a change gives callers an argument that picks a rule set, such as a kind atom or a mode,
   the mutant list sets each call site to each other value the argument takes, besides the
   mutants of the module behind it. A mutant inside the module leaves a caller that passes the
