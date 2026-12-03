@@ -62,8 +62,15 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FiltersTest do
     end
 
     # A million one-digit items 63 arrays deep: about 2 MB of JSON whose joined text is about
-    # 127 MB. With the chain's budget, the filter refuses it before building, within the cap
-    # below; building it is killed at this cap.
+    # 127 MB. With the chain's budget, the filter refuses it before building. The cap sits between
+    # two needs measured through `Filters.apply/4` (#1895), each the largest total heap size, in
+    # words, that the flag reported with `kill: false`. Refusing needs 13,037,975 in this test,
+    # 14,613,262 as a VM's first call, and 17,536,052 as the first call after the VM compiled the
+    # app, the one need measured past the old cap of 16,000,000. That cap killed the task on loaded
+    # hosts and in CI, which no measured run of this test reproduced. Building the joined text
+    # needs 40,248,037 to 40,248,243 in this test and 41,574,639 as a VM's first call. The cap of
+    # 26,500,000 is 1.51 times the largest refusal need and 0.66 times the smallest build need. It
+    # counts the heap alone: the build dies under it without `include_shared_binaries`.
     test "refuses a joined text past the budget without building it" do
       items = String.duplicate("0,", 1_040_000) <> "0"
       json = ~s({"v":[) <> String.duplicate("[", 62) <> items <> String.duplicate("]", 62) <> "]}"
@@ -73,7 +80,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FiltersTest do
         start_supervised!(
           {Task,
            fn ->
-             Process.flag(:max_heap_size, %{size: 16_000_000, kill: true, error_logger: false})
+             Process.flag(:max_heap_size, %{size: 26_500_000, kill: true, error_logger: false})
              send(parent, {:filtered, run(json, [f("jsonjoinarray", ["$.v", ","])])})
            end},
           id: make_ref()
