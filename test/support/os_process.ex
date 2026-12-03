@@ -5,7 +5,10 @@ defmodule Cinder.Test.OsProcess do
   `Cinder.MutationCheckScriptTest`, `Cinder.Subtitles.Sync.FfsubsyncTest`). `await_record/1` waits for the pid a stub records,
   its own or its child's, for the tests whose bound can kill that stub before it writes it
   (`Cinder.BoundedCommandTest`, `Cinder.DiskTest`, `Cinder.Library.MediaInfo.FfprobeTest`,
-  `Cinder.Subtitles.Sync.FfsubsyncTest`).
+  `Cinder.Subtitles.Sync.FfsubsyncTest`). `assert_deadline_kill/4` runs a call again under a
+  longer deadline while its stub leaves no record, for the deadline tests of
+  `Cinder.Acquisition.Indexer.CardigannSearchTest` and
+  `Cinder.Acquisition.Indexer.CardigannGrabTest`.
 
   A forked child whose parent died is reparented, and the CI job container's PID 1 may never
   reap it. A zombie still answers `kill -0`, so `dead?/1` reads the process state from `/proc`
@@ -16,6 +19,8 @@ defmodule Cinder.Test.OsProcess do
 
   @attempts 50
   @poll_ms 20
+  @last_deadline_ms 10_000
+  @stub_margin_ms 30_000
 
   @doc """
   Polls `/proc/<pid>/stat` for up to 1 s, since a `SIGKILL` is not instantaneous from here. Gone,
@@ -40,6 +45,109 @@ defmodule Cinder.Test.OsProcess do
   """
   @spec await_record(Path.t()) :: {:ok, String.t()} | :none
   def await_record(path), do: await_record(path, @attempts)
+
+  @doc """
+  Runs a call whose deadline must kill the stub worker it starts, once per deadline in
+  `deadlines`, until a stub records its pid, and returns that pid once it reads dead. For the
+  deadline tests of `Cinder.Acquisition.Indexer.CardigannSearchTest` and
+  `Cinder.Acquisition.Indexer.CardigannGrabTest` (#1845).
+
+  Each attempt gets a stub of its own in `dir` that records its pid in `<stub>.pid`, then
+  sleeps at least 30 s past the sum of the deadlines, rounded up to whole seconds. A stub the
+  deadline left alive therefore still runs when the run checks it, as long as the run, its 1 s
+  waits included, ends within 30 s past that sum: only `elapsed_slack_ms:` bounds an attempt's
+  time. `attempt` gets the attempt's deadline and the stub's path; it
+  sets both, runs the call and asserts its cut answer. With `elapsed_slack_ms: ms`, an attempt
+  that returns at or after its own deadline plus `ms` fails the run.
+
+  A call that fixes its deadline at its start can reach its worker past that deadline: it then
+  starts no worker, or the deadline kills the stub before it records, and `await_record/1`
+  answers `:none`. The next attempt then runs under the next deadline. The last deadline must
+  be at least 10 s, docs/agents/testing.md's headroom for a loaded host. Once an attempt's wait
+  reads a record, or the last attempt's wait ends on `:none`, every pid the attempts' pidfiles
+  hold by then must read dead, one a stub wrote after its own wait included. When no attempt's
+  wait read a record, the run fails with a message that names each deadline.
+  """
+  @spec assert_deadline_kill(Path.t(), [pos_integer()], (pos_integer(), Path.t() -> any()), [
+          {:elapsed_slack_ms, pos_integer()}
+        ]) :: pos_integer()
+  def assert_deadline_kill(dir, deadlines, attempt, opts \\ []) do
+    last = List.last(deadlines)
+
+    unless is_integer(last) and last >= @last_deadline_ms,
+      do: raise(ArgumentError, "the last deadline must be at least 10 s: #{inspect(deadlines)}")
+
+    sleep_s = div(Enum.sum(deadlines) + @stub_margin_ms + 999, 1_000)
+    slack = Keyword.get(opts, :elapsed_slack_ms)
+
+    {outcome, stubs} =
+      deadlines
+      |> Enum.with_index(1)
+      |> Enum.reduce_while({:none, []}, fn {deadline_ms, n}, {:none, stubs} ->
+        stub = write_stub!(dir, n, sleep_s)
+        run_attempt(attempt, n, deadline_ms, stub, slack)
+        stubs = [stub | stubs]
+
+        case await_record(stub <> ".pid") do
+          {:ok, _} -> {:halt, {:recorded, stubs}}
+          :none -> {:cont, {:none, stubs}}
+        end
+      end)
+
+    recorded = stubs |> Enum.reverse() |> Enum.with_index(1) |> Enum.flat_map(&record/1)
+
+    for {n, pid} <- recorded,
+        not dead?(pid),
+        do: flunk("attempt #{n}'s stub (pid #{pid}) still runs after its call returned")
+
+    # On :recorded the last stub is the one whose wait read its record.
+    case outcome do
+      :recorded ->
+        {_n, pid} = List.last(recorded)
+        pid
+
+      :none ->
+        flunk(
+          "no attempt's stub recorded its pid within its wait, under deadlines of " <>
+            Enum.map_join(deadlines, ", ", &"#{&1} ms")
+        )
+    end
+  end
+
+  defp run_attempt(attempt, n, deadline_ms, stub, slack) do
+    started = System.monotonic_time(:millisecond)
+    attempt.(deadline_ms, stub)
+    elapsed = System.monotonic_time(:millisecond) - started
+
+    if slack && elapsed >= deadline_ms + slack,
+      do:
+        flunk(
+          "attempt #{n} returned after #{elapsed} ms, past #{deadline_ms + slack} ms " <>
+            "(its #{deadline_ms} ms deadline plus #{slack} ms)"
+        )
+  end
+
+  # `$0` is the path the stub was started by, so no path is quoted into the script: an ExUnit
+  # `tmp_dir` holds the test's name, quotes included.
+  defp write_stub!(dir, n, sleep_s) do
+    stub = Path.join(dir, "erl-#{n}")
+
+    File.write!(
+      stub,
+      ~s|#!/bin/sh\necho $$ > "$0.pid.tmp" && mv "$0.pid.tmp" "$0.pid"\nexec sleep #{sleep_s}\n|
+    )
+
+    File.chmod!(stub, 0o755)
+    stub
+  end
+
+  # The stub writes its record whole, through `mv`, so a pidfile that exists holds a pid.
+  defp record({stub, n}) do
+    case File.read(stub <> ".pid") do
+      {:ok, contents} -> [{n, contents |> String.trim() |> String.to_integer()}]
+      {:error, :enoent} -> []
+    end
+  end
 
   defp await_record(_path, 0), do: :none
 

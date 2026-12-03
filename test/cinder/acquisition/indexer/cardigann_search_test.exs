@@ -1107,21 +1107,18 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
          %{tmp_dir: tmp} do
       indexer = nyaa!()
       route(%{"nyaa.test" => fn _conn, _query -> nyaa_page(frieren()) end})
-      pidfile = Path.join(tmp, "worker.pid")
 
-      erl_stub!(
-        tmp,
-        "echo $$ > '#{pidfile}.tmp' && mv '#{pidfile}.tmp' '#{pidfile}'\nexec sleep 30"
-      )
+      # Native fixes the search's deadline at its start, so on a loaded host 1.5 s can pass
+      # before the worker's stub records its pid. The search then runs again under 10 s (#1845).
+      OsProcess.assert_deadline_kill(tmp, [1_500, 10_000], fn deadline_ms, stub ->
+        ConfigCase.put_env(:parser_worker_erl, stub)
+        ConfigCase.put_env(Native, clock: fn -> @now end, deadline_ms: deadline_ms)
 
-      ConfigCase.put_env(Native, clock: fn -> @now end, deadline_ms: 1_500)
+        # A lone indexer the deadline cut reads as Native's retry 60 s later.
+        assert Native.search_tv_query("frieren", categories: [5070]) ==
+                 {:error, {:indexers_backing_off, DateTime.add(@now, 60, :second)}}
+      end)
 
-      # A lone indexer the deadline cut reads as Native's retry 60 s later.
-      assert Native.search_tv_query("frieren", categories: [5070]) ==
-               {:error, {:indexers_backing_off, DateTime.add(@now, 60, :second)}}
-
-      {:ok, pid} = OsProcess.await_record(pidfile)
-      assert OsProcess.dead?(pid |> String.trim() |> String.to_integer())
       # A deadline cut starts no backoff.
       assert status(indexer).backoff == :none
     end

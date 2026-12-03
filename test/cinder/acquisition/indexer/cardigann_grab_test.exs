@@ -746,24 +746,22 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
     @tag :tmp_dir
     test "the deadline kills a running worker: its OS process is gone once the call returns",
          %{tmp_dir: tmp} do
-      # 5 s, so the stub has written its pidfile before the deadline fires on a loaded host: a
-      # 1.5 s deadline let the search's twin of this test fire first (#1845).
-      grab_deadline!(5_000)
       indexer = t9!()
       route(%{"t9.test" => fn _conn, _query -> torrent9_details(link: @magnet) end})
-      pidfile = Path.join(tmp, "worker.pid")
 
-      erl_stub!(
+      # The grab fixes its deadline at its start, so on a loaded host 5 s can pass before the
+      # worker's stub records its pid. The grab then runs again under 10 s (#1845). An attempt
+      # that returns 4 s or more past its deadline fails, as the one 5 s grab's 9 s bound did.
+      OsProcess.assert_deadline_kill(
         tmp,
-        "echo $$ > '#{pidfile}.tmp' && mv '#{pidfile}.tmp' '#{pidfile}'\nexec sleep 30"
+        [5_000, 10_000],
+        fn deadline_ms, stub ->
+          grab_deadline!(deadline_ms)
+          ConfigCase.put_env(:parser_worker_erl, stub)
+          assert grab(indexer) == {:error, {:cardigann_grab, :deadline}}
+        end,
+        elapsed_slack_ms: 4_000
       )
-
-      started = System.monotonic_time(:millisecond)
-      assert grab(indexer) == {:error, {:cardigann_grab, :deadline}}
-      assert System.monotonic_time(:millisecond) - started < 9_000
-
-      {:ok, pid} = OsProcess.await_record(pidfile)
-      assert OsProcess.dead?(pid |> String.trim() |> String.to_integer())
     end
 
     @tag :tmp_dir
