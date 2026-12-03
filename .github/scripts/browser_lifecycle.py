@@ -1284,6 +1284,15 @@ def case_14_refused_credential_clears_the_focused_input(page):
         # input, which keeps focus. Every input holds its typed value before the submit. An
         # earlier submit's message can still show, so the wait on the reply is each refused
         # input's value turning "", and each message is read after it.
+        #
+        # Each save this case submits is refused on a field, so its reply also pushes
+        # `focus-invalid` with the first refused input's id, and `app.js` focuses that input in a
+        # `requestAnimationFrame` callback. A `fill()` of the next input that runs before that
+        # frame puts its text into the refused input (#1826). LiveView applies the reply's patch
+        # and dispatches its push in one callback, so once an input reads "" the frame is already
+        # requested. Frame callbacks run in the order they were requested, so one frame of the
+        # case's own would follow `app.js`'s; the case waits two, the second as margin, before it
+        # fills or types into any input.
         def submit(label, refused):
             for field, value, _message in refused:
                 field.fill(value)
@@ -1300,6 +1309,9 @@ def case_14_refused_credential_clears_the_focused_input(page):
                     ) from e
                 error = settings.locator(f"#{field.get_attribute('id')}-error")
                 expect(error).to_contain_text(message)
+            settings.evaluate(
+                "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+            )
 
         def open_add():
             settings.locator("#indexers-add").click()
