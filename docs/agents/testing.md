@@ -952,6 +952,15 @@
   On #1123, with each probe started 300 ms late, an `assert_received` of the killed probe's pid
   failed, and a helper process that waited for that pid without a bound held a healthy probe until
   its 15 s budget ran out.
+- A shell stub a test writes under its `tmp_dir`, such as an `erl` stand-in, names its own files
+  through `$0`, as `"$0.pid"` in `Cinder.Test.OsProcess.assert_deadline_kill/4`'s stub. ExUnit
+  builds `tmp_dir` from the module and the test name, apostrophes and parentheses included, and
+  each apostrophe closes or opens a quote in a path interpolated inside single quotes. By the
+  count and place of the apostrophes in the script and of what sits between them, the shell stops
+  on a syntax error, or each such path names another path. Either way no record lands at such a
+  path, which reads as a stub the deadline killed before it wrote one (`OsProcess.await_record/1`
+  answers `:none`). On #1845 (PR #2045) the helper's tests that ran a stub and held one apostrophe
+  in their names ("attempt's", "stub's", "deadlines'") failed this way until the stub took `$0`.
 - A probe meant to answer after its deadline answers on a signal the test sends only after 10 s
   with the probe still alive, never after a sleep or a loop that spins until a clock time: a
   caller that wakes late reads a reply that came after the deadline. Every probe the test holds
