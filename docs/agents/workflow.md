@@ -132,17 +132,20 @@ These bind a sentence in any doc, moduledoc, comment, test name or changelog fra
   order of two chained fetches, and the panel's first open, as every case: a Standards finding,
   then a re-check residual, about 5 minutes from the first finding to the last fix.
 - A test comment that says which wait, match or assertion ends the test names one case for each
-  way the run can go wrong, and each claim comes from a run of that case. For a regression, the
-  cases are the ways the code under test can break the behaviour: for a caller that kills a task
-  at a deadline, a caller that waits past the deadline, one that returns without the kill, and a
-  deadline that never fires. For a loaded runner, the cases are the places a stall or a lost
-  signal can land: before the stub reports, after it, in the caller past its deadline, and a
-  release that never arrives. For a wall-clock bound, the cases are the places a late deadline
-  can land: early enough that the call still ends under the bound, so the test passes, late
-  enough that the call ends past the bound but before the competing deadline, and past the
-  competing deadline.
-  A different assertion can catch each case. On #1511 (PR #1577) "a
-  deadline that never cancels fails the match and the bound" held in no case: with the caller
+  way the run can go wrong, and each claim comes from a run of that case. For a regression,
+  the cases are the ways the code under test can break the behaviour: for a caller that kills a
+  task at a deadline, a caller that waits past the deadline, one that returns without the kill,
+  and a deadline that never fires. For a loaded runner, the cases are the places a stall or a
+  lost signal can land: before the stub reports, after it, in the caller past its deadline,
+  and a release that never arrives. For a wall-clock bound, the cases are the places a late
+  deadline can land: early enough that the call still ends under the bound, so the test
+  passes, late enough that the call ends past the bound but before the competing deadline,
+  and past the competing deadline. For a bound widened by a measured elapsed time, the cases
+  are the places a stall can land in the measured span: before the clock read that anchors the
+  value, such as a test building a deadline, and after the code under test reads the clock for
+  the value, which each widen only the bound, and between those two reads, which moves the
+  value and the bound alike. A different assertion can catch each case. On #1511 (PR #1577)
+  "a deadline that never cancels fails the match and the bound" held in no case: with the caller
   waiting past its deadline only the elapsed bound failed, since the task's own deadline check
   still returned `:request_timeout`, and with its kill removed only `refute Process.alive?/1`
   failed. A Standards review and two re-checks reworded it one case at a time, about 17 minutes
@@ -150,10 +153,13 @@ These bind a sentence in any doc, moduledoc, comment, test name or changelog fra
   release ends on the caller's deadline and a hung request fails the result match. Suspended
   callers let the task's own elapsed check end the call, a caller stalled past the await exited
   `Task.await_many`, and a request stalled before its stub failed a 10 s `assert_receive`. A
-  Standards review and a re-check found them one place at a time, about 10 minutes from the
-  first finding to the last hunk check. On #1995 (PR #2037) the first comment beside a 20 s
-  bound said only the bound fails a late deadline: a deadline 8 s late passed, and one 35 s
-  late failed the result match first. A Standards review and a re-check reworded it.
+  Standards review and a re-check found them one place at a time, about 10 minutes from the first
+  finding to the last hunk check. On #1995 (PR #2037) the first comment beside a 20 s bound said
+  only the bound fails a late deadline: a deadline 8 s late passed, and one 35 s late failed
+  the result match first. A Standards review and a re-check reworded it. On #1819 (PR #2062)
+  a budget cut by 1,500 ms passed with a 1,700 ms stall after the answer and failed with one
+  between building the context and the request's clock read, so a comment that named one place,
+  then one that named every place, each drew a finding: two fix commits in about 10 minutes.
 - A sentence that names a role several modules play, such as "the import" or "a search", holds
   for each module playing it and each input form it takes. Before you write it, list the modules
   with `rg` for the function the sentence names and its callers, and the input forms each caller's
