@@ -877,6 +877,15 @@
   empty-value case sets it inside a `sh -c` script, such as `VAR= <cmd>` or the `:env` option
   of `Cinder.Test.ChildVM.open/4`. On #1537 a formatter mutant survived a test
   that passed `""` through a port's `env:`.
+- A test whose `Cinder.Test.ChildVM` child (`open/4`, or `run/4` through `:on_line`) waits for
+  a file the test writes or a signal it sends has the child print `System.pid()`, and registers
+  an `on_exit` that kills that pid right after it reads the line, as `child_run!/2` in
+  `test/mix/test_partitions_test.exs` does. The port's `os_pid` is the `sh` that starts the
+  child, not the child. A test that fails before it acts leaves the child running, and the next
+  run of the test gets the same `tmp_dir`, which the child still writes into. On #1986 (PR
+  #2034) a mutant run left such a child, which wrote two extra lines into the next run's events
+  file and failed it. A child that reads its stdin from the port or from a `:stdin` FIFO the
+  test holds open needs no kill: it reads end of file once the test process exits.
 - A list built from a directory listing (`File.ls/1`, `Cinder.Library.PathPolicy.walk/2`,
   `Cinder.Library.Filesystem`'s `find_files/1`, so `Cinder.Library.Sidecars.files/1` too) comes
   in the order the disk returns. That is creation order on the btrfs dev host and can be any
