@@ -8088,11 +8088,6 @@ msgid "Delete %{name}? Its grabs still waiting to be sent are dropped: movies an
 msgstr ""
 
 #: lib/cinder_web/components/indexers_component.ex
-#, elixir-autogen, elixir-format
-msgid "It is your only working indexer, so searches stop until another one works."
-msgstr ""
-
-#: lib/cinder_web/components/indexers_component.ex
 #, elixir-autogen, elixir-format, fuzzy
 msgid "Kind"
 msgstr ""
@@ -9887,4 +9882,9 @@ msgstr ""
 #: lib/cinder_web/components/settings_components.ex
 #, elixir-autogen, elixir-format, fuzzy
 msgid "Cinder searches your indexers itself (Built-in), or through Prowlarr if you already run it. For Built-in, add each indexer below; Cinder tests each enabled indexer when you add it. For Prowlarr, choose it above, add your indexers there, then copy its URL and API key from Settings > General."
+msgstr ""
+
+#: lib/cinder_web/components/indexers_component.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "It is your only working indexer, so after the delete no indexer is known to work."
 msgstr ""

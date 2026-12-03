@@ -983,7 +983,9 @@ defmodule CinderWeb.IndexersComponent do
        do:
          question <>
            " " <>
-           gettext("It is your only working indexer, so searches stop until another one works."),
+           gettext(
+             "It is your only working indexer, so after the delete no indexer is known to work."
+           ),
        else: question
   end
 

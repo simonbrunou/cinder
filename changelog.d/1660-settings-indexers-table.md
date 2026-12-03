@@ -7,11 +7,11 @@
   id, disabled ones included. Each row has an enable switch and a Delete button, which save at
   once and say so under the table, and a Test button. Delete asks first, and when the indexer
   source is Built-in and this is the only indexer that is usable or in a running limit backoff,
-  the question adds that searches stop until another one works. After a Delete, keyboard focus
-  moves to the next row's Delete, else the previous row's, or to the group's title once the
-  table is empty. Test runs that indexer's Test, disabled indexers included; it runs on after
-  you close the page, and its button stays disabled with a spinner until it ends. The line
-  under the table says when it starts and how it ended. It is disabled for an indexer whose
+  the question adds that after the delete no indexer is known to work. After a Delete, keyboard
+  focus moves to the next row's Delete, else the previous row's, or to the group's title once
+  the table is empty. Test runs that indexer's Test, disabled indexers included; it runs on
+  after you close the page, and its button stays disabled with a spinner until it ends. The
+  line under the table says when it starts and how it ended. It is disabled for an indexer whose
   credentials can't be decrypted, and a disabled row then says so under its grey badge. A Test
   stores no outcome when, while it runs, its indexer is deleted or an edit changes its URL,
   API path, settings, FlareSolverr toggle or secrets. After such an edit the line says the Test

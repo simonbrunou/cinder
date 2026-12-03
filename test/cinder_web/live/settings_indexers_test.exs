@@ -666,7 +666,7 @@ defmodule CinderWeb.SettingsIndexersTest do
 
   describe "Delete" do
     @question "Delete Alpha? Its grabs still waiting to be sent are dropped: movies and episodes search again, books wait for you."
-    @only "It is your only working indexer, so searches stop until another one works."
+    @only "It is your only working indexer, so after the delete no indexer is known to work."
 
     # The whole attribute, matched exactly.
     defp confirm?(lv, id, text),
@@ -797,6 +797,34 @@ defmodule CinderWeb.SettingsIndexersTest do
 
       {:ok, lv, _html} = live(conn, ~p"/settings")
       assert confirm?(lv, indexer.id, @question <> " " <> @only)
+    end
+
+    # #1800: the warning says no indexer is known to work, not that searches stop. After the
+    # delete `IndexerState.passes_gate?/1` is false, yet `Native.search/1` still asks the
+    # never-checked indexer.
+    test "after deleting the only working indexer, Native.search/1 asks the never-checked one",
+         %{conn: conn} do
+      ConfigCase.put_env(:indexer_source, Native)
+      alpha = indexer!(:newznab, "a.example", %{name: "Alpha"}) |> record!([{:success, 0}])
+      fresh = indexer!(:newznab, "fresh.example")
+      fresh_id = fresh.id
+      test_pid = self()
+
+      Mox.stub(Cinder.Acquisition.IndexerAdapterMock, :search, fn indexer, query, _context ->
+        send(test_pid, {:searched, indexer.id, query})
+        {[], :asked}
+      end)
+
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      assert confirm?(lv, alpha.id, @question <> " " <> @only)
+
+      click(lv, "#indexer-#{alpha.id}-delete")
+      assert has_element?(lv, "#indexers-notice", "Alpha deleted.")
+      assert [%{id: ^fresh_id}] = Indexers.list()
+      refute IndexerState.passes_gate?(@now)
+
+      assert {:ok, [], _report} = Native.search("tt0000001")
+      assert_received {:searched, ^fresh_id, {:search, "tt0000001"}}
     end
 
     test "with Built-in saved, an indexer in a running limit backoff counts as working",

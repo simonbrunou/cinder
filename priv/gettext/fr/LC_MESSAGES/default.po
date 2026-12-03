@@ -8435,11 +8435,6 @@ msgstr "Supprimer %{name} ? Ses téléchargements pas encore envoyés sont aband
 
 #: lib/cinder_web/components/indexers_component.ex
 #, elixir-autogen, elixir-format
-msgid "It is your only working indexer, so searches stop until another one works."
-msgstr "C’est votre seul indexeur qui fonctionne : les recherches s’arrêtent jusqu’à ce qu’un autre fonctionne."
-
-#: lib/cinder_web/components/indexers_component.ex
-#, elixir-autogen, elixir-format
 msgid "Kind"
 msgstr "Type"
 
@@ -10234,3 +10229,8 @@ msgstr "Utiliser FlareSolverr"
 #, elixir-autogen, elixir-format
 msgid "Cinder searches your indexers itself (Built-in), or through Prowlarr if you already run it. For Built-in, add each indexer below; Cinder tests each enabled indexer when you add it. For Prowlarr, choose it above, add your indexers there, then copy its URL and API key from Settings > General."
 msgstr "Cinder interroge vos indexeurs lui-même (Intégré), ou passe par Prowlarr si vous l’utilisez déjà. Pour Intégré, ajoutez chaque indexeur ci-dessous ; Cinder teste chaque indexeur activé quand vous l’ajoutez. Pour Prowlarr, choisissez-le ci-dessus, ajoutez-y vos indexeurs, puis copiez son URL et sa clé API depuis Paramètres > Général."
+
+#: lib/cinder_web/components/indexers_component.ex
+#, elixir-autogen, elixir-format
+msgid "It is your only working indexer, so after the delete no indexer is known to work."
+msgstr "C’est votre seul indexeur qui fonctionne : après la suppression, aucun indexeur n’est connu pour fonctionner."

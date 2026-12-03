@@ -334,7 +334,7 @@ defmodule CinderWeb.SettingsIndexerSourceTest do
 
   describe "the indexers table" do
     @question "Delete Alpha? Its grabs still waiting to be sent are dropped: movies and episodes search again, books wait for you."
-    @only "It is your only working indexer, so searches stop until another one works."
+    @only "It is your only working indexer, so after the delete no indexer is known to work."
 
     defp confirm?(lv, id, text),
       do: has_element?(lv, ~s(#indexer-#{id}-delete[data-confirm="#{text}"]))
