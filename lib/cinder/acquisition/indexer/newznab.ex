@@ -75,8 +75,10 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
   `apikey` when the indexer has a key (`request_options/2`). Each planned request carries one
   query origin. A request with a category scope goes only to an indexer whose caps list a
   category the scope takes in, and sends those listed ids as `cat`, as Prowlarr does
-  (`Cinder.Acquisition.Indexer.Newznab.Caps.categories/2`): a 2000 scope sends `2000,2040` to an
-  indexer that lists both.
+  (`Cinder.Acquisition.Indexer.Newznab.Caps.categories/2`). Each listed category maps to a
+  standard one by its name, then by its id: a 2000 scope sends `2000,2040` to an indexer that
+  lists only `Movies` under 2000 and `Movies/HD` under 2040, and `10000` to one that lists only
+  `Movies`, under 10000.
 
   | Seam call | Request | Origin |
   |---|---|---|
@@ -278,7 +280,7 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
 
   1. it refetches the caps and stores them on success (`IndexerCaps.refetch/2`);
   2. then it sends one `t=search` with no query terms, scoped to the type's default category,
-     Movies (2000) for Newznab and TV (5000) for Torznab: `cat` lists the caps' ids under it
+     Movies (2000) for Newznab and TV (5000) for Torznab: `cat` lists the caps' ids it takes in
      (`Caps.categories/2`), and is left out when the caps list none. It carries `extended=1`
      and a Newznab row's additional parameters as a planned search does (the moduledoc's "The
      requests"), and `apikey` when the indexer has a key (`request_options/2`). An RSS answer,

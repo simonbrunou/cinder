@@ -7,12 +7,15 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
 
   A row is used for 7 days from its `fetched_at`, as Prowlarr keeps caps, and only while its
   `config_version` equals the configured indexer's (`Cinder.Indexers` raises that counter on a
-  base URL, API path, settings, FlareSolverr or secret change). `read/2` refetches before
-  answering when the row is 7 days old or more, under another version or missing. A failed
-  fetch answers its error and changes no row: after a failed `read/2` refetch the old row stays
-  unusable, so the next read fetches again, and after a failed `refetch/2` a row still usable
-  answers the next read. A fetch that succeeds for an indexer deleted meanwhile answers its caps
-  and stores no row.
+  base URL, API path, settings, FlareSolverr or secret change), and only while its caps hold a
+  `"categories"` list with no bare category id
+  (`Cinder.Acquisition.Indexer.Newznab.Caps.current?/1`), where a row stored before #1744 lists
+  its ids with no names. `read/2` refetches before answering when the row is 7 days old or more,
+  under another version, lists a bare category id, has no `"categories"` list or is missing. A
+  failed fetch answers its error and changes no row: after a failed `read/2` refetch the old row
+  stays unusable, so the next read fetches again, and after a failed `refetch/2` a row still
+  usable answers the next read. A fetch that succeeds for an indexer deleted meanwhile answers its
+  caps and stores no row.
 
   The clock is the `clock` of `config :cinder, Cinder.Acquisition.IndexerSource.Native`, a 0-arity
   function returning a `DateTime`, `DateTime.utc_now/0` by default.
@@ -21,6 +24,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
 
   import Ecto.Changeset
 
+  alias Cinder.Acquisition.Indexer.Newznab.Caps
   alias Cinder.Acquisition.IndexerSource.Native
   alias Cinder.Indexers.ConfiguredIndexer
   alias Cinder.Repo
@@ -67,7 +71,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
 
   defp usable?(row, indexer) do
     row.config_version == indexer.config_version and
-      DateTime.diff(now(), row.fetched_at, :microsecond) < @max_age_us
+      DateTime.diff(now(), row.fetched_at, :microsecond) < @max_age_us and
+      Caps.current?(row.caps)
   end
 
   # A configured indexer deleted while its caps were fetched has no row to point at: the insert

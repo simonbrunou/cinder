@@ -146,6 +146,28 @@ defmodule Cinder.Acquisition.IndexerSource.NativeTestIndexerTest do
       assert [_caps, %{"cat" => "5000,5070"}] = requests("tracker.example")
     end
 
+    test "scopes its search to the standard categories the caps list under their own ids" do
+      newznab = indexer!(:newznab, "nzb.example")
+      torznab = indexer!(:torznab, "tracker.example")
+      movies = ~s(<category id="10000" name="Movies"/>)
+      tv_anime = ~s(<category id="5000" name="TV"><subcat id="5999" name="Anime"/></category>)
+
+      handler = fn conn, query ->
+        case query do
+          %{"t" => "caps"} -> respond(conn, caps(categories: [movies, tv_anime]))
+          %{"t" => "search"} -> respond(conn, rss())
+        end
+      end
+
+      route(%{"nzb.example" => handler, "tracker.example" => handler})
+
+      assert {:ok, %{outcome: :success}} = Native.test_indexer(newznab.id)
+      assert [_caps, %{"cat" => "10000"}] = requests("nzb.example")
+
+      assert {:ok, %{outcome: :success}} = Native.test_indexer(torznab.id)
+      assert [_caps, %{"cat" => "5000,5999"}] = requests("tracker.example")
+    end
+
     test "with caps that list no category under the type's, sends no cat" do
       indexer = indexer!(:newznab, "nzb.example")
 

@@ -15,6 +15,7 @@ defmodule Cinder.NewznabFixtures do
   import ExUnit.Assertions
   import Ecto.Query, only: [from: 2]
 
+  alias Cinder.Acquisition.Indexer.Newznab.StandardCategory
   alias Cinder.Acquisition.IndexerSource.Native.IndexerStatus
   alias Cinder.Indexers
   alias Cinder.Indexers.{ConfiguredIndexer, Secrets}
@@ -80,15 +81,32 @@ defmodule Cinder.NewznabFixtures do
     :ok
   end
 
-  @doc "A `t=caps` answer; `modes:` and `categories:` replace the defaults above."
+  @doc """
+  A `t=caps` answer; `modes:` and `categories:` replace the defaults above. `categories:` lists
+  standard ids, each listed as a top-level `category` (`category/1`), or `category` elements
+  written out as strings.
+  """
   def caps(opts \\ []) do
     modes = Keyword.get(opts, :modes, @modes)
     categories = Keyword.get(opts, :categories, @categories)
     mode_lines = for {name, attrs} <- Enum.sort(modes), attrs, do: "<#{name} #{attrs}/>"
-    category_lines = for id <- categories, do: ~s(<category id="#{id}" name="c#{id}"/>)
+
+    category_lines =
+      for entry <- categories, do: if(is_binary(entry), do: entry, else: category(entry))
 
     ~s(<?xml version="1.0" encoding="UTF-8"?>) <>
       "<caps><searching>#{mode_lines}</searching><categories>#{category_lines}</categories></caps>"
+  end
+
+  @doc """
+  A top-level `category` element for the standard id `id`, named with its standard name, such as
+  `<category id="2040" name="Movies/HD"/>`, which `Cinder.Acquisition.Indexer.Newznab.Caps` maps
+  back to `id` (its moduledoc's parent steps 1 and 2), except 0, whose name `Other` maps to 8000.
+  A child id is not nested as a `subcat`, which would list its parent too.
+  """
+  def category(id) do
+    {^id, name} = List.keyfind(StandardCategory.all(), id, 0)
+    ~s(<category id="#{id}" name="#{name}"/>)
   end
 
   @doc "An RSS answer holding `items` (strings from `item/2`)."

@@ -13,9 +13,15 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
 
   @caps %{
     "modes" => %{"search" => ["q"], "tv-search" => ["q", "season"]},
-    "categories" => [2000, 5070],
+    "categories" => [
+      %{"id" => 2000, "name" => "Movies", "subcats" => []},
+      %{"id" => 5000, "name" => "TV", "subcats" => [%{"id" => 5070, "name" => "TV/Anime"}]}
+    ],
     "limits" => %{"max" => 100, "default" => nil}
   }
+
+  # A row as Native stored it before #1744: category ids with no names.
+  @old_caps %{@caps | "categories" => [2000, 5000, 5070]}
 
   setup do
     now = ~U[2026-11-26 12:00:00Z]
@@ -81,6 +87,44 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
     assert_received :fetched
 
     assert IndexerCaps.read(indexer, fetch({:ok, %{}})) == {:ok, @caps}
+    refute_received :fetched
+  end
+
+  test "a fresh row of the shape stored before #1744 is refetched and replaced",
+       %{indexer: indexer, now: now} do
+    assert {:ok, @old_caps} = IndexerCaps.refetch(indexer, fetch({:ok, @old_caps}))
+    assert_received :fetched
+
+    assert %IndexerCaps{config_version: 1, fetched_at: fetched_at} =
+             Repo.get!(IndexerCaps, indexer.id)
+
+    assert DateTime.compare(fetched_at, now) == :eq
+
+    assert IndexerCaps.read(indexer, fetch({:ok, @caps})) == {:ok, @caps}
+    assert_received :fetched
+    assert %IndexerCaps{caps: @caps} = Repo.get!(IndexerCaps, indexer.id)
+
+    assert IndexerCaps.read(indexer, fetch({:ok, %{}})) == {:ok, @caps}
+    refute_received :fetched
+  end
+
+  test "a failed refetch of a row of the old shape answers its error and keeps the row",
+       %{indexer: indexer} do
+    assert {:ok, @old_caps} = IndexerCaps.refetch(indexer, fetch({:ok, @old_caps}))
+    assert_received :fetched
+
+    assert IndexerCaps.read(indexer, fetch({:error, :timeout})) == {:error, :timeout}
+    assert_received :fetched
+    assert %IndexerCaps{caps: @old_caps} = Repo.get!(IndexerCaps, indexer.id)
+  end
+
+  test "a row that lists no category reads the same in either shape and is used",
+       %{indexer: indexer} do
+    caps = %{@caps | "categories" => []}
+    assert {:ok, ^caps} = IndexerCaps.refetch(indexer, fetch({:ok, caps}))
+    assert_received :fetched
+
+    assert IndexerCaps.read(indexer, fetch({:ok, @caps})) == {:ok, caps}
     refute_received :fetched
   end
 end

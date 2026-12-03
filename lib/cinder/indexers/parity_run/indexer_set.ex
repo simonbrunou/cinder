@@ -198,7 +198,8 @@ defmodule Cinder.Indexers.ParityRun.IndexerSet do
     A plan whose every query fails to build sends nothing too, but reads true.
   - `:prowlarr`: false only when every Prowlarr request of those calls
     (`Cinder.Acquisition.IndexerSource.Prowlarr.requests/2`) names categories and the indexer's
-    caps list none of them (`Caps.covers?/2`, over a Cardigann copy's mapped categories), since
+    caps list none of them (`Caps.covers?/2` over a Newznab or Torznab indexer's stored caps,
+    `Cardigann.Query.site_categories/2` over a Cardigann copy's mapped categories), since
     Prowlarr leaves out of a search each indexer whose categories hold none of the request's
     (`ReleaseSearchService.Dispatch` at `b0b5774`). A request with no categories, such as a TV
     search or a movie by IMDb id, reaches every indexer it names.

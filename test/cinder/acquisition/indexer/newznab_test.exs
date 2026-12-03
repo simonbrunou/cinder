@@ -42,7 +42,10 @@ defmodule Cinder.Acquisition.Indexer.NewznabTest do
     modes = Keyword.get(opts, :modes, @modes)
     categories = Keyword.get(opts, :categories, @categories)
     mode_lines = for {name, attrs} <- Enum.sort(modes), attrs, do: "<#{name} #{attrs}/>"
-    category_lines = for id <- categories, do: ~s(<category id="#{id}" name="c#{id}"/>)
+
+    category_lines =
+      for entry <- categories,
+          do: if(is_binary(entry), do: entry, else: Cinder.NewznabFixtures.category(entry))
 
     """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -413,6 +416,37 @@ defmodule Cinder.Acquisition.Indexer.NewznabTest do
         end
       end
 
+      test "a 5070 scope reaches an indexer that lists TV/Anime under its own id, and sends that id" do
+        tv_anime = ~s(<category id="5000" name="TV"><subcat id="5999" name="Anime"/></category>)
+
+        assert planned(@adapter, {:search_tv_query, "Frieren", categories: [5070]},
+                 categories: [tv_anime]
+               ) ==
+                 [
+                   {key(%{"extended" => "1", "t" => "search", "q" => "Frieren", "cat" => "5999"}),
+                    :free_text}
+                 ]
+
+        assert [{%{"cat" => "5000,5999"}, :free_text}] =
+                 planned(@adapter, {:search_tv_query, "Frieren", categories: [5000]},
+                   categories: [tv_anime]
+                 )
+      end
+
+      test "a category maps by its name before its id" do
+        movies = ~s(<category id="10000" name="Movies"/>)
+        tv = ~s(<category id="2000" name="TV"/>)
+
+        assert [{%{"cat" => "10000"}, :free_text}] =
+                 planned(@adapter, {:search_movie_query, "Dune", []}, categories: [movies])
+
+        assert planned(@adapter, {:search_movie_query, "Dune", []}, categories: [tv]) ==
+                 {:not_asked, :caps}
+
+        assert [{%{"cat" => "2000"}, :free_text}] =
+                 planned(@adapter, {:search_tv_query, "Frieren", []}, categories: [tv])
+      end
+
       test "a 2000 scope reaches an indexer that lists only 2040 and sends it 2040, and a 5070 scope one that lists only 5000 does not" do
         assert [{%{"cat" => "2040"}, :free_text}] =
                  planned(@adapter, {:search_movie_query, "Dune", []}, categories: [2040])
@@ -775,8 +809,18 @@ defmodule Cinder.Acquisition.Indexer.NewznabTest do
       assert %IndexerCaps{config_version: 1, fetched_at: ^now, caps: caps} =
                Repo.get!(IndexerCaps, indexer.id)
 
-      assert %{"modes" => %{"movie-search" => ["q", "imdbid"]}, "categories" => @categories} =
-               caps
+      assert %{"modes" => %{"movie-search" => ["q", "imdbid"]}, "categories" => categories} = caps
+
+      assert categories == [
+               %{"id" => 2000, "name" => "Movies", "subcats" => []},
+               %{"id" => 2040, "name" => "Movies/HD", "subcats" => []},
+               %{"id" => 3000, "name" => "Audio", "subcats" => []},
+               %{"id" => 3030, "name" => "Audio/Audiobook", "subcats" => []},
+               %{"id" => 5000, "name" => "TV", "subcats" => []},
+               %{"id" => 5070, "name" => "TV/Anime", "subcats" => []},
+               %{"id" => 7000, "name" => "Books", "subcats" => []},
+               %{"id" => 7020, "name" => "Books/EBook", "subcats" => []}
+             ]
     end
 
     test "a row 7 days minus one second old is used with no caps request", %{now: now} do

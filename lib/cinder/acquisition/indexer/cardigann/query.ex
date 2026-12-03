@@ -24,10 +24,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Query do
 
   The call's categories, else its default (movie 2000, TV 5000, e-book 7020, audiobook 3030),
   reach each `categorymappings` (and `caps.categories`) entry whose standard category is one of
-  them or a child of one (`Cinder.Acquisition.Indexer.Newznab.Caps.categories/2`). The site ids
-  of every entry reached, each once in file order, are `.Categories`. A query that reaches none
-  is not asked, even when an entry is marked `default`: the default entries are for a call with
-  no category, which only the Test makes (`test_plan/3`).
+  them or a child of one (`Cinder.Acquisition.Indexer.Newznab.StandardCategory.reached/2`). The
+  site ids of every entry reached, each once in file order, are `.Categories`. A query that
+  reaches none is not asked, even when an entry is marked `default`: the default entries are for
+  a call with no category, which only the Test makes (`test_plan/3`).
 
   ## Variables
 
@@ -65,90 +65,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Query do
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.{Charset, Filters, Headers, Template, Variables}
-  alias Cinder.Acquisition.Indexer.Newznab.Caps
+  alias Cinder.Acquisition.Indexer.Newznab.StandardCategory
 
   @movie_category 2000
   @tv_category 5000
   @ebook_category 7020
   @audiobook_category 3030
-
-  # Prowlarr's standard categories by name (`NewznabStandardCategory.AllCats`, b0b5774): its
-  # `GetCatByName` takes the first, so `Other` is 8000, not 0.
-  @category_ids %{
-    "Console" => 1000,
-    "Console/NDS" => 1010,
-    "Console/PSP" => 1020,
-    "Console/Wii" => 1030,
-    "Console/XBox" => 1040,
-    "Console/XBox 360" => 1050,
-    "Console/Wiiware" => 1060,
-    "Console/XBox 360 DLC" => 1070,
-    "Console/PS3" => 1080,
-    "Console/Other" => 1090,
-    "Console/3DS" => 1110,
-    "Console/PS Vita" => 1120,
-    "Console/WiiU" => 1130,
-    "Console/XBox One" => 1140,
-    "Console/PS4" => 1180,
-    "Movies" => 2000,
-    "Movies/Foreign" => 2010,
-    "Movies/Other" => 2020,
-    "Movies/SD" => 2030,
-    "Movies/HD" => 2040,
-    "Movies/UHD" => 2045,
-    "Movies/BluRay" => 2050,
-    "Movies/3D" => 2060,
-    "Movies/DVD" => 2070,
-    "Movies/WEB-DL" => 2080,
-    "Movies/x265" => 2090,
-    "Audio" => 3000,
-    "Audio/MP3" => 3010,
-    "Audio/Video" => 3020,
-    "Audio/Audiobook" => 3030,
-    "Audio/Lossless" => 3040,
-    "Audio/Other" => 3050,
-    "Audio/Foreign" => 3060,
-    "PC" => 4000,
-    "PC/0day" => 4010,
-    "PC/ISO" => 4020,
-    "PC/Mac" => 4030,
-    "PC/Mobile-Other" => 4040,
-    "PC/Games" => 4050,
-    "PC/Mobile-iOS" => 4060,
-    "PC/Mobile-Android" => 4070,
-    "TV" => 5000,
-    "TV/WEB-DL" => 5010,
-    "TV/Foreign" => 5020,
-    "TV/SD" => 5030,
-    "TV/HD" => 5040,
-    "TV/UHD" => 5045,
-    "TV/Other" => 5050,
-    "TV/Sport" => 5060,
-    "TV/Anime" => 5070,
-    "TV/Documentary" => 5080,
-    "TV/x265" => 5090,
-    "XXX" => 6000,
-    "XXX/DVD" => 6010,
-    "XXX/WMV" => 6020,
-    "XXX/XviD" => 6030,
-    "XXX/x264" => 6040,
-    "XXX/UHD" => 6045,
-    "XXX/Pack" => 6050,
-    "XXX/ImageSet" => 6060,
-    "XXX/Other" => 6070,
-    "XXX/SD" => 6080,
-    "XXX/WEB-DL" => 6090,
-    "Books" => 7000,
-    "Books/Mags" => 7010,
-    "Books/EBook" => 7020,
-    "Books/Comics" => 7030,
-    "Books/Technical" => 7040,
-    "Books/Other" => 7050,
-    "Books/Foreign" => 7060,
-    "Other" => 8000,
-    "Other/Misc" => 8010,
-    "Other/Hashed" => 8020
-  }
 
   @typedoc """
   The stored values one plan reads: the effective base URL, its `#` part cut
@@ -238,9 +160,13 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Query do
     end
   end
 
-  @doc "The standard category id of a `categorymappings` name, or nil for none."
+  @doc """
+  The standard category id of a `categorymappings` name, or nil for none: the first standard
+  category of that name (`Cinder.Acquisition.Indexer.Newznab.StandardCategory.id/1`), so `Other`
+  is 8000, not 0.
+  """
   @spec category_id(String.t()) :: integer() | nil
-  def category_id(name), do: Map.get(@category_ids, name)
+  def category_id(name), do: StandardCategory.id(name)
 
   @doc """
   Every `{site_id, standard_id}` pair the definition maps, in file order: `caps.categories`
@@ -419,7 +345,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Query do
   @spec site_categories(map(), [integer()]) :: [String.t()]
   def site_categories(definition, scope) do
     pairs = mappings(definition)
-    reached = Caps.categories(%{"categories" => Enum.uniq(Enum.map(pairs, &elem(&1, 1)))}, scope)
+    reached = StandardCategory.reached(Enum.uniq(Enum.map(pairs, &elem(&1, 1))), scope)
 
     pairs
     |> Enum.filter(fn {_id, standard} -> standard in reached end)

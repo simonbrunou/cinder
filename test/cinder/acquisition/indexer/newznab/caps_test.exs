@@ -26,7 +26,10 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
       "movie-search" => ["q", "imdbid"],
       "book-search" => ["q", "title", "author"]
     },
-    "categories" => [2000, 2040, 5000, 5070],
+    "categories" => [
+      %{"id" => 2000, "name" => "Movies", "subcats" => [%{"id" => 2040, "name" => "Movies/HD"}]},
+      %{"id" => 5000, "name" => "TV", "subcats" => [%{"id" => 5070, "name" => "TV/Anime"}]}
+    ],
     "limits" => %{"max" => 100, "default" => 50}
   }
 
@@ -50,8 +53,36 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
   end
 
   describe "parse/1" do
-    test "reads each available mode's parameters, the category ids and the limits" do
+    test "reads each available mode's parameters, the categories and the limits" do
       assert Caps.parse(caps()) == {:ok, @parsed}
+    end
+
+    test "keeps each category's and subcat's name, in the caps' order" do
+      body =
+        caps(
+          categories:
+            ~s(<category id="5000" name="TV"><subcat id="5999" name="Anime"/></category>) <>
+              ~s(<category id="2000" name="Movies"/>)
+        )
+
+      assert {:ok, %{"categories" => categories}} = Caps.parse(body)
+
+      assert categories == [
+               %{"id" => 5000, "name" => "TV", "subcats" => [%{"id" => 5999, "name" => "Anime"}]},
+               %{"id" => 2000, "name" => "Movies", "subcats" => []}
+             ]
+    end
+
+    test "a category or subcat with no name reads as the name \"\"" do
+      body = caps(categories: ~s(<category id="5000"><subcat id="5070"/></category>))
+
+      assert {:ok, %{"categories" => [%{"name" => "", "subcats" => [%{"name" => ""}]}]}} =
+               Caps.parse(body)
+    end
+
+    test "parsed caps read the same after a JSON round trip" do
+      {:ok, caps} = Caps.parse(caps())
+      assert caps |> Jason.encode!() |> Jason.decode!() == caps
     end
 
     test "reads parameters trimmed and lowercased, each once" do
@@ -266,14 +297,18 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
             &caps(categories: ~s(<category id="#{&1}"/>)),
             &caps(categories: ~s(<category id="1"><subcat id="#{&1}"/></category>)),
             &caps(categories: ~s(<category id="1">#{&1}</category>)),
+            &caps(categories: ~s(<category id="1" name="#{&1}"/>)),
+            &caps(categories: ~s(<category id="1"><subcat id="2" name="#{&1}"/></category>)),
             &caps(categories: &1),
             &caps(limits: ~s(<limits max="#{&1}" default="#{&1}"/>)),
             &caps(limits: &1)
           ]
 
       for slot <- slots, value <- values do
-        assert match?({:ok, %{}}, Caps.parse(slot.(value))) or
-                 Caps.parse(slot.(value)) == {:error, :bad_response}
+        case Caps.parse(slot.(value)) do
+          {:ok, caps} -> assert is_list(Caps.categories(caps, [0, 1000, 8000]))
+          other -> assert other == {:error, :bad_response}
+        end
       end
     end
   end
@@ -288,60 +323,129 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
     end
   end
 
-  describe "categories/2" do
-    # `{scope, listed ids, expected}`, each cell compared whole.
-    @cases [
-      {[2000], [2000, 2040, 5000], [2000, 2040]},
-      {[2000], [2040], [2040]},
-      {[2040], [2000, 2040], [2040]},
-      {[2040], [2000, 2030], []},
-      {[5070], [5000], []},
-      {[2000, 5070], [2040, 5000, 5070], [2040, 5070]},
-      {[0], [10, 20, 500], [10, 20]},
-      {[9000], [9000, 9500], [9000]},
-      {[100_000], [100_001], []},
-      {[], [2000], []}
-    ]
+  # `{name, categories, scope, expected}`: each case's `categories` element, and the ids
+  # `categories/2` answers for `scope`. The expected ids come from a `dotnet fsi` run (SDK
+  # 8.0.427, `TZ=UTC`) of an F# copy of Prowlarr `b0b5774`'s `NewznabCapabilitiesProvider`
+  # category steps, `AddTorznabCategoryTree`, `ExpandTorznabQueryCategories` and
+  # `MapTorznabCapsToTrackers`, which compare names `StringComparison.OrdinalIgnoreCase`.
+  @tv_anime ~s(<category id="5000" name="TV"><subcat id="5999" name="Anime"/></category>)
 
-    test "picks the listed ids the scope takes in" do
-      for {scope, listed, expected} <- @cases,
-          cell = {scope, listed, Caps.categories(%{"categories" => listed}, scope)},
-          cell != {scope, listed, expected} do
-        flunk("categories #{inspect(cell, charlists: :as_lists)}, expected #{inspect(expected)}")
+  @category_cases [
+    # Each mapping step, with a category that only that step maps.
+    {"parent step 1: a standard parent by name", ~s(<category id="5070" name="TV"/>), [5070], []},
+    {"parent step 2: the standard category of that id whose name holds the name",
+     ~s(<category id="5070" name="Anime"/>), [5070], [5070]},
+    {"parent step 2 needs the standard name to hold the name",
+     ~s(<category id="2040" name="Weird"/>), [2040], []},
+    {"parent step 3: the first standard parent whose name the name holds",
+     ~s(<category id="10000" name="HD Movies"/>), [2000], [10_000]},
+    {"parent step 4: the standard parent of that id", ~s(<category id="5000" name="Séries"/>),
+     [5000], [5000]},
+    {"parent step 5: Other", ~s(<category id="9500" name="Misc"/>), [8000], [9500]},
+    {"subcat step 1: <parent>/<name>", @tv_anime, [5070], [5999]},
+    {"subcat step 1, under a parent scope", @tv_anime, [5000], [5000, 5999]},
+    {"subcat step 2: the standard category of that id",
+     ~s(<category id="5000" name="TV"><subcat id="5070" name="Japanimation"/></category>), [5070],
+     [5070]},
+    {"subcat step 3: <parent>/Other",
+     ~s(<category id="5000" name="TV"><subcat id="5999" name="Weird"/></category>), [5050],
+     [5999]},
+    {"subcat step 4: Other/Misc, with no PC/Other",
+     ~s(<category id="4000" name="PC"><subcat id="4999" name="Weird"/></category>), [8000],
+     [4999]},
+    {"subcat step 4: Other/Misc, not Other",
+     ~s(<category id="4000" name="PC"><subcat id="4999" name="Weird"/></category>), [8010],
+     [4999]},
+    {"subcat step 1 reads the name of the standard category its parent mapped to",
+     ~s(<category id="10000" name="HD Movies"><subcat id="10001" name="HD"/></category>), [2040],
+     [10_001]},
+    # Names, cases and ids.
+    {"Movies under its own id", ~s(<category id="10000" name="Movies"/>), [2000], [10_000]},
+    {"a name that differs in case only", ~s(<category id="10000" name="movies"/>), [2000],
+     [10_000]},
+    {"a non-ASCII letter whose lowercase is ASCII does not fold",
+     ~s(<category id="10000" name="BOOKS"/>), [7000], []},
+    {"a nameless category maps by its id", ~s(<category id="5070"/>), [5070], [5070]},
+    {"a nameless category with no standard id falls to Other", ~s(<category id="9500"/>), [8000],
+     [9500]},
+    {"a nameless category with no standard id falls to Other, not Other/Misc",
+     ~s(<category id="9500"/>), [8010], []},
+    {"a nameless category's id reaches its parent", ~s(<category id="5070"/>), [5000], [5070]},
+    {"a nameless subcat maps by its id",
+     ~s(<category id="5000" name="TV"><subcat id="5070"/></category>), [5070], [5070]},
+    {"a name beats an id", ~s(<category id="2000" name="TV"/>), [2000], []},
+    {"a name beats an id, under the name's scope", ~s(<category id="2000" name="TV"/>), [5000],
+     [2000]},
+    {"Other under 0 maps to 8000", ~s(<category id="0" name="Other"/>), [8000], [0]},
+    {"Other under 0 is not 0", ~s(<category id="0" name="Other"/>), [0], []},
+    {"Other/Misc by name is 8010",
+     ~s(<category id="0" name="Other"><subcat id="10" name="Misc"/></category>), [8010], [10]},
+    {"a subcat under Other falls to Other/Misc",
+     ~s(<category id="8000" name="Other"><subcat id="8999" name="Weird"/></category>), [8010],
+     [8999]},
+    {"a name as long as the longest standard name maps by step 2",
+     ~s(<category id="1070" name="Console/XBox 360 DLC"/>), [1070], [1070]},
+    # Names longer than every standard name, which only parent step 3 can match.
+    {"a long name maps to the parent name it holds",
+     ~s(<category id="10000" name="Films: Movies in HD and UHD, all languages"/>), [2000],
+     [10_000]},
+    {"a long name maps to the first parent in Prowlarr's order, wherever it sits",
+     ~s(<category id="10000" name="TV shows and some Movies too, a long name"/>), [2000],
+     [10_000]},
+    {"a long name maps to the first parent in Prowlarr's order, before a later one",
+     ~s(<category id="10000" name="Movies and TV shows, a long name here"/>), [2000], [10_000]},
+    {"a long name maps to no later parent",
+     ~s(<category id="10000" name="TV shows and some Movies too, a long name"/>), [5000], []},
+    {"a long subcat name falls to <parent>/Other",
+     ~s(<category id="5000" name="TV"><subcat id="5999" name="Anime episodes, a name over twenty bytes"/></category>),
+     [5050], [5999]},
+    {"a long name with no parent name maps by its id",
+     ~s(<category id="5000" name="Séries en version originale sous-titrée"/>), [5000], [5000]},
+    # The answer: each id once, ascending.
+    {"an id under two names, reached by one",
+     ~s(<category id="5000" name="TV"/>) <>
+       ~s(<category id="9000" name="Movies"><subcat id="5000" name="HD"/></category>), [2040],
+     [5000]},
+    {"an id under two names, reached by both",
+     ~s(<category id="5000" name="TV"/>) <>
+       ~s(<category id="9000" name="Movies"><subcat id="5000" name="TV"/></category>), [5000],
+     [5000]},
+    {"ascending, whatever the caps' order",
+     ~s(<category id="7000" name="Books"/><category id="2000" name="Movies"/>), [2000, 7000],
+     [2000, 7000]},
+    {"an empty scope", ~s(<category id="2000" name="Movies"/>), [], []}
+  ]
+
+  describe "categories/2" do
+    test "maps each listed category to a standard one and picks those the scope takes in" do
+      for {name, categories, scope, expected} <- @category_cases,
+          {:ok, caps} = Caps.parse(caps(categories: categories)),
+          cell = {name, Caps.categories(caps, scope)},
+          cell != {name, expected} do
+        flunk("categories #{inspect(cell)}, expected #{inspect(expected)}")
       end
     end
   end
 
   describe "covers?/2" do
-    # `{scope, listed ids, expected}`; the whole cell is compared, so a false row is checked too.
-    @cases [
-      {[2000], [2000], true},
-      {[2000], [2040], true},
-      {[2040], [2000, 2040], true},
-      {[2040], [2000, 2030], false},
-      {[5070], [5000], false},
-      {[5070], [5000, 5070], true},
-      {[2000], [5000, 5070], false},
-      {[0], [10], true},
-      {[0], [20], true},
-      {[0], [500], false},
-      {[1000], [1500], true},
-      {[8000], [8010], true},
-      {[9000], [9500], false},
-      {[9000], [9000], true},
-      {[100_001], [100_001], true},
-      {[100_000], [100_001], false},
-      {[5000], [], false},
-      {[2000, 5070], [5070], true},
-      {[], [2000], false}
-    ]
-
-    test "matches a scope through the category tree" do
-      for {scope, listed, expected} <- @cases,
-          cell = {scope, listed, Caps.covers?(%{"categories" => listed}, scope)},
-          cell != {scope, listed, expected} do
-        flunk("covers? #{inspect(cell)}, expected #{expected}")
+    test "is whether categories/2 answers any id" do
+      for {name, categories, scope, expected} <- @category_cases,
+          {:ok, caps} = Caps.parse(caps(categories: categories)),
+          cell = {name, Caps.covers?(caps, scope)},
+          cell != {name, expected != []} do
+        flunk("covers? #{inspect(cell)}, expected #{expected != []}")
       end
+    end
+  end
+
+  describe "current?/1" do
+    test "is false for caps stored before #1744, whose categories are bare ids" do
+      {:ok, caps} = Caps.parse(caps())
+
+      assert Caps.current?(caps)
+      assert Caps.current?(%{caps | "categories" => []})
+      refute Caps.current?(%{caps | "categories" => [2000, 2040, 5000, 5070]})
+      refute Caps.current?(Map.delete(caps, "categories"))
     end
   end
 end
