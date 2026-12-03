@@ -918,8 +918,18 @@ def seed_indexer(name, priority):
 
 
 def delete_indexer(indexer_id):
+    """Deletes the configured indexer at the version it holds now. A row already gone counts as
+    deleted, since a case can delete it first from the page. Any other refusal raises in the
+    node, which prints no RPCRESULT line, so `rpc` raises CaseFailure."""
     rpc(
-        f"Cinder.Indexers.delete(nil, {indexer_id}); "
+        f"case Enum.find(Cinder.Indexers.list(), &(&1.id == {indexer_id})) do "
+        "nil -> :ok; "
+        "row -> "
+        "case Cinder.Indexers.delete(nil, row.id, row.lock_version) do "
+        ":ok -> :ok; "
+        "{:error, :not_found} -> :ok "
+        "end "
+        "end; "
         'IO.puts("RPCRESULT:ok")'
     )
 

@@ -192,7 +192,10 @@ dev_indexers = [
 ]
 
 names = MapSet.new(dev_indexers, &elem(&1, 0))
-for %{name: name, id: id} <- Indexers.list(), name in names, do: :ok = Indexers.delete(nil, id)
+
+for %{name: name, id: id, lock_version: version} <- Indexers.list(),
+    name in names,
+    do: :ok = Indexers.delete(nil, id, version)
 
 for {name, type, path} <- dev_indexers do
   attrs = %{name: name, type: type, base_url: DevNativeSearch.Listener.base(), api_path: path}

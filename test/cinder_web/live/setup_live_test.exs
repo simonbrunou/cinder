@@ -893,6 +893,26 @@ defmodule CinderWeb.SetupLiveTest do
       assert has_element?(lv, "#setup-check-indexer .text-error", "No indexer added")
     end
 
+    # #1801: /setup hosts the same table, whose Delete checks the row's lock_version.
+    test "a Delete after another tab's edit is refused and keeps Finish open", %{conn: conn} do
+      indexer = usable!(:newznab, "nzb.example")
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "native")
+
+      {:ok, _row} = Indexers.update(nil, indexer.id, indexer.lock_version, %{name: "Renamed"})
+      lv |> element("#indexer-#{indexer.id}-delete") |> render_click()
+
+      assert has_element?(
+               lv,
+               "#indexers-notice",
+               "#{indexer.name} could not be saved. Reload the page."
+             )
+
+      assert [%{name: "Renamed"}] = Indexers.list()
+      assert has_element?(lv, "#indexer-#{indexer.id}")
+      assert has_element?(lv, "#finish-setup:not([disabled])")
+    end
+
     test "finish recomputes the gate from the saved indexers before it completes setup",
          %{conn: conn} do
       indexer = usable!(:newznab, "nzb.example")

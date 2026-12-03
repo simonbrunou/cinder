@@ -69,9 +69,9 @@ defmodule CinderWeb.IndexersComponent do
 
   Its own actions save at once and say so in one `role="status"` line. The switch saves through
   `Cinder.Indexers.set_enabled/4`, checked against the `lock_version` the row was read with, and
-  starts no Test. Delete goes through `Cinder.Indexers.delete/2`, which takes no version, and
-  sends keyboard focus to the next row's Delete, else the previous row's, else the group's
-  title, as the click runs. Test starts one through
+  starts no Test. Delete goes through `Cinder.Indexers.delete/3`, checked against the
+  `lock_version` the row was read with, and sends keyboard focus to the next row's Delete, else
+  the previous row's, else the group's title, as the click runs. Test starts one through
   `Cinder.Acquisition.IndexerSource.Native.TestRunner.start/1`. Its button is disabled for an
   indexer whose secrets do not decrypt, and disabled with a spinner while a Test of that indexer
   runs. The status line says when a Test starts and how it ended, a Test that stored no outcome
@@ -886,7 +886,7 @@ defmodule CinderWeb.IndexersComponent do
   end
 
   defp act("delete", row, socket) do
-    case Indexers.delete(socket.assigns.actor, row.id) do
+    case Indexers.delete(socket.assigns.actor, row.id, row.lock_version || -1) do
       :ok ->
         {:noreply,
          socket

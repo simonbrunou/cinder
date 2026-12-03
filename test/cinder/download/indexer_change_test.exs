@@ -418,7 +418,7 @@ defmodule Cinder.Download.IndexerChangeTest do
 
   defp provenance(:deleted) do
     row = indexer!()
-    :ok = Indexers.delete(nil, row.id)
+    :ok = Indexers.delete(nil, row.id, row.lock_version)
     {row.id, row.credentials_version}
   end
 

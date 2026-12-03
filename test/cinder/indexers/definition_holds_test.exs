@@ -359,7 +359,7 @@ defmodule Cinder.Indexers.DefinitionHoldsTest do
       mirror!(v3)
       assert pin(public) == %{running: blob_sha(v2), held: blob_sha(v3), hold: :fails}
 
-      assert :ok = Indexers.delete(nil, public.id)
+      assert :ok = Indexers.delete(nil, public.id, public.lock_version)
       refute Repo.get(Pin, public.id)
       assert Repo.get_by(Copy, blob_sha: blob_sha(v2))
 
@@ -377,7 +377,7 @@ defmodule Cinder.Indexers.DefinitionHoldsTest do
       candidate = definition("tracker", %{"name" => "Renamed"})
 
       check = fn bytes ->
-        if bytes == candidate, do: :ok = Indexers.delete(nil, gone.id)
+        if bytes == candidate, do: :ok = Indexers.delete(nil, gone.id, gone.lock_version)
         check(bytes)
       end
 
@@ -532,7 +532,7 @@ defmodule Cinder.Indexers.DefinitionHoldsTest do
     end
 
     test "refuses a gone id", ctx do
-      :ok = Indexers.delete(nil, ctx.indexer.id)
+      :ok = Indexers.delete(nil, ctx.indexer.id, ctx.indexer.lock_version)
       assert {:error, :not_found} = Definitions.accept(ctx.indexer.id, blob_sha(ctx.hosted), nil)
     end
 

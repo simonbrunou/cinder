@@ -182,7 +182,7 @@ defmodule Cinder.IndexersTest do
       highest = create!()
       assert highest.id > first.id
 
-      assert :ok = Indexers.delete(nil, highest.id)
+      assert :ok = Indexers.delete(nil, highest.id, highest.lock_version)
       assert create!().id > highest.id
     end
   end
@@ -736,11 +736,42 @@ defmodule Cinder.IndexersTest do
 
     test "a save, a toggle or a delete of an id that no longer exists returns :not_found" do
       row = create!()
-      assert :ok = Indexers.delete(nil, row.id)
+      assert :ok = Indexers.delete(nil, row.id, row.lock_version)
 
       assert Indexers.update(nil, row.id, 1, %{name: "x"}) == {:error, :not_found}
       assert Indexers.set_enabled(nil, row.id, 1, false) == {:error, :not_found}
-      assert Indexers.delete(nil, row.id) == {:error, :not_found}
+
+      for version <- [row.lock_version, row.lock_version + 1, -1],
+          do: assert(Indexers.delete(nil, row.id, version) == {:error, :not_found})
+    end
+
+    test "a delete on a stale version is refused and leaves the row and the audit table" do
+      admin = admin_fixture()
+      row = create!()
+      {:ok, edited} = Indexers.update(nil, row.id, row.lock_version, %{name: "Renamed"})
+      assert edited.lock_version == row.lock_version + 1
+
+      assert {:error, %Ecto.Changeset{data: %ConfiguredIndexer{}} = changeset} =
+               Indexers.delete(admin, row.id, row.lock_version)
+
+      assert [{"is invalid", [stale: true]}] = for({:lock_version, e} <- changeset.errors, do: e)
+      assert %{name: "Renamed", lock_version: 2} = stored(row.id)
+      assert audits() == []
+
+      assert :ok = Indexers.delete(admin, row.id, edited.lock_version)
+      assert Repo.get(ConfiguredIndexer, row.id) == nil
+      assert [%AdminAudit{action: "delete_configured_indexer"}] = audits()
+    end
+
+    # The table sends -1 for a row whose read gave no version. lock_version starts at 1 and each
+    # write sets a positive one (Ecto's optimistic lock wraps 2_147_483_647 to 1), so no row
+    # holds -1.
+    test "a delete with -1 on an existing row is refused as stale" do
+      row = create!()
+
+      assert {:error, changeset} = Indexers.delete(nil, row.id, -1)
+      assert [{"is invalid", [stale: true]}] = for({:lock_version, e} <- changeset.errors, do: e)
+      assert stored(row.id).lock_version == row.lock_version
     end
   end
 
@@ -922,7 +953,7 @@ defmodule Cinder.IndexersTest do
       admin = admin_fixture()
       row = create!()
 
-      assert :ok = Indexers.delete(admin, row.id)
+      assert :ok = Indexers.delete(admin, row.id, row.lock_version)
 
       assert [
                %AdminAudit{
@@ -978,9 +1009,10 @@ defmodule Cinder.IndexersTest do
 
       assert %{base_url: "https://indexer.example", lock_version: 1} = stored(row.id)
 
-      assert {:error, %Ecto.Changeset{data: %AdminAudit{}}} =
-               Indexers.delete(broken_actor, row.id)
+      assert {:error, %Ecto.Changeset{data: %AdminAudit{}} = changeset} =
+               Indexers.delete(broken_actor, row.id, row.lock_version)
 
+      refute Keyword.has_key?(changeset.errors, :lock_version)
       assert Repo.get(ConfiguredIndexer, row.id)
       assert audits() == []
     end

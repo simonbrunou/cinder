@@ -130,7 +130,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCookiesTest do
   test "deleting the configured indexer deletes its row" do
     indexer = indexer!()
     :written = IndexerCookies.store_login(indexer, jar(), @now)
-    assert :ok = Indexers.delete(nil, indexer.id)
+    assert :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
     assert row(indexer.id) == nil
   end
 end

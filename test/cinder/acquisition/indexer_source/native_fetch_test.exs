@@ -234,7 +234,7 @@ defmodule Cinder.Acquisition.IndexerSource.NativeFetchTest do
   describe "which configured indexer" do
     test "a deleted configured indexer gives :indexer_changed with no request" do
       indexer = lan_indexer!()
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       link_answers(fn _conn -> NzbFixture.minimal() end)
 
       assert {:error, :indexer_changed} = fetch(indexer, "#{@lan}/getnzb/1")
@@ -645,7 +645,7 @@ defmodule Cinder.Acquisition.IndexerSource.NativeFetchTest do
       indexer = lan_indexer!()
 
       link_answers(fn _conn ->
-        :ok = Indexers.delete(nil, indexer.id)
+        :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
         {503, "down"}
       end)
 

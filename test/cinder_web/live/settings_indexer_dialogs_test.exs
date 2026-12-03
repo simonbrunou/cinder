@@ -427,7 +427,7 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       indexer = indexer!(:newznab, "a.example", %{})
       {:ok, lv, _html} = live(conn, ~p"/settings")
       open_edit(lv, indexer.id)
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       submit(lv, %{"indexer[name]" => "Mine"})
       assert has_dialog_element?(lv, "#indexer-form-deleted")
 
@@ -444,7 +444,7 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       submit(lv, %{"indexer[priority]" => "0"})
       assert_push_event(lv, "focus-invalid", %{id: "indexer-form-priority"})
 
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       submit(lv, %{"indexer[priority]" => "0"})
       assert has_dialog_element?(lv, "#indexer-form-deleted")
       refute_push_event(lv, "focus-invalid", %{})
@@ -455,7 +455,7 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       other = indexer!(:newznab, "b.example", %{})
       {:ok, lv, _html} = live(conn, ~p"/settings")
       open_edit(lv, edited.id)
-      :ok = Indexers.delete(nil, edited.id)
+      :ok = Indexers.delete(nil, edited.id, edited.lock_version)
 
       # Another indexer's Test finish reads the rows again, which drops the edited one's row.
       id = other.id
@@ -717,7 +717,7 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       # The control: the change put the credential in the assigns.
       assert state(lv) =~ @credential
 
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       submit(lv, typed)
 
       assert has_dialog_element?(lv, "#indexer-form-deleted[role=alert]")
@@ -825,10 +825,25 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       refute_push_event(lv, "focus-invalid", %{})
     end
 
+    # #1801: a saved Edit reads the rows again, so the table's Delete sends the new lock_version.
+    test "a Delete right after this page's own saved Edit deletes",
+         %{indexer: indexer, lv: lv} do
+      submit(lv, %{"indexer[name]" => "Renamed"})
+      assert has_element?(lv, "#indexers-notice", "Renamed saved.")
+      assert [%{lock_version: version}] = Indexers.list()
+      assert version == indexer.lock_version + 1
+
+      lv |> element("#indexer-#{indexer.id}-delete") |> render_click()
+
+      assert has_element?(lv, "#indexers-notice", "Renamed deleted.")
+      refute has_element?(lv, "#indexer-#{indexer.id}")
+      assert Indexers.list() == []
+    end
+
     test "an Edit opened after a delete in another tab says so", %{conn: conn} do
       indexer = indexer!(:newznab, "b.example", %{})
       {:ok, lv, _html} = live(conn, ~p"/settings")
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       open_edit(lv, indexer.id)
 
       assert has_dialog_element?(
@@ -848,7 +863,7 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
 
     test "a save after a delete in another tab says so and offers only Close",
          %{indexer: indexer, lv: lv} do
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       submit(lv, %{"indexer[name]" => "Mine"})
 
       assert has_dialog_element?(

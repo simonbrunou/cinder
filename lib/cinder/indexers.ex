@@ -5,11 +5,11 @@ defmodule Cinder.Indexers do
 
   ## Writes
 
-  Each write takes the actor (a `%User{}` or nil) for the audit row. An edit or a toggle also
-  takes the `lock_version` the caller's form opened with: a save opened on an older version
-  returns `{:error, changeset}` with an error on `lock_version` (tagged `stale: true`), and a save
-  that changes nothing still runs that check. A save or delete of an id that no longer exists
-  returns `{:error, :not_found}`. A refusal of the base URL, the API path or the settings,
+  Each write takes the actor (a `%User{}` or nil) for the audit row. An edit, a toggle or a
+  delete also takes the `lock_version` the caller's form or table row was read with: a write on
+  an older version changes nothing and returns `{:error, changeset}` with an error on
+  `lock_version` (tagged `stale: true`), and a save that changes nothing still runs that check.
+  A save or delete of an id that no longer exists returns `{:error, :not_found}`. A refusal of the base URL, the API path or the settings,
   whether `ConfiguredIndexer`'s checks or a Cardigann copy's refused it, returns a changeset
   without that field's typed value (`ConfiguredIndexer.drop_refused/1`).
 
@@ -309,25 +309,37 @@ defmodule Cinder.Indexers do
     do: update(actor, id, lock_version, %{enabled: enabled})
 
   @doc """
-  Deletes the configured indexer `id`, audited in the same transaction: `{:error, changeset}` is
-  the audit row's refusal, which rolls the delete back.
+  Deletes the configured indexer `id`, checked against the `lock_version` the caller read it with
+  and audited in the same transaction. A stale version deletes nothing and returns
+  `{:error, changeset}` with an error on `lock_version` tagged `stale: true`, as an edit's stale
+  refusal does. `{:error, changeset}` without that tag is the audit row's refusal, which rolls
+  the delete back.
   """
-  @spec delete(actor(), pos_integer()) :: :ok | {:error, :not_found | Ecto.Changeset.t()}
-  def delete(actor, id) do
+  @spec delete(actor(), pos_integer(), integer()) ::
+          :ok | {:error, :not_found | Ecto.Changeset.t()}
+  def delete(actor, id, lock_version) when is_integer(lock_version) do
     Repo.transact(fn ->
-      case Repo.delete_all(from(c in ConfiguredIndexer, where: c.id == ^id)) do
+      query = from(c in ConfiguredIndexer, where: c.id == ^id and c.lock_version == ^lock_version)
+
+      case Repo.delete_all(query) do
         {1, _} ->
           Audit.log_or_rollback(actor, "delete_configured_indexer", {"ConfiguredIndexer", id})
           {:ok, :deleted}
 
         {0, _} ->
-          {:error, :not_found}
+          refused_delete(id)
       end
     end)
     |> case do
       {:ok, :deleted} -> :ok
       error -> error
     end
+  end
+
+  # The delete matched no row: either the id is gone or its version is not the caller's.
+  defp refused_delete(id) do
+    with {:ok, row} <- fetch_row(id),
+         do: {:error, stale_error(Ecto.Changeset.change(row))}
   end
 
   defp fetch_row(id) do

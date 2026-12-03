@@ -408,7 +408,7 @@ defmodule CinderWeb.SettingsCardigannTest do
       row = cardigann!(copy)
       {:ok, lv, _html} = live(conn, ~p"/settings")
       lv |> element("#indexer-#{row.id}-edit") |> render_click()
-      :ok = Indexers.delete(nil, row.id)
+      :ok = Indexers.delete(nil, row.id, row.lock_version)
 
       submit(lv, %{"indexer[name]" => "Mine"})
       assert has_dialog_element?(lv, "#indexer-form-deleted[role=alert]")

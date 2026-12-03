@@ -879,7 +879,7 @@ defmodule Cinder.HealthTest do
       assert row(Health.check_all(), "indexer-#{broken.id}").status ==
                {:error, {:native_indexer, {:definition_no_longer_loads, :not_utf8}, @now}}
 
-      :ok = Cinder.Indexers.delete(nil, broken.id)
+      :ok = Cinder.Indexers.delete(nil, broken.id, broken.lock_version)
       second = DefinitionFixtures.definition("tracker", %{"name" => "Second"})
       DefinitionFixtures.mirror!(second)
       held = DefinitionFixtures.cardigann!(second, %{"password" => "hunter2"})

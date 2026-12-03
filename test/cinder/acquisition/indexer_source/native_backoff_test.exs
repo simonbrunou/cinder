@@ -377,7 +377,7 @@ defmodule Cinder.Acquisition.IndexerSource.NativeBackoffTest do
         assert {code, status(indexer).level, status(indexer).backoff_until} ==
                  {code, 1, ~U[2026-11-26 12:01:00Z]}
 
-        :ok = Indexers.delete(nil, indexer.id)
+        :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       end
     end
   end

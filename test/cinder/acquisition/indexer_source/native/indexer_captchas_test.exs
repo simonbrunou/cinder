@@ -154,7 +154,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaptchasTest do
   test "deleting the configured indexer deletes its session, and delete/1 drops it" do
     indexer = indexer!()
     {:ok, _token} = IndexerCaptchas.store(indexer.id, session(), @now)
-    assert :ok = Indexers.delete(nil, indexer.id)
+    assert :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
     assert row(indexer.id) == nil
 
     other = indexer!()
@@ -165,7 +165,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaptchasTest do
 
   test "a store for an indexer that is gone writes nothing" do
     indexer = indexer!()
-    :ok = Indexers.delete(nil, indexer.id)
+    :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
     assert IndexerCaptchas.store(indexer.id, session(), @now) == :refused
     assert row(indexer.id) == nil
   end

@@ -506,8 +506,8 @@ defmodule Cinder.Acquisition.IndexerSource.NativeEndToEndTest do
 
         assert provenance(judged) == expected([first, second], url, ["https://t1.example", nil])
 
-        :ok = Indexers.delete(nil, first.id)
-        :ok = Indexers.delete(nil, second.id)
+        :ok = Indexers.delete(nil, first.id, first.lock_version)
+        :ok = Indexers.delete(nil, second.id, second.lock_version)
       end
     end
   end

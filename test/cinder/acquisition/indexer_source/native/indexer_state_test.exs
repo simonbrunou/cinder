@@ -380,7 +380,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
                  {label, {:definition_update_held, reason, ~U[2026-11-26 11:59:00Z]}}
 
         assert IndexerState.usable?(%{state: state(row)})
-        :ok = Indexers.delete(nil, row.id)
+        :ok = Indexers.delete(nil, row.id, row.lock_version)
       end
     end
 
@@ -411,7 +411,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
       :ok = Definitions.accept(row.id, DefinitionFixtures.blob_sha(hosted), nil)
       assert state(row) == :never_checked
       refute IndexerState.passes_gate?(@now)
-      :ok = Indexers.delete(nil, row.id)
+      # The Accept raised lock_version too.
+      :ok = Indexers.delete(nil, row.id, row.lock_version + 1)
 
       # A re-check that holds an update: the mirror's copy had no result, then fails.
       DefinitionFixtures.mirror!(base)
@@ -437,12 +438,12 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
       # An edit that raises config_version ends the last success, so the hold no longer passes.
       fresh = Repo.get!(Cinder.Indexers.ConfiguredIndexer, row.id)
 
-      {:ok, _} =
+      {:ok, edited} =
         Indexers.update(nil, row.id, fresh.lock_version, %{settings: %{"sort" => "size"}})
 
       assert state(row) == :never_checked
       refute IndexerState.passes_gate?(@now)
-      :ok = Indexers.delete(nil, row.id)
+      :ok = Indexers.delete(nil, row.id, edited.lock_version)
 
       # Removed upstream, then replaced by, through applies.
       DefinitionFixtures.mirror!(base)
@@ -470,7 +471,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
       record!(row, [{:success, 0}])
       assert state(row) == {:definition_update_held, :hosts, @now}
       assert IndexerState.passes_gate?(@now)
-      :ok = Indexers.delete(nil, row.id)
+      :ok = Indexers.delete(nil, row.id, row.lock_version)
 
       DefinitionFixtures.mirror!(base)
       row = cardigann!()
@@ -480,7 +481,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
       record!(row, [{:success, 0}])
       assert state(row) == {:removed_upstream, @now}
       assert IndexerState.passes_gate?(@now)
-      :ok = Indexers.delete(nil, row.id)
+      :ok = Indexers.delete(nil, row.id, row.lock_version)
 
       DefinitionFixtures.mirror!(base)
       row = cardigann!()

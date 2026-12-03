@@ -32,7 +32,7 @@ defmodule Cinder.Acquisition.Indexer.NewznabSearchTest do
   defp link(:newznab, url), do: {:nzb, url}
   defp link(:torznab, url), do: {:torrent, url}
 
-  defp delete!(indexer), do: :ok = Indexers.delete(nil, indexer.id)
+  defp delete!(indexer), do: :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
 
   defp outcomes(%Report{indexers: indexers}),
     do: Map.new(indexers, fn {{"native", id}, %{outcome: outcome}} -> {id, outcome} end)

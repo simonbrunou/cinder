@@ -67,7 +67,7 @@ defmodule Cinder.Acquisition.Indexer.NewznabRetryTest do
     end
   end
 
-  defp delete!(indexer), do: :ok = Indexers.delete(nil, indexer.id)
+  defp delete!(indexer), do: :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
 
   # What the status row holds of a final answer: the rejected credentials, or the limit's end.
   defp recorded(%{credentials_rejected: true}), do: :rejected_credentials

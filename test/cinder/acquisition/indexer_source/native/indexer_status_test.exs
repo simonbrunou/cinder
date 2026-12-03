@@ -604,7 +604,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
       :written = IndexerStatus.record(other, :timeout, @now)
       assert [_row] = raw_row(indexer.id)
 
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
 
       assert raw_row(indexer.id) == []
       assert [_row] = raw_row(other.id)
@@ -612,7 +612,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
 
     test "an outcome for a deleted indexer is dropped" do
       indexer = indexer!()
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
 
       assert IndexerStatus.record(indexer, :timeout, @now) == :dropped
       assert raw_row(indexer.id) == []
@@ -664,7 +664,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
         assert {answer, full_row(indexer.id)} == {answer, before}
 
         gone = indexer!()
-        :ok = Indexers.delete(nil, gone.id)
+        :ok = Indexers.delete(nil, gone.id, gone.lock_version)
         assert {answer, recorded(gone, answer, at(5))} == {answer, {:dropped, []}}
       end
     end
@@ -776,7 +776,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
 
     test "a Test of a deleted indexer is dropped" do
       indexer = indexer!()
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       assert IndexerStatus.record_test(indexer, :test_success, @now) == :dropped
     end
   end

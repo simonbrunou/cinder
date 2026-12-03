@@ -850,7 +850,7 @@ defmodule Cinder.Acquisition.Indexer.NewznabTest do
       assert {:ok, _planned} = Newznab.plan(indexer, {:search, "tt0133093"}, context())
       assert Repo.get(IndexerCaps, indexer.id)
 
-      assert :ok = Indexers.delete(nil, indexer.id)
+      assert :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       refute Repo.get(IndexerCaps, indexer.id)
     end
 

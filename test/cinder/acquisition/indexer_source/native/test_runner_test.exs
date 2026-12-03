@@ -183,7 +183,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.TestRunnerTest do
 
     assert TestRunner.start(indexer.id) == :ok
     assert_receive {:test_started, task_pid, id}
-    :ok = Indexers.delete(nil, id)
+    :ok = Indexers.delete(nil, id, indexer.lock_version)
 
     answer(task_pid, :test_success)
 

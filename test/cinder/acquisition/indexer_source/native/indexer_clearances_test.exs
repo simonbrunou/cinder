@@ -81,7 +81,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerClearancesTest do
   test "a deleted indexer takes its row, and a store for it is refused" do
     indexer = indexer!()
     :written = IndexerClearances.store(indexer, @clearance, @now)
-    :ok = Indexers.delete(nil, indexer.id)
+    :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
     assert row(indexer.id) == nil
     assert IndexerClearances.store(indexer, @clearance, @now) == :refused
   end

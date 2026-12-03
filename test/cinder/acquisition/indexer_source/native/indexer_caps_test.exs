@@ -66,7 +66,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
   test "a read for an indexer deleted during the fetch answers the caps and stores none",
        %{indexer: indexer} do
     fetch = fn ->
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       {:ok, @caps}
     end
 

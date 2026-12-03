@@ -14,6 +14,7 @@ defmodule CinderWeb.SettingsIndexersTest do
 
   alias Cinder.Acquisition.IndexerSource.Native
   alias Cinder.Acquisition.IndexerSource.Native.{IndexerState, IndexerStatus, TestRunner}
+  alias Cinder.Audit.AdminAudit
   alias Cinder.{ConfigCase, DefinitionFixtures}
   alias Cinder.Indexers
   alias Cinder.Indexers.Definitions
@@ -215,7 +216,7 @@ defmodule CinderWeb.SettingsIndexersTest do
                "Running copy no longer loads on this build"
              )
 
-      :ok = Indexers.delete(nil, broken.id)
+      :ok = Indexers.delete(nil, broken.id, broken.lock_version)
       second = DefinitionFixtures.definition("tracker", %{"name" => "Second"})
       DefinitionFixtures.mirror!(second)
       held = DefinitionFixtures.cardigann!(second, %{"password" => "hunter2"})
@@ -557,7 +558,7 @@ defmodule CinderWeb.SettingsIndexersTest do
       indexer = indexer!(:newznab, "a.example", %{name: "Alpha"})
       id = indexer.id
       {:ok, lv, _html} = live(conn, ~p"/settings")
-      :ok = Indexers.delete(nil, id)
+      :ok = Indexers.delete(nil, id, indexer.lock_version)
 
       click(lv, "#indexer-#{id}-test")
 
@@ -683,6 +684,62 @@ defmodule CinderWeb.SettingsIndexersTest do
       assert has_element?(lv, "#indexers-notice", "Alpha deleted.")
       assert Indexers.list() == []
       assert has_element?(lv, "#indexers-empty")
+    end
+
+    # #1801: the table's Delete checks the lock_version the row was read with, as the switch does.
+    test "a Delete after another tab's edit is refused and keeps the row", %{conn: conn} do
+      indexer = indexer!(:newznab, "a.example", %{name: "Alpha"})
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      {:ok, _row} = Indexers.update(nil, indexer.id, indexer.lock_version, %{name: "Renamed"})
+      click(lv, "#indexer-#{indexer.id}-delete")
+
+      assert has_element?(
+               lv,
+               "#indexers-notice[role=status]",
+               "Alpha could not be saved. Reload the page."
+             )
+
+      assert has_element?(lv, "#indexer-#{indexer.id}", "Alpha")
+      assert [%{id: id, name: "Renamed"}] = Indexers.list()
+      assert id == indexer.id
+      refute Enum.any?(Cinder.Repo.all(AdminAudit), &(&1.action == "delete_configured_indexer"))
+    end
+
+    test "a Delete of an indexer another tab deleted says it could not be saved", %{conn: conn} do
+      indexer = indexer!(:newznab, "a.example", %{name: "Alpha"})
+      other = indexer!(:newznab, "b.example", %{name: "Bravo"})
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
+      click(lv, "#indexer-#{indexer.id}-delete")
+
+      assert has_element?(
+               lv,
+               "#indexers-notice[role=status]",
+               "Alpha could not be saved. Reload the page."
+             )
+
+      # The refusal reads no rows, so the row another tab deleted stays listed.
+      assert has_element?(lv, "#indexer-#{indexer.id}", "Alpha")
+      assert [%{id: id}] = Indexers.list()
+      assert id == other.id
+    end
+
+    test "a Delete right after this page's own saved toggle deletes", %{conn: conn} do
+      indexer = indexer!(:newznab, "a.example", %{name: "Alpha"})
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      click(lv, "#indexer-#{indexer.id}-enabled")
+      assert has_element?(lv, "#indexers-notice", "Alpha disabled.")
+      assert [%{lock_version: version}] = Indexers.list()
+      assert version == indexer.lock_version + 1
+
+      click(lv, "#indexer-#{indexer.id}-delete")
+
+      assert has_element?(lv, "#indexers-notice", "Alpha deleted.")
+      refute has_element?(lv, "#indexer-#{indexer.id}")
+      assert Indexers.list() == []
     end
 
     # The browser moves focus as the click runs (`JS.focus/1`), so a keyboard user whose

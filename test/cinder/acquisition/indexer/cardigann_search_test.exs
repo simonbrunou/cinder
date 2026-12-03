@@ -277,7 +277,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
       assert {:ok, rows, _report} = Native.search_movie_query("dune part two", [])
       assert Enum.map(rows, & &1.title) == ["Dune Part Two 2024"]
 
-      :ok = Indexers.delete(nil, filtered.id)
+      :ok = Indexers.delete(nil, filtered.id, filtered.lock_version)
       t9!(&update_in(&1, ["search", "rows"], fn rows -> Map.delete(rows, "filters") end))
       assert {:ok, rows, _report} = Native.search_movie_query("dune part two", [])
       assert Enum.map(rows, & &1.title) == titles
@@ -344,7 +344,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
       assert requests() == []
 
       # The positive control: the same definition on a public address is asked.
-      :ok = Indexers.delete(nil, indexer.id)
+      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       t9!()
       route(%{"t9.test" => fn _conn, _query -> torrent9_page([]) end})
       assert {:ok, [], _report} = Native.search_movie_query("dune", [])
@@ -916,7 +916,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
         assert outcomes == %{indexer.id => :asked}, label
         assert length(rows) == if(kept?, do: 1, else: 0), label
         if not kept?, do: refute(inspect(answer) =~ "s3cr3t", label)
-        :ok = Indexers.delete(nil, indexer.id)
+        :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
       end
     end
   end
@@ -1174,7 +1174,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
       assert row.download_url ==
                "magnet:?xt=urn:btih:#{hash}&dn=%5BGroup%5D+Frieren+-+01+%5B1080p%5D"
 
-      :ok = Indexers.delete(nil, public.id)
+      :ok = Indexers.delete(nil, public.id, public.lock_version)
       nyaa!(&(&1 |> infohash_only() |> Map.put("type", "private")))
       assert {:ok, [], _report} = Native.search_tv_query("frieren", categories: [5070])
     end
