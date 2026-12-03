@@ -149,6 +149,37 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FlareSolverrFetchTest do
 
   defp get(url, request), do: Fetch.send_session(%{url: url}, request, nil)
 
+  # Runs `fun`, the call that solves, between two reads of the monotonic clock in ms.
+  defp timed(fun) do
+    t0 = System.monotonic_time(:millisecond)
+    result = fun.()
+    t1 = System.monotonic_time(:millisecond)
+    {result, {t0, t1}}
+  end
+
+  # Checks the `maxTimeout` of a payload sent by a call `timed/1` ran with `request`, and answers
+  # the rest of the payload. `Fetch` reads the start of each hop of the call, the challenged hop
+  # included, and the solve reads the time left of that hop's budget: both reads fall between
+  # `t0` and `t1`. The budget ends at the challenged hop's start plus 60 s or at the request's
+  # `deadline_at`, whichever comes first, and `maxTimeout` is the time left less 5 s, rounded up
+  # to whole seconds. So `maxTimeout` is a whole number of seconds between the bounds below.
+  # They write the 60 s, the 5 s and the rounding as literals: bounds built from
+  # `FlareSolverr.max_timeout_ms/1`, `budget_ms/0` or `margin_ms/0` would move with a mutant
+  # there.
+  defp pop_max_timeout_in_bounds(payload, request, {t0, t1}) do
+    {max_timeout, rest} = Map.pop!(payload, "maxTimeout")
+    deadline_at = request.context.deadline_at
+    high = ms_up_to_whole_second(min(60_000, deadline_at - t0) - 5_000)
+    low = ms_up_to_whole_second(min(60_000 - (t1 - t0), deadline_at - t1) - 5_000)
+
+    assert low <= max_timeout and max_timeout <= high and rem(max_timeout, 1_000) == 0,
+           "maxTimeout #{max_timeout}, want a whole second within #{low}..#{high}"
+
+    rest
+  end
+
+  defp ms_up_to_whole_second(ms), do: div(ms + 999, 1_000) * 1_000
+
   describe "the toggle off or no URL" do
     test "a challenge is :cloudflare_challenge with no FlareSolverr call and no retry" do
       flaresolverr([{200, solution()}])
@@ -192,16 +223,15 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FlareSolverrFetchTest do
     test "the replay carries the clearance cookie and FlareSolverr's user agent" do
       site([challenge(), "<html>results</html>"])
       flaresolverr([{200, solution()}])
+      request = request(on())
+      {result, clock} = timed(fn -> get("https://site.test/search?q=dune", request) end)
 
-      assert {{:ok, %{body: "<html>results</html>"}}, nil} =
-               get("https://site.test/search?q=dune", request(on()))
-
+      assert {{:ok, %{body: "<html>results</html>"}}, nil} = result
       assert [{"/v1", payload}] = calls()
 
-      assert payload == %{
+      assert pop_max_timeout_in_bounds(payload, request, clock) == %{
                "cmd" => "request.get",
-               "url" => "https://site.test/search?q=dune",
-               "maxTimeout" => 55_000
+               "url" => "https://site.test/search?q=dune"
              }
 
       assert [{"GET", _, _, first, _}, {"GET", "/search", %{"q" => "dune"}, replay, _}] =
@@ -409,27 +439,30 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FlareSolverrFetchTest do
       site([challenge(), "<html>ok</html>"])
       flaresolverr([{200, solution()}])
       jar = Jar.put_string(Jar.new(), URI.parse("https://site.test/"), "session=s1")
+      request = request(on(), %{login?: true})
 
-      assert {{:ok, _page}, _jar} =
-               Fetch.send_session(
-                 %{
-                   url: "https://site.test/login",
-                   method: :post,
-                   body: body,
-                   secret_body?: true,
-                   retry: false,
-                   site_headers: [{"x-site", "h"}]
-                 },
-                 request(on(), %{login?: true}),
-                 jar
-               )
+      {result, clock} =
+        timed(fn ->
+          Fetch.send_session(
+            %{
+              url: "https://site.test/login",
+              method: :post,
+              body: body,
+              secret_body?: true,
+              retry: false,
+              site_headers: [{"x-site", "h"}]
+            },
+            request,
+            jar
+          )
+        end)
 
+      assert {{:ok, _page}, _jar} = result
       assert [{"/v1", payload}] = calls()
 
-      assert payload == %{
+      assert pop_max_timeout_in_bounds(payload, request, clock) == %{
                "cmd" => "request.get",
-               "url" => "https://site.test/",
-               "maxTimeout" => 55_000
+               "url" => "https://site.test/"
              }
 
       refute inspect(payload) =~ @password
@@ -480,20 +513,23 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FlareSolverrFetchTest do
       body = "q=dune&cat=2"
       site([challenge(), "<html>ok</html>"])
       flaresolverr([{200, solution()}])
+      request = request(on())
 
-      Fetch.send_session(
-        %{url: "https://site.test/s", method: :post, body: body},
-        request(on()),
-        nil
-      )
+      {_result, clock} =
+        timed(fn ->
+          Fetch.send_session(
+            %{url: "https://site.test/s", method: :post, body: body},
+            request,
+            nil
+          )
+        end)
 
       assert [{"/v1", payload}] = calls()
 
-      assert payload == %{
+      assert pop_max_timeout_in_bounds(payload, request, clock) == %{
                "cmd" => "request.post",
                "url" => "https://site.test/s",
-               "postData" => body,
-               "maxTimeout" => 55_000
+               "postData" => body
              }
     end
 
@@ -529,16 +565,24 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FlareSolverrFetchTest do
   end
 
   describe "deadlines" do
-    test "maxTimeout is what is left of the budget at the solve, less 5 s" do
-      for {left_ms, max_timeout} <- [{20_000, 15_000}, {90_000, 55_000}] do
+    test "maxTimeout is the budget left at the solve less 5 s, rounded up to a whole second, within bounds from clock reads around the call" do
+      # The 40 s deadline ends before the 60 s budget, the 90 s one after it.
+      for left_ms <- [40_000, 90_000] do
         site([challenge(), "<html>ok</html>"])
         flaresolverr([{200, solution()}])
 
         request =
           request(on(), %{context: %{deadline_at: System.monotonic_time(:millisecond) + left_ms}})
 
-        assert {{:ok, _page}, nil} = get("https://site.test/", request)
-        assert [{"/v1", %{"maxTimeout" => ^max_timeout}}] = calls()
+        {result, clock} = timed(fn -> get("https://site.test/", request) end)
+        assert {{:ok, _page}, nil} = result
+        assert [{"/v1", payload}] = calls()
+
+        assert pop_max_timeout_in_bounds(payload, request, clock) == %{
+                 "cmd" => "request.get",
+                 "url" => "https://site.test/"
+               }
+
         site_requests()
       end
     end
