@@ -538,8 +538,11 @@ and run time. It is not a security boundary: `start/3` runs `env` with the argum
 Code that a crafted input runs inside the worker, through a lexbor memory bug, has that user's
 reach:
 
-- the app VM's environment, through `/proc/<vm pid>/environ`, and with it the secrets the
-  release reads from its environment, `SECRET_KEY_BASE` among them (`config/runtime.exs`);
+- the app VM's environment, and with it the secrets the release reads from its environment,
+  `SECRET_KEY_BASE` among them (`config/runtime.exs`). The VM's `/proc/<vm pid>/environ` holds
+  it, and so does the `environ` of each program started with that environment. Runs on #1901
+  found it, among others, in `erl_child_setup`, which is OTP's port spawner and the worker's own
+  parent, and in `epmd` and `inet_gethost`;
 - every file the app user can read or write: the database, which the app itself writes, and the
   release, which the image copies in owned by that user, `nobody` (`Dockerfile`). The stored
   secrets in the database are encrypted with a key derived from `SECRET_KEY_BASE`
@@ -553,13 +556,14 @@ The reason: the image Cinder ships runs as one unprivileged user (`USER nobody` 
 a privilege or a kernel feature that the container or the host has to grant. Two confinements
 need no grant, and Cinder has neither. A seccomp filter, which a process may install once it sets
 `no_new_privs` (seccomp(2)), filters system calls, not paths. A VM marked non-dumpable with
-`prctl(PR_SET_DUMPABLE, 0)` closes its `/proc/<pid>/environ` to a process of the same user, but
-the VM has to make that call itself, since an `execve` of an ordinary program makes the process
-dumpable again. #1715 records the runs.
+`prctl(PR_SET_DUMPABLE, 0)` closes only its own `/proc/<pid>/environ` to a process of the same
+user. An `execve` of an ordinary program makes the process dumpable again. So the VM has to make
+that call itself, and the flag reaches no program that holds the VM's environment: one the VM
+started before the call never had it, and one started after the call drops it at that `execve`
+when its parent had it. `erl_child_setup` stays readable. #1715 and #1901 record the runs.
 
 Revisit the decision once the image or the deploy can grant a sandbox (a second UID, user
-namespaces or an active Landlock), once Cinder can mark its VM non-dumpable, or once a
-memory-safety advisory names lexbor or lazy_html.
+namespaces or an active Landlock), or once a memory-safety advisory names lexbor or lazy_html.
 
 Two rules keep the accepted risk from growing:
 
