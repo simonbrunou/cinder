@@ -46,6 +46,8 @@ import sys
 import time
 from pathlib import Path
 
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 
 BASE_URL = os.environ.get("CINDER_SMOKE_BASE_URL", "http://127.0.0.1:4000").rstrip("/")
@@ -1052,6 +1054,101 @@ def focus_in(page, selector):
     )
 
 
+# Reads the page right after case 13's check of the Add dialog failed (#2024). LiveView puts
+# `phx-click-loading` on the button when it pushes the click. It takes the class off when it
+# applies a reply that carries a diff, as the Add click's reply does, in a later DOM update. An
+# error reply or a push timeout leaves it on, and so does a reply while the view is disconnected.
+ADD_DIALOG_STATE_SCRIPT = """() => {
+  const active = document.activeElement;
+  const add = document.getElementById("indexers-add");
+  return {
+    focus: active ? {tag: active.tagName.toLowerCase(), id: active.id} : null,
+    dialog: !!document.getElementById("indexer-dialog"),
+    box: !!document.getElementById("indexer-dialog-box"),
+    pick: !!document.getElementById("indexer-dialog-pick"),
+    query: !!document.getElementById("indexer-kind-query"),
+    add_loading: add ? add.classList.contains("phx-click-loading") : null,
+    connected: window.liveSocket ? window.liveSocket.isConnected() : null,
+  };
+}"""
+
+# How much longer a failed Add step waits for the kind query, to time the dialog's opening.
+ADD_DIALOG_EXTRA_WAIT_MS = 30_000
+
+
+def _detail_lines(headline, details):
+    """The headline, then each detail indented two spaces, its own later lines four."""
+    return "\n".join([headline] + ["  " + detail.replace("\n", "\n    ") for detail in details])
+
+
+def _yes_no(value, missing):
+    return missing if value is None else ("yes" if value else "no")
+
+
+def expect_add_dialog_focus(page, pressed_at):
+    """Case 13's check that Enter on #indexers-add opened the Add dialog with its kind query
+    focused, within 5 s. `pressed_at` is `time.monotonic()` read right before Enter.
+
+    When the check fails with an AssertionError, this raises CaseFailure from it. The message adds
+    what one read of the page found right after the failed check: the URL, the focused element,
+    which dialog nodes exist, whether the Add button carries `phx-click-loading`, and whether
+    `window.liveSocket` is connected. Then it waits up to 30 s more for the kind query to be
+    attached, and gives the ms from Enter until that wait returned, or "never" (#2024). An error
+    from that read or that wait goes into the message in place of the lines it hid. Any other
+    error from the check itself propagates as it did before."""
+    try:
+        expect(page.locator("#indexer-kind-query")).to_be_focused(timeout=5_000)
+    except AssertionError as error:
+        raise _add_dialog_failure(page, pressed_at, error) from error
+
+
+def _add_dialog_failure(page, pressed_at, error):
+    details = [f"url: {page.url}"]
+    query_there = False
+    try:
+        state = page.evaluate(ADD_DIALOG_STATE_SCRIPT)
+    except PlaywrightError as e:
+        details.append(f"page state: unreadable, {e}")
+    else:
+        focus = state["focus"]
+        if focus is None:
+            details.append("focus: none")
+        else:
+            details.append("focus: " + focus["tag"] + (f"#{focus['id']}" if focus["id"] else ""))
+        nodes = [("indexer-dialog", "dialog"), ("indexer-dialog-box", "box")]
+        nodes.append(("indexer-dialog-pick", "pick"))
+        details.append(
+            ", ".join(f"#{node}: {'present' if state[key] else 'absent'}" for node, key in nodes)
+        )
+        loading = _yes_no(state["add_loading"], "no #indexers-add on the page")
+        details.append(f"#indexers-add phx-click-loading: {loading}")
+        connected = _yes_no(state["connected"], "no window.liveSocket")
+        details.append(f"liveSocket connected: {connected}")
+        query_there = state["query"]
+    try:
+        page.wait_for_selector(
+            "#indexer-kind-query", state="attached", timeout=ADD_DIALOG_EXTRA_WAIT_MS
+        )
+    except PlaywrightTimeoutError:
+        appeared = f"never, waited {ADD_DIALOG_EXTRA_WAIT_MS // 1000} s more"
+    except PlaywrightError as e:
+        appeared = f"unknown, the wait failed: {e}"
+    else:
+        ms = round((time.monotonic() - pressed_at) * 1000)
+        if query_there:
+            appeared = f"already there after the failed check, within {ms} ms of Enter"
+        else:
+            appeared = f"within {ms} ms of Enter"
+    details.append(f"#indexer-kind-query appeared: {appeared}")
+    details.append(f"expect: {error}")
+    return CaseFailure(
+        _detail_lines(
+            "case 13 (Add): Enter on #indexers-add left #indexer-kind-query unfocused for 5 s",
+            details,
+        )
+    )
+
+
 def case_13_indexer_dialogs(page):
     """The Add and Edit dialogs of the indexers table (#1661). With the edit dialog open and a
     name and key typed: #settings-form's FormData holds no indexer field and the dialog's form is
@@ -1127,8 +1224,9 @@ def case_13_indexer_dialogs(page):
 
         add = settings.locator("#indexers-add")
         add.focus()
+        pressed_at = time.monotonic()
         settings.keyboard.press("Enter")
-        expect(settings.locator("#indexer-kind-query")).to_be_focused(timeout=5_000)
+        expect_add_dialog_focus(settings, pressed_at)
         settings.keyboard.press("Escape")
         expect(box).to_have_count(0, timeout=5_000)
         expect(add).to_be_focused()

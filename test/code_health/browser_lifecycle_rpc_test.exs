@@ -31,7 +31,7 @@ defmodule Cinder.CodeHealth.BrowserLifecycleRpcTest do
   import importlib.util, inspect, sys, types
 
   stub = types.ModuleType("playwright.sync_api")
-  stub.expect = stub.sync_playwright = None
+  stub.expect = stub.sync_playwright = stub.Error = stub.TimeoutError = None
   sys.modules["playwright"] = types.ModuleType("playwright")
   sys.modules["playwright.sync_api"] = stub
 
