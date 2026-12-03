@@ -3,29 +3,64 @@ defmodule CinderWeb.IndexerDialog do
   The state of the Add and Edit dialogs' Newznab and Torznab form in `CinderWeb.IndexersComponent`
   (#1661), and its save through `Cinder.Indexers`.
 
-  A form dialog is a map with `step: :form`, its `mode` (`:add` or `:edit`), the `type` step 1
-  picked or the row holds, and `values`: the typed non-secret fields as strings, keyed
-  `"name"`, `"base_url"`, `"api_path"`, `"additional_parameters"`, `"priority"`, `"enabled"`, and
-  the Clear box's `"clear_api_key"`. `change/2` and a failed `save/3` keep the typed values in
-  it, so a re-render, a Test's finish included, renders them again. The exception is a refused
-  base URL, API path or additional parameters value, which can carry a credential (#1697): a
-  failed `save/3` empties each one the store refused, so its input renders empty with its error.
-  The save's reply empties that input in the browser also while it has focus, as after a submit
-  with Enter from it (`.github/scripts/browser_lifecycle.py` case 14). A save of an indexer
-  deleted in another tab keeps no typed value, since the deleted line replaces the form. The
-  secret input's value is
-  never kept: `save/3` reads it from the event's `secrets` param and hands it to the store, and
-  the input's `secret_id`, new on each open, lets the browser keep what it holds across patches
-  (`phx-update="ignore"`).
+  A form dialog is a struct (`t()`) with `step: :form`, its `mode` (`:add` or `:edit`), the
+  `type` step 1 picked or the row holds, and `values`: the typed non-secret fields as strings,
+  keyed `"name"`, `"base_url"`, `"api_path"`, `"additional_parameters"`, `"priority"`,
+  `"enabled"`, and the Clear box's `"clear_api_key"`. `change/2` and a failed `save/3` keep the
+  typed values in it, so a re-render, a Test's finish included, renders them again. The
+  exception is a refused base URL, API path or additional parameters value, which can carry a
+  credential (#1697): a failed `save/3` empties each one the store refused, so its input renders
+  empty with its error. The save's reply empties that input in the browser also while it has
+  focus, as after a submit with Enter from it (`.github/scripts/browser_lifecycle.py` case 14).
+  A save of an indexer deleted in another tab keeps no typed value, since the deleted line
+  replaces the form. The secret input's value is never kept: `save/3` reads it from the event's
+  `secrets` param and hands it to the store, and the input's `secret_id`, new on each open, lets
+  the browser keep what it holds across patches (`phx-update="ignore"`).
 
   An edit dialog also holds the `lock_version` and `config_version` the row had when it opened,
   `stored_secrets` (the secret field names it holds, or `:unreadable`), and the flags `stale?`
-  and `deleted?` that a refused save sets. The type is never read from the form.
+  and `deleted?` that a refused save sets. The type is never read from the form. An Edit opened
+  on an indexer already deleted holds `deleted?: true`, no `type`, and only the Clear box's
+  value.
   """
 
   alias Cinder.Acquisition.IndexerSource.Prowlarr
   alias Cinder.Indexers
   alias CinderWeb.IndexerFormText
+
+  # `form/3` sets the enforced keys on each open; the rest start at these values.
+  @enforce_keys [:mode, :type, :values, :secret_id, :prowlarr_url]
+  defstruct [
+    :mode,
+    :type,
+    :values,
+    :secret_id,
+    :prowlarr_url,
+    step: :form,
+    errors: %{},
+    stale?: false,
+    deleted?: false,
+    id: nil,
+    lock_version: nil,
+    config_version: nil,
+    stored_secrets: []
+  ]
+
+  @type t :: %__MODULE__{
+          step: :form,
+          mode: :add | :edit,
+          type: atom() | nil,
+          values: %{optional(String.t()) => String.t()},
+          errors: map(),
+          stale?: boolean(),
+          deleted?: boolean(),
+          id: pos_integer() | nil,
+          lock_version: integer() | nil,
+          config_version: integer() | nil,
+          stored_secrets: [String.t()] | :unreadable,
+          secret_id: String.t(),
+          prowlarr_url: String.t() | nil
+        }
 
   @value_keys ~w(name base_url api_path additional_parameters priority enabled)
 
@@ -37,7 +72,7 @@ defmodule CinderWeb.IndexerDialog do
   }
 
   @doc "A new Add dialog's form for `type`: priority 25, enabled, API path `/api`."
-  @spec add(atom()) :: map()
+  @spec add(atom()) :: t()
   def add(type) do
     form(:add, type, %{
       "name" => "",
@@ -53,25 +88,27 @@ defmodule CinderWeb.IndexerDialog do
   The Edit dialog's form for the configured indexer `id`, as the store holds it now; a deleted
   one opens on the deleted line.
   """
-  @spec edit(pos_integer()) :: map()
+  @spec edit(pos_integer()) :: t()
   def edit(id) do
     case Indexers.fetch_for_edit(id) do
       {:ok, row, stored} ->
-        :edit
-        |> form(row.type, %{
-          "name" => row.name,
-          "base_url" => row.base_url,
-          "api_path" => row.api_path || "",
-          "additional_parameters" => Map.get(row.settings || %{}, "additional_parameters", ""),
-          "priority" => Integer.to_string(row.priority),
-          "enabled" => to_string(row.enabled)
-        })
-        |> Map.merge(%{
-          id: row.id,
-          lock_version: row.lock_version,
-          config_version: row.config_version,
-          stored_secrets: stored
-        })
+        dialog =
+          form(:edit, row.type, %{
+            "name" => row.name,
+            "base_url" => row.base_url,
+            "api_path" => row.api_path || "",
+            "additional_parameters" => Map.get(row.settings || %{}, "additional_parameters", ""),
+            "priority" => Integer.to_string(row.priority),
+            "enabled" => to_string(row.enabled)
+          })
+
+        %{
+          dialog
+          | id: row.id,
+            lock_version: row.lock_version,
+            config_version: row.config_version,
+            stored_secrets: stored
+        }
 
       {:error, :not_found} ->
         %{form(:edit, nil, %{}) | deleted?: true}
@@ -79,25 +116,17 @@ defmodule CinderWeb.IndexerDialog do
   end
 
   defp form(mode, type, values) do
-    %{
-      step: :form,
+    %__MODULE__{
       mode: mode,
       type: type,
       values: Map.put(values, "clear_api_key", "false"),
-      errors: %{},
-      stale?: false,
-      deleted?: false,
-      id: nil,
-      lock_version: nil,
-      config_version: nil,
-      stored_secrets: [],
       secret_id: "indexer-form-api-key-#{System.unique_integer([:positive])}",
       prowlarr_url: Prowlarr.saved_base_url()
     }
   end
 
   @doc "Keeps the typed non-secret values of a `phx-change` event's `params`."
-  @spec change(map(), map()) :: map()
+  @spec change(t(), map()) :: t()
   def change(dialog, params), do: %{dialog | values: typed(dialog.values, params)}
 
   # Only text values under the known keys: a payload of any other shape changes nothing.
@@ -127,7 +156,7 @@ defmodule CinderWeb.IndexerDialog do
   `{:error, dialog}` holding the refusal and the typed values, each refused base URL, API path
   or additional parameters value emptied.
   """
-  @spec save(map(), term(), map()) :: {:ok, map()} | {:error, map()}
+  @spec save(t(), term(), map()) :: {:ok, map()} | {:error, t()}
   def save(dialog, actor, params) do
     dialog = change(dialog, params)
     attrs = attrs(dialog.type, dialog.values)
@@ -174,7 +203,7 @@ defmodule CinderWeb.IndexerDialog do
   create, and after an edit that raised `config_version` (a base URL, API path, settings or
   secret change).
   """
-  @spec test_on_save?(map(), map()) :: boolean()
+  @spec test_on_save?(t(), map()) :: boolean()
   def test_on_save?(%{mode: :add}, _row), do: true
   def test_on_save?(%{mode: :edit, config_version: opened}, row), do: row.config_version > opened
 
@@ -216,7 +245,7 @@ defmodule CinderWeb.IndexerDialog do
   unchanged: no `errors` domain msgstr turns a translated message into another. The API key and
   a refusal shown above the fields are rendered apart.
   """
-  @spec to_form(map()) :: Phoenix.HTML.Form.t()
+  @spec to_form(t()) :: Phoenix.HTML.Form.t()
   def to_form(dialog) do
     errors =
       for {field, messages} <- dialog.errors,
@@ -231,12 +260,12 @@ defmodule CinderWeb.IndexerDialog do
   end
 
   @doc "Whether the indexer holds a saved API key, or secrets that do not decrypt."
-  @spec key_saved?(map()) :: boolean()
+  @spec key_saved?(t()) :: boolean()
   def key_saved?(%{stored_secrets: :unreadable}), do: true
   def key_saved?(%{stored_secrets: names}), do: "api_key" in names
 
   @doc "Each field the form renders, in the form's order, with its input's id."
-  @spec field_ids(map()) :: [{atom(), String.t()}]
+  @spec field_ids(t()) :: [{atom(), String.t()}]
   def field_ids(dialog) do
     [
       name: "indexer-form-name",
@@ -250,7 +279,7 @@ defmodule CinderWeb.IndexerDialog do
   end
 
   @doc "Whether the typed base URL and API path are searched through the saved Prowlarr URL."
-  @spec through_prowlarr?(map()) :: boolean()
+  @spec through_prowlarr?(t()) :: boolean()
   def through_prowlarr?(dialog),
     do:
       Indexers.through_prowlarr?(

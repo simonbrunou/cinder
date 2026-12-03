@@ -4,9 +4,9 @@ defmodule CinderWeb.CardigannDialog do
   `CinderWeb.IndexersComponent` (#1676, #1625 point 5, #1907), and its save through
   `Cinder.Indexers`.
 
-  A Cardigann dialog is a map with `step: :form`, `type: :cardigann` and a `mode`: `:add` for a
-  site picked from the add list, `:edit` for a Cardigann row, `:switch` for Switch to %{name},
-  which opens a row on the definition that replaces its own. It holds:
+  A Cardigann dialog is a struct (`t()`) with `step: :form`, `type: :cardigann` and a `mode`:
+  `:add` for a site picked from the add list, `:edit` for a Cardigann row, `:switch` for Switch
+  to %{name}, which opens a row on the definition that replaces its own. It holds:
 
   - `definition`, the file name the save sends, and `blob_sha`, the hash of the copy the form
     rendered, which the save carries so the store refuses it once the mirror or the pin holds
@@ -47,6 +47,67 @@ defmodule CinderWeb.CardigannDialog do
   alias Cinder.Indexers.{CardigannSettings, Definitions, FlareSolverrUrl}
   alias CinderWeb.IndexerFormText
 
+  # `form/5` sets the enforced keys on each open; the rest start at these values.
+  @enforce_keys [
+    :mode,
+    :definition,
+    :blob_sha,
+    :copy,
+    :broken?,
+    :values,
+    :secret_key,
+    :flaresolverr_url?
+  ]
+  defstruct [
+    :mode,
+    :definition,
+    :blob_sha,
+    :copy,
+    :broken?,
+    :values,
+    :secret_key,
+    :flaresolverr_url?,
+    step: :form,
+    type: :cardigann,
+    saved: [],
+    plain: [],
+    hosts: [],
+    stored_base_url: nil,
+    errors: %{},
+    stale?: false,
+    deleted?: false,
+    id: nil,
+    lock_version: nil,
+    config_version: nil,
+    flaresolverr_url: ""
+  ]
+
+  @type t :: %__MODULE__{
+          step: :form,
+          type: :cardigann,
+          mode: :add | :edit | :switch,
+          definition: String.t() | nil,
+          blob_sha: String.t() | nil,
+          copy: map() | nil,
+          broken?: boolean(),
+          values: map(),
+          saved: [String.t()] | :unreadable,
+          plain: [String.t()],
+          hosts:
+            [Cinder.Indexers.Definitions.CredentialHosts.host()]
+            | {:error, Indexers.switch_refusal()},
+          stored_base_url: String.t() | nil,
+          errors: map(),
+          stale?: boolean(),
+          deleted?: boolean(),
+          id: pos_integer() | nil,
+          lock_version: integer() | nil,
+          config_version: integer() | nil,
+          secret_key: pos_integer(),
+          flaresolverr_url?: boolean(),
+          flaresolverr_url: String.t()
+        }
+
   @value_keys ~w(name base_url priority enabled flaresolverr)
   @hostless_targets [["indexer", "name"], ["indexer", "priority"], ["indexer", "enabled"]]
   @secret_types ["text", "password"]
@@ -57,7 +118,7 @@ defmodule CinderWeb.CardigannDialog do
   `%{blob_sha:, definition:}`: the definition's name, its first link, every setting's default,
   priority 25 and enabled.
   """
-  @spec add(String.t(), %{blob_sha: String.t(), definition: map()}) :: map()
+  @spec add(String.t(), %{blob_sha: String.t(), definition: map()}) :: t()
   def add(name, %{blob_sha: blob_sha, definition: definition}) do
     {:ok, plain, _secrets} = CardigannSettings.create(definition, %{}, %{})
 
@@ -76,7 +137,7 @@ defmodule CinderWeb.CardigannDialog do
   deleted one opens on the deleted line, and one whose running copy no longer parses opens with
   no copy.
   """
-  @spec edit(pos_integer()) :: map()
+  @spec edit(pos_integer()) :: t()
   def edit(id) do
     case Indexers.fetch_for_edit(id) do
       {:ok, row, stored} ->
@@ -103,7 +164,7 @@ defmodule CinderWeb.CardigannDialog do
   `{:error, :not_replaced}` when the mirror names no replacement that loads, and the deleted
   line for a deleted indexer.
   """
-  @spec switch(pos_integer()) :: map() | {:error, :not_replaced}
+  @spec switch(pos_integer()) :: t() | {:error, :not_replaced}
   def switch(id) do
     with {:ok, row, stored} <- Indexers.fetch_for_edit(id),
          {:replaced_by, name} <- Definitions.name_status(row.definition),
@@ -157,28 +218,15 @@ defmodule CinderWeb.CardigannDialog do
   defp deleted, do: %{form(:edit, nil, nil, nil, %{}) | deleted?: true}
 
   defp form(mode, definition, blob_sha, copy, values) do
-    %{
-      step: :form,
-      type: :cardigann,
+    %__MODULE__{
       mode: mode,
       definition: definition,
       blob_sha: blob_sha,
       copy: copy,
       broken?: mode == :edit and copy == nil,
       values: Map.merge(%{"settings" => %{}, "clear" => %{}}, values),
-      saved: [],
-      plain: [],
-      hosts: [],
-      stored_base_url: nil,
-      errors: %{},
-      stale?: false,
-      deleted?: false,
-      id: nil,
-      lock_version: nil,
-      config_version: nil,
       secret_key: System.unique_integer([:positive]),
-      flaresolverr_url?: FlareSolverrUrl.get() != nil,
-      flaresolverr_url: ""
+      flaresolverr_url?: FlareSolverrUrl.get() != nil
     }
   end
 
@@ -191,7 +239,7 @@ defmodule CinderWeb.CardigannDialog do
   included), so a refusal those fields cause shows only at the next other change or the
   refused save. While `hosts` holds a refusal, which those fields can lift, it reads again.
   """
-  @spec change(map(), map()) :: map()
+  @spec change(t(), map()) :: t()
   def change(%{mode: :switch} = dialog, params) do
     dialog = changed(dialog, params)
 
@@ -267,7 +315,7 @@ defmodule CinderWeb.CardigannDialog do
   Saves the form with the typed values of `params` and its secret input: `{:ok, row}`, or
   `{:error, dialog}` holding the refusal and the typed values.
   """
-  @spec save(map(), term(), map()) :: {:ok, map()} | {:error, map()}
+  @spec save(t(), term(), map()) :: {:ok, map()} | {:error, t()}
   def save(dialog, actor, params) do
     dialog = changed(dialog, params)
 
@@ -398,7 +446,7 @@ defmodule CinderWeb.CardigannDialog do
   Whether a save of this dialog that answered `row` starts a Test, `row` being enabled: after a
   create, and after an edit or a Switch that raised `config_version`.
   """
-  @spec test_on_save?(map(), map()) :: boolean()
+  @spec test_on_save?(t(), map()) :: boolean()
   def test_on_save?(%{mode: :add}, _row), do: true
   def test_on_save?(%{config_version: opened}, row), do: row.config_version > opened
 
@@ -412,7 +460,7 @@ defmodule CinderWeb.CardigannDialog do
   label or text counts as none (`text?/1`). A setting the indexer stores keeps the class it was
   saved under (`CardigannSettings`).
   """
-  @spec controls(map()) :: [{non_neg_integer(), map(), atom()}]
+  @spec controls(t()) :: [{non_neg_integer(), map(), atom()}]
   def controls(%{copy: nil}), do: []
 
   def controls(dialog) do
@@ -487,12 +535,12 @@ defmodule CinderWeb.CardigannDialog do
   by name onto a secret setting of the new copy. True for every secret when the stored secrets
   do not decrypt.
   """
-  @spec saved?(map(), String.t()) :: boolean()
+  @spec saved?(t(), String.t()) :: boolean()
   def saved?(%{saved: :unreadable}, _name), do: true
   def saved?(%{saved: names}, name), do: name in names
 
   @doc "The id of the secret input of the setting at `index`, new on each open."
-  @spec secret_id(map(), non_neg_integer()) :: String.t()
+  @spec secret_id(t(), non_neg_integer()) :: String.t()
   def secret_id(dialog, index), do: "indexer-form-secret-#{index}-#{dialog.secret_key}"
 
   @doc """
@@ -500,7 +548,7 @@ defmodule CinderWeb.CardigannDialog do
   is not one of them, so a save does not move it silently. A typed base URL is never an option:
   a refused one can carry a credential (#1697).
   """
-  @spec base_url_options(map()) :: [String.t()]
+  @spec base_url_options(t()) :: [String.t()]
   def base_url_options(%{copy: nil}), do: []
 
   def base_url_options(dialog) do
@@ -513,12 +561,12 @@ defmodule CinderWeb.CardigannDialog do
   Whether the dialog's copy logs in through a `form` login that shows an image captcha (#1681),
   which the admin solves in the Edit dialog.
   """
-  @spec captcha?(map()) :: boolean()
+  @spec captcha?(t()) :: boolean()
   def captcha?(%{copy: copy}), do: Cardigann.image_captcha?(copy)
   def captcha?(_dialog), do: false
 
   @doc "Each field a refusal moves focus to, in the form's order, with its input's id."
-  @spec field_ids(map()) :: [{atom(), String.t()}]
+  @spec field_ids(t()) :: [{atom(), String.t()}]
   def field_ids(_dialog) do
     [
       name: "indexer-form-name",
@@ -533,7 +581,7 @@ defmodule CinderWeb.CardigannDialog do
   The form of the dialog's typed fields, as `indexer[...]` fields, each carrying the messages of
   its refusals (see `CinderWeb.IndexerDialog.to_form/1`). The settings render apart.
   """
-  @spec to_form(map()) :: Phoenix.HTML.Form.t()
+  @spec to_form(t()) :: Phoenix.HTML.Form.t()
   def to_form(dialog) do
     errors =
       for {field, messages} <- dialog.errors,

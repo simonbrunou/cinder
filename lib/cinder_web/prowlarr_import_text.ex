@@ -8,7 +8,7 @@ defmodule CinderWeb.ProwlarrImportText do
   use Gettext, backend: CinderWeb.Gettext
 
   alias Cinder.Indexers.ProwlarrImport.Row
-  alias CinderWeb.{IndexerFormText, IndexerStateText}
+  alias CinderWeb.{DefinitionText, IndexerFormText}
 
   @doc "The text of an error tag of `preview/0` or `commit/3`."
   @spec error(term()) :: String.t()
@@ -93,7 +93,7 @@ defmodule CinderWeb.ProwlarrImportText do
     do: gettext("Definition not available: add it through Prowlarr")
 
   defp reason({:not_supported, feature}, _row),
-    do: gettext("Not supported: %{feature}", feature: IndexerStateText.feature(feature))
+    do: gettext("Not supported: %{feature}", feature: DefinitionText.feature(feature))
 
   defp reason(:needs_newer_cinder, _row), do: gettext("Needs a newer Cinder")
 

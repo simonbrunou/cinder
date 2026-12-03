@@ -86,7 +86,7 @@ defmodule CinderWeb.IndexerStateText do
     do: gettext("API key rejected: update it in Settings")
 
   def detail({:not_supported, feature}, _now),
-    do: gettext("Not supported: %{feature}", feature: feature(feature))
+    do: gettext("Not supported: %{feature}", feature: DefinitionText.feature(feature))
 
   def detail({:definition_no_longer_loads, _reason}, _now),
     do: gettext("Running copy no longer loads on this build")
@@ -182,14 +182,6 @@ defmodule CinderWeb.IndexerStateText do
 
   defp failures(count),
     do: ngettext("%{count} failure in a row", "%{count} failures in a row", count)
-
-  @doc """
-  The name of a feature code, as "Not supported: %{feature}" shows it: an indexer state's, and
-  a definition load result's in the Prowlarr import (`CinderWeb.ProwlarrImportText`). The words
-  come from `CinderWeb.DefinitionText.feature/1`.
-  """
-  @spec feature(term()) :: String.t()
-  def feature(feature), do: DefinitionText.feature(feature)
 
   # "at 14:35", or "on Nov 27 at 14:35" when the instant falls on another household day.
   defp at_phrase(datetime, now) do

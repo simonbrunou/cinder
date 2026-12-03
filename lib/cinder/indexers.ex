@@ -33,12 +33,13 @@ defmodule Cinder.Indexers do
   #1616 rule 7): it moves the indexer onto the mirror's copy of the file that replaces its own,
   rebuilds its settings and secrets for that copy (`CardigannSettings.switch/5`), raises both
   counters, writes one audit row naming the changed fields, the changed secret names and the two
-  file names, and moves the pin, all in one transaction. `switch_hosts/4` reads the hosts it
-  would send credentials to that the indexer does not send them to today, from the same
-  builder, and the save is refused when that list changed since the form showed it
-  (`hosts_digest/1`). Unlike an edit, a Switch always writes a new `secrets_ciphertext` from the
-  secrets it builds. When the stored secrets do not decrypt, it needs every secret the new copy
-  declares set or cleared, and a Switch to a copy that declares none writes no ciphertext.
+  file names, and hands the new copy to `Definitions.switch_pin/2`, all in one transaction.
+  `switch_hosts/4` reads the hosts it would send credentials to that the indexer does not send
+  them to today, from the same builder, and the save is refused when that list changed since the
+  form showed it (`hosts_digest/1`). Unlike an edit, a Switch always writes a new
+  `secrets_ciphertext` from the secrets it builds. When the stored secrets do not decrypt, it
+  needs every secret the new copy declares set or cleared, and a Switch to a copy that declares
+  none writes no ciphertext.
 
   The Prowlarr import (`Cinder.Indexers.ProwlarrImport`) creates its rows through
   `import_batch/2`, one transaction with one audit row, each row linked to its Prowlarr indexer
@@ -296,6 +297,7 @@ defmodule Cinder.Indexers do
       with {:ok, row} <- fetch_row(id),
            {:ok, changeset, audit_detail} <- edit(row, lock_version, attrs, secrets),
            {:ok, updated} <- save(changeset) do
+        switch_pin(updated, audit_detail)
         audit_edit(actor, updated, audit_detail)
         {:ok, updated}
       end
@@ -399,8 +401,8 @@ defmodule Cinder.Indexers do
 
   # The save of a Switch: what `switch_build/4` builds, once the host list it gives matches the
   # one the form showed (`switch_hosts_digest`). Both counters rise, one audit row names the
-  # changed fields and secrets and the two file names, and the pin moves to the new copy in the
-  # same transaction (`Definitions.switch_pin/2`).
+  # changed fields and secrets and the two file names, and `update/5` hands the new copy to
+  # `Definitions.switch_pin/2` in the same transaction.
   defp switch(row, lock_version, attrs, secrets) do
     with {:ok, built} <- switch_build(row, lock_version, attrs, secrets),
          :ok <- check_hosts_digest(row, built, attrs) do
@@ -750,13 +752,18 @@ defmodule Cinder.Indexers do
     end
   end
 
+  # A Switch hands its new copy to `Definitions.switch_pin/2` once the row is saved, before its
+  # audit row. Any other edit makes no pin call here.
+  defp switch_pin(row, {:switch, _detail, pinned}),
+    do: :ok = Definitions.switch_pin(row.id, pinned)
+
+  defp switch_pin(_row, _detail), do: :ok
+
   defp audit_edit(_actor, _row, nil), do: :ok
 
-  # A Switch moves the pin once the row is saved, and its audit row names the fields and secrets,
-  # never a value, and the two definition file names.
+  # A Switch's audit row names the fields and secrets, never a value, and the two definition
+  # file names.
   defp audit_edit(actor, row, {:switch, detail, pinned}) do
-    :ok = Definitions.switch_pin(row.id, pinned)
-
     Audit.log_or_rollback(
       actor,
       "switch_configured_indexer_definition",
