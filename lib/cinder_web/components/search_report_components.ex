@@ -109,6 +109,32 @@ defmodule CinderWeb.SearchReportComponents do
   defp reason_text(:challenge, _now), do: gettext("blocked by a challenge page")
   defp reason_text(:crashed, _now), do: gettext("search crashed")
 
+  # Cardigann's failure kinds (#1671), those of its JSON and XML answers (#1678) and those of its
+  # FlareSolverr step (#1682).
+  defp reason_text(:parser_failed, _now), do: gettext("page parser failed")
+  defp reason_text(:regex_limit, _now), do: gettext("regular expression limit reached")
+  defp reason_text(:filter_output_cap, _now), do: gettext("filter output cap reached")
+  defp reason_text(:forbidden_address, _now), do: gettext("address not allowed")
+
+  defp reason_text(:secret_host, _now),
+    do: gettext("refused to send a credential to another host")
+
+  defp reason_text(:too_many_redirects, _now), do: gettext("too many redirects")
+  defp reason_text(:definition_error, _now), do: gettext("definition error")
+  defp reason_text(:invalid_json, _now), do: gettext("invalid JSON answer")
+  defp reason_text(:invalid_xml, _now), do: gettext("invalid XML answer")
+  defp reason_text(:xml_dtd, _now), do: gettext("XML answer with a DTD refused")
+  defp reason_text(:no_results_list, _now), do: gettext("no results list in the answer")
+
+  defp reason_text(:cloudflare_challenge, _now),
+    do: gettext("blocked by a Cloudflare or DDoS-Guard challenge")
+
+  defp reason_text(:flaresolverr_url_not_set, _now), do: gettext("no FlareSolverr URL saved")
+  defp reason_text(:flaresolverr_failed, _now), do: gettext("FlareSolverr call failed")
+
+  defp reason_text(:flaresolverr_off_host, _now),
+    do: gettext("FlareSolverr answered from another host")
+
   defp reason_text({:backoff, %DateTime{} = until}, now) do
     case household_time_parts(until, now) do
       {nil, time} -> gettext("waiting until %{time}", time: time)

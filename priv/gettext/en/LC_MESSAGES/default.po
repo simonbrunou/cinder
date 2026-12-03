@@ -9908,3 +9908,78 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "Password missing: enter it in Settings"
 msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "FlareSolverr answered from another host"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "FlareSolverr call failed"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "XML answer with a DTD refused"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "address not allowed"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "blocked by a Cloudflare or DDoS-Guard challenge"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "definition error"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "filter output cap reached"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "invalid JSON answer"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "invalid XML answer"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "no FlareSolverr URL saved"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "no results list in the answer"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "page parser failed"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "refused to send a credential to another host"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "regular expression limit reached"
+msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "too many redirects"
+msgstr ""

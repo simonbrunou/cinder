@@ -10254,3 +10254,78 @@ msgstr "Mot de passe manquant"
 #, elixir-autogen, elixir-format
 msgid "Password missing: enter it in Settings"
 msgstr "Mot de passe manquant : saisissez-le dans les Paramètres"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "FlareSolverr answered from another host"
+msgstr "FlareSolverr a répondu depuis un autre hôte"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "FlareSolverr call failed"
+msgstr "échec de l'appel à FlareSolverr"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "XML answer with a DTD refused"
+msgstr "réponse XML avec DTD refusée"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "address not allowed"
+msgstr "adresse non autorisée"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "blocked by a Cloudflare or DDoS-Guard challenge"
+msgstr "bloqué par un défi Cloudflare ou DDoS-Guard"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "definition error"
+msgstr "erreur dans la définition"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "filter output cap reached"
+msgstr "limite de sortie des filtres atteinte"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "invalid JSON answer"
+msgstr "réponse JSON invalide"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "invalid XML answer"
+msgstr "réponse XML invalide"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "no FlareSolverr URL saved"
+msgstr "aucune URL FlareSolverr enregistrée"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "no results list in the answer"
+msgstr "aucune liste de résultats dans la réponse"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "page parser failed"
+msgstr "échec de l'analyseur de page"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "refused to send a credential to another host"
+msgstr "envoi d'un identifiant à un autre hôte refusé"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "regular expression limit reached"
+msgstr "limite d'expression régulière atteinte"
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "too many redirects"
+msgstr "trop de redirections"

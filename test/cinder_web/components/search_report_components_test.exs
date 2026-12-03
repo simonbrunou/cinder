@@ -59,6 +59,21 @@ defmodule CinderWeb.SearchReportComponentsTest do
         {{:failed, :rejected_credentials}, "credentials rejected"},
         {{:failed, :challenge}, "blocked by a challenge page"},
         {{:failed, :crashed}, "search crashed"},
+        {{:failed, :parser_failed}, "page parser failed"},
+        {{:failed, :regex_limit}, "regular expression limit reached"},
+        {{:failed, :filter_output_cap}, "filter output cap reached"},
+        {{:failed, :forbidden_address}, "address not allowed"},
+        {{:failed, :secret_host}, "refused to send a credential to another host"},
+        {{:failed, :too_many_redirects}, "too many redirects"},
+        {{:failed, :definition_error}, "definition error"},
+        {{:failed, :invalid_json}, "invalid JSON answer"},
+        {{:failed, :invalid_xml}, "invalid XML answer"},
+        {{:failed, :xml_dtd}, "XML answer with a DTD refused"},
+        {{:failed, :no_results_list}, "no results list in the answer"},
+        {{:failed, :cloudflare_challenge}, "blocked by a Cloudflare or DDoS-Guard challenge"},
+        {{:failed, :flaresolverr_url_not_set}, "no FlareSolverr URL saved"},
+        {{:failed, :flaresolverr_failed}, "FlareSolverr call failed"},
+        {{:failed, :flaresolverr_off_host}, "FlareSolverr answered from another host"},
         {{:skipped, {:backoff, @today_1435}}, "waiting until 14:35"},
         {{:skipped, :deadline}, "cut off by the search deadline"}
       ]
@@ -68,6 +83,23 @@ defmodule CinderWeb.SearchReportComponentsTest do
 
         assert texts(html, "#line") == ["Not every indexer answered: One (#{reason})."],
                "outcome #{inspect(outcome)}"
+      end
+    end
+
+    # A failure atom with no `reason_text/2` clause would show the indexer's name alone (#1867).
+    # A msgid the French catalog lacks renders its English text, which this walk accepts:
+    # `CinderWeb.TranslationsCompleteTest` checks each msgid has a French msgstr.
+    test "every failure atom of the report gives a reason in parentheses, under the English and French locales" do
+      for {locale, prefix} <- [
+            {"en", "Not every indexer answered: "},
+            {"fr", "Certains indexeurs n'ont pas répondu : "}
+          ],
+          atom <- Report.failure_atoms() do
+        Gettext.put_locale(CinderWeb.Gettext, locale)
+        [line] = texts(render_line(report([{1, "One", {:failed, atom}}])), "#line")
+
+        assert line =~ ~r/\A#{Regex.escape(prefix)}One \(.+\)\.\z/u,
+               "#{locale} #{inspect(atom)}: #{line}"
       end
     end
 
