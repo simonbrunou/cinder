@@ -13,6 +13,9 @@ defmodule Cinder.Test.BoundedRequestWait do
   `bounded_request/2,3` emits in its caller as soon as the request task exists. The handler sees
   every process's events and forwards each one to the process that called `watch/0`. `await/3`
   keeps those whose `caller` is the awaited task.
+
+  A test that waits for some other message while the call runs, such as a server's notice that
+  the request reached it, uses `await_message/4` (#1784).
   """
 
   import ExUnit.Assertions, only: [flunk: 1]
@@ -70,6 +73,41 @@ defmodule Cinder.Test.BoundedRequestWait do
     after
       :telemetry.detach(id)
       drain_events()
+    end
+  end
+
+  @doc """
+  Waits up to `timeout_ms` for `message` while `caller` runs a `bounded_request/2,3` call whose
+  request task is `request_task`, and returns `:ok` once `message` comes.
+
+  The caller's code must send `{:bounded_request_returned, result}` to the waiting process once
+  its call returns; without it, the wait never fails at once. When that message is received first, the wait fails at once naming `result`: the call
+  ended before the waiting process received `message`. With neither in time, the wait fails
+  naming how long it took, by `System.monotonic_time/1`, and where `caller` and `request_task`
+  stand: alive with their `:status`, `:current_stacktrace` and `:message_queue_len`, or exited.
+  """
+  def await_message(message, caller, request_task, timeout_ms) do
+    started_at = System.monotonic_time(:millisecond)
+
+    receive do
+      ^message ->
+        :ok
+
+      {:bounded_request_returned, result} ->
+        flunk(
+          "#{inspect(__MODULE__)}.await_message/4: bounded_request/2,3 returned before the " <>
+            "test received #{inspect(message)}: #{inspect(result)}"
+        )
+    after
+      timeout_ms ->
+        elapsed_ms = System.monotonic_time(:millisecond) - started_at
+
+        flunk(
+          "#{inspect(__MODULE__)}.await_message/4: no #{inspect(message)} and no result from " <>
+            "the caller within #{timeout_ms} ms; the wait took #{elapsed_ms} ms. The caller " <>
+            "#{inspect(caller)} #{process_state(caller, "had exited")}. The request task " <>
+            "#{inspect(request_task)} #{process_state(request_task, "had exited")}."
+        )
     end
   end
 

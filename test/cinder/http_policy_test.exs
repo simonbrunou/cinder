@@ -1136,6 +1136,9 @@ defmodule Cinder.HTTPPolicyTest do
     # and the request that process started must end with it. The request waits on a socket that
     # never answers under a 60 s budget, so a task that outlives its caller is still alive at the
     # 5 s wait below. The caller dies only once the server has accepted the request's connection.
+    # The caller sends its result to the test once `bounded_request/3` returns, so a call that
+    # returned before the test received the accept fails the wait at once, naming that result
+    # (#1784).
     test "a request task ends once its caller is killed mid-request" do
       url = SilentServer.start!(notify: self())
       test_pid = self()
@@ -1146,11 +1149,14 @@ defmodule Cinder.HTTPPolicyTest do
             start_supervised!(
               {Task,
                fn ->
-                 HTTPPolicy.bounded_request(
-                   [url: url, retry: false, receive_timeout: 60_000],
-                   64,
-                   60_000
-                 )
+                 result =
+                   HTTPPolicy.bounded_request(
+                     [url: url, retry: false, receive_timeout: 60_000],
+                     64,
+                     60_000
+                   )
+
+                 send(test_pid, {:bounded_request_returned, result})
                end},
               id: make_ref()
             )
@@ -1163,7 +1169,11 @@ defmodule Cinder.HTTPPolicyTest do
         end)
 
       assert_received {:request_task, task_pid}
-      assert_receive :silent_server_accepted, 10_000
+      # 30 s is headroom for a loaded host, not a bound it cannot miss: full partitioned runs at
+      # loads from 19 to about 70 on 16 CPUs missed the old 10 s (#1784). With the 5 s event wait
+      # above and the 5 s `:DOWN` wait below, the three waits sum to 40 s, under ExUnit's 60 s
+      # test timeout and under the request's 60 s deadline.
+      BoundedRequestWait.await_message(:silent_server_accepted, caller, task_pid, 30_000)
       assert Process.alive?(task_pid)
       ref = Process.monitor(task_pid)
 

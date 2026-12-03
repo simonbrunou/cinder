@@ -151,6 +151,57 @@ defmodule Cinder.Test.BoundedRequestWaitTest do
     assert_detached()
   end
 
+  describe "await_message/4" do
+    test "returns :ok once the message comes" do
+      send(self(), :accepted)
+      assert BoundedRequestWait.await_message(:accepted, self(), self(), 10_000) == :ok
+    end
+
+    test "fails at once naming the call's result when the caller's result comes first" do
+      send(self(), {:bounded_request_returned, {:error, :econnrefused}})
+      send(self(), :accepted)
+      before = System.monotonic_time(:millisecond)
+
+      error =
+        assert_raise ExUnit.AssertionError, fn ->
+          BoundedRequestWait.await_message(:accepted, self(), self(), 10_000)
+        end
+
+      assert System.monotonic_time(:millisecond) - before < 5_000
+
+      assert error.message ==
+               "Cinder.Test.BoundedRequestWait.await_message/4: bounded_request/2,3 returned " <>
+                 "before the test received :accepted: {:error, :econnrefused}"
+    end
+
+    test "fails after its timeout naming the wait's length and where the caller and the " <>
+           "request task stand" do
+      caller =
+        start_supervised!({Task, fn -> receive do: (:never_sent -> :ok) end}, id: make_ref())
+
+      request_task = start_supervised!({Task, fn -> :ok end}, id: make_ref())
+      await_down(request_task)
+      before = System.monotonic_time(:millisecond)
+
+      error =
+        assert_raise ExUnit.AssertionError, fn ->
+          BoundedRequestWait.await_message(:accepted, caller, request_task, @timeout_ms)
+        end
+
+      ceiling = System.monotonic_time(:millisecond) - before
+
+      assert error.message =~
+               "BoundedRequestWait.await_message/4: no :accepted and no result from the caller " <>
+                 "within #{@timeout_ms} ms; the wait took "
+
+      assert_elapsed(error.message, {@timeout_ms, ceiling})
+      assert error.message =~ "The caller #{inspect(caller)} is alive, [status: "
+      # The caller's own fn, where it waits in its `receive`.
+      assert error.message =~ "{#{inspect(__MODULE__)}, :\"-test await_message/4 fails"
+      assert error.message =~ "The request task #{inspect(request_task)} had exited."
+    end
+  end
+
   defp request(stub) do
     HTTPPolicy.bounded_request([url: "https://public.example/data", plug: {Req.Test, stub}], 64)
   end
