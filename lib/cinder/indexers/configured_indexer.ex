@@ -104,7 +104,23 @@ defmodule Cinder.Indexers.ConfiguredIndexer do
 
   # Secret inputs travel apart from the plain attrs. A `secrets` key left among them would stay in
   # the changeset's params, which a form renders from.
-  defp plain(attrs), do: Map.drop(attrs, ["secrets", :secrets])
+  defp plain(attrs), do: attrs |> Map.drop(["secrets", :secrets]) |> blank_priority_to_nil()
+
+  # `Ecto.Changeset.cast/4` turns a value it reads as empty into the field's default, so a blank
+  # priority would pass `Ecto.Changeset.validate_required/2` as 25 (#1813). As nil it is refused
+  # as required. A priority left out of the attrs keeps the default on a create and the row's
+  # value on an edit.
+  defp blank_priority_to_nil(attrs) do
+    Map.new(attrs, fn
+      {key, value} when key in ["priority", :priority] and is_binary(value) ->
+        if Ecto.Type.trim(:integer, value) in Ecto.Changeset.empty_values(),
+          do: {key, nil},
+          else: {key, value}
+
+      pair ->
+        pair
+    end)
+  end
 
   defp refuse_change(changeset, field) do
     if Map.has_key?(changeset.changes, field),

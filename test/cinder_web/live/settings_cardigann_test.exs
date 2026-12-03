@@ -886,6 +886,44 @@ defmodule CinderWeb.SettingsCardigannTest do
       assert stored_row(ctx.row.id).name == ctx.row.name
     end
 
+    # A blank priority is refused as required, not saved as 25 (#1813): the save keeps the row
+    # on its copy at its priority, and a change shows no list, as priority 0 does.
+    test "a blank priority refuses the save and shows no hosts", %{conn: conn} = ctx do
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      lv |> element("#indexer-#{ctx.row.id}-switch") |> render_click()
+
+      submit(lv, %{"indexer[priority]" => ""})
+
+      assert has_dialog_element?(
+               lv,
+               "#indexer-form-priority-error",
+               "Enter a whole number from 1 to 50."
+             )
+
+      assert %{definition: "tracker.yml", priority: 7} = stored_row(ctx.row.id)
+
+      change(lv, %{"indexer[priority]" => ""})
+      assert has_dialog_element?(lv, "#indexer-form-hosts-unknown")
+    end
+
+    # While 0 holds the list back, a priority change reads the hosts again ("a priority change
+    # that lifts the save's refusal reads the hosts again"); a blank one keeps them unknown.
+    test "a priority change from 0 to blank keeps the hosts unknown", %{conn: conn} = ctx do
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      lv |> element("#indexer-#{ctx.row.id}-switch") |> render_click()
+
+      change(lv, %{"indexer[priority]" => "0"})
+      assert has_dialog_element?(lv, "#indexer-form-hosts-unknown")
+
+      params =
+        lv
+        |> form_params(%{"indexer[priority]" => ""})
+        |> Map.put("_target", ["indexer", "priority"])
+
+      lv |> target() |> render_change("change", params)
+      assert has_dialog_element?(lv, "#indexer-form-hosts-unknown")
+    end
+
     test "a replacing copy Cinder cannot run opens no form and says so", %{conn: conn} = ctx do
       # `Cinder.DefinitionFixtures.check/1` keeps `[:html_search]` unsupported for an id in -ns.
       newer = definition("newer-ns", %{"replaces" => ["tracker"]})
@@ -966,6 +1004,36 @@ defmodule CinderWeb.SettingsCardigannTest do
 
       assert %{name: "Renamed", settings: %{"sort" => "size"}} = stored_row(row.id)
       refute has_element?(lv, "#indexer-dialog")
+    end
+
+    # A blank priority is refused as required on both saves, not stored as 25 (#1813).
+    test "Add and Edit refuse a blank priority", %{conn: conn} do
+      row = cardigann!(@public, %{}, %{priority: 7})
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      open_add(lv)
+      pick(lv, "tracker.yml")
+      submit(lv, %{"indexer[name]" => "Fresh", "indexer[priority]" => ""})
+
+      assert has_dialog_element?(
+               lv,
+               "#indexer-form-priority-error",
+               "Enter a whole number from 1 to 50."
+             )
+
+      assert [%{id: id}] = Indexers.list()
+      assert id == row.id
+
+      lv |> element("#indexer-#{row.id}-edit") |> render_click()
+      submit(lv, %{"indexer[priority]" => "   "})
+
+      assert has_dialog_element?(
+               lv,
+               "#indexer-form-priority-error",
+               "Enter a whole number from 1 to 50."
+             )
+
+      assert stored_row(row.id).priority == 7
     end
 
     test "Edit of a row whose running copy no longer loads saves its name", %{conn: conn} do

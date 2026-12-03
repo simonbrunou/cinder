@@ -357,6 +357,40 @@ defmodule Cinder.IndexersTest do
       assert stored(row.id).name == "Geek"
     end
 
+    # Ecto's cast turns a blank into the field's default, so a blank priority stored 25 (#1813).
+    test "a blank priority is refused as required on a create and an edit, not stored as 25" do
+      for priority <- ["", "   "] do
+        assert {priority, refused_on_create(:priority, priority)} ==
+                 {priority, [{"can't be blank", :required}]}
+
+        typed = Map.new(attrs(), fn {key, value} -> {Atom.to_string(key), value} end)
+
+        assert {:error, changeset} =
+                 Indexers.create(nil, Map.put(typed, "priority", priority), %{"api_key" => @key})
+
+        assert {priority, refusals(changeset, :priority)} ==
+                 {priority, [{"can't be blank", :required}]}
+      end
+
+      assert Indexers.list() == []
+
+      row = create!(%{priority: 9})
+
+      for priority <- ["", "   "] do
+        assert {:error, changeset} =
+                 Indexers.update(nil, row.id, row.lock_version, %{"priority" => priority}, %{})
+
+        assert {priority, refusals(changeset, :priority)} ==
+                 {priority, [{"can't be blank", :required}]}
+      end
+
+      assert stored(row.id).priority == 9
+
+      # An edit that leaves the priority out keeps the row's.
+      assert {:ok, _} = Indexers.update(nil, row.id, row.lock_version, %{"name" => "Renamed"})
+      assert %{name: "Renamed", priority: 9} = stored(row.id)
+    end
+
     test "the name is stored trimmed, so a spaced copy of a taken name is refused" do
       assert stored(create!(%{name: "  Geek  "}).id).name == "Geek"
 

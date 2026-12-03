@@ -397,6 +397,24 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
     assert Cinder.Repo.get!(ConfiguredIndexer, indexer.id).name == indexer.name
   end
 
+  # A cleared priority is refused as required, not saved as 25 (#1813).
+  test "an edit that clears the priority is refused and keeps the dialog", %{conn: conn} do
+    indexer = indexer!(:newznab, "a.example", %{priority: 7})
+    {:ok, lv, _html} = live(conn, ~p"/settings")
+
+    open_edit(lv, indexer.id)
+    submit(lv, %{"indexer[priority]" => ""})
+
+    assert has_dialog_element?(
+             lv,
+             "#indexer-form-priority-error",
+             "Enter a whole number from 1 to 50."
+           )
+
+    refute has_element?(lv, "#indexers-notice", "saved.")
+    assert Cinder.Repo.get!(ConfiguredIndexer, indexer.id).priority == 7
+  end
+
   describe "focus on close" do
     test "goes back to the button that opened the dialog, on a close and on a save",
          %{conn: conn} do
@@ -595,6 +613,10 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
           {"priority 0", "priority", %{"indexer[priority]" => "0"},
            "Enter a whole number from 1 to 50."},
           {"priority 51", "priority", %{"indexer[priority]" => "51"},
+           "Enter a whole number from 1 to 50."},
+          {"a blank priority", "priority", %{"indexer[priority]" => ""},
+           "Enter a whole number from 1 to 50."},
+          {"a priority of spaces", "priority", %{"indexer[priority]" => "   "},
            "Enter a whole number from 1 to 50."}
         ] do
       @typed typed
