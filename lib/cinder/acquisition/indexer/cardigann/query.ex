@@ -364,6 +364,16 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Query do
     end
   end
 
+  @doc """
+  Whether any of `texts`, a definition's templates, reads the setting `name`: `.Config.<name>`
+  followed by no letter, digit, `_` or `-`, so `.Config.pass` is not read by `.Config.password`.
+  """
+  @spec reads_setting?([String.t()], String.t()) :: boolean()
+  def reads_setting?(texts, name) do
+    pattern = Regex.compile!("\\.Config\\." <> Regex.escape(name) <> "(?![A-Za-z0-9_-])")
+    Enum.any?(texts, &Regex.match?(pattern, &1))
+  end
+
   defp setting_value(%{type: "checkbox"} = setting, nil),
     do: setting_value(setting, setting.default == "true")
 

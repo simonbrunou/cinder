@@ -9898,3 +9898,13 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "Once you switch, solve this indexer's captcha in its Edit dialog."
 msgstr ""
+
+#: lib/cinder_web/definition_text.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "Password missing"
+msgstr ""
+
+#: lib/cinder_web/indexer_state_text.ex
+#, elixir-autogen, elixir-format
+msgid "Password missing: enter it in Settings"
+msgstr ""

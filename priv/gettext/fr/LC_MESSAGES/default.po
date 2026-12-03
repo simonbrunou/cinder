@@ -10244,3 +10244,13 @@ msgstr "Pas encore de réponse. Dernier test %{at} : %{outcome}"
 #, elixir-autogen, elixir-format
 msgid "Once you switch, solve this indexer's captcha in its Edit dialog."
 msgstr "Une fois le passage à la nouvelle définition enregistré, résolvez le captcha de cet indexeur dans sa fenêtre « Modifier »."
+
+#: lib/cinder_web/definition_text.ex
+#, elixir-autogen, elixir-format
+msgid "Password missing"
+msgstr "Mot de passe manquant"
+
+#: lib/cinder_web/indexer_state_text.ex
+#, elixir-autogen, elixir-format
+msgid "Password missing: enter it in Settings"
+msgstr "Mot de passe manquant : saisissez-le dans les Paramètres"

@@ -186,6 +186,9 @@ defmodule CinderWeb.DefinitionText do
   def failure(:captcha_required), do: gettext("Login needs a captcha")
   def failure(:captcha_expired), do: gettext("The captcha expired: show a new one")
 
+  # The Test outcome of a login that sent nothing for a blank password (#1909).
+  def failure(:password_missing), do: gettext("Password missing")
+
   # A Cloudflare or DDoS-Guard challenge and the FlareSolverr call it led to (#1682).
   def failure(:cloudflare_challenge), do: gettext("Cloudflare challenge")
   def failure(:flaresolverr_url_not_set), do: gettext("FlareSolverr URL not set")

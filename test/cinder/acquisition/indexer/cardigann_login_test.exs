@@ -12,9 +12,9 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
   alias Cinder.Acquisition.Indexer.Cardigann
   alias Cinder.Acquisition.Indexer.Cardigann.{Jar, Session}
   alias Cinder.Acquisition.IndexerSource.{Native, Report}
-  alias Cinder.Acquisition.IndexerSource.Native.{IndexerCookies, IndexerStatus}
+  alias Cinder.Acquisition.IndexerSource.Native.{IndexerCookies, IndexerState, IndexerStatus}
   alias Cinder.ConfigCase
-  alias Cinder.Indexers.FlareSolverrUrl
+  alias Cinder.Indexers.{ConfiguredIndexer, FlareSolverrUrl, Secrets}
 
   @now ~U[2026-11-26 12:00:00Z]
   @password "pw-Secret-91"
@@ -878,7 +878,8 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
     test "a login another search made while this one waited is used, with no request" do
       indexer = login!(post_login())
       site()
-      {:ok, copy} = Cardigann.copy(indexer)
+      # The copy carries the decrypted secrets, as Native's do: a blank password sends nothing.
+      {:ok, copy} = Cardigann.copy(%{indexer | secrets: @secrets})
 
       # The other search's login lands while this one waits for the slot.
       hold = fn fun ->
@@ -1184,7 +1185,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
     @magnet "magnet:?xt=urn:btih:#{String.duplicate("ab", 20)}&dn=Movie"
     @details "https://t9.test/torrent/1"
 
-    defp t9_login!(login) do
+    defp t9_login!(login, secrets \\ @secrets) do
       definition =
         torrent9_like(fn definition ->
           definition
@@ -1199,7 +1200,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
           |> Map.put("login", login)
         end)
 
-      [indexer] = setup!([{"t9.yml", definition}], [{"t9.yml", torrent9_base(), @secrets}])
+      [indexer] = setup!([{"t9.yml", definition}], [{"t9.yml", torrent9_base(), secrets}])
       indexer
     end
 
@@ -1541,6 +1542,279 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
 
       assert_received {:flaresolverr, %{"cmd" => "request.get", "url" => "https://nyaa.test/"}}
       refute_received {:flaresolverr, _payload}
+    end
+  end
+
+  describe "a blank password (#1909)" do
+    defp search, do: Native.search_tv_query("frieren", categories: [5070])
+
+    defp state(indexer), do: Enum.find(IndexerState.list(@now), &(&1.id == indexer.id)).state
+
+    # Stores `secrets` as the indexer's secrets, as no save stores them: a key left out, or a
+    # value of blank space only, which a create replaces with the copy's default (empty text
+    # with none) and an edit leaves as stored.
+    defp seal!(indexer, secrets) do
+      {1, _} =
+        Repo.update_all(from(c in ConfiguredIndexer, where: c.id == ^indexer.id),
+          set: [secrets_ciphertext: Secrets.seal(indexer.id, secrets)]
+        )
+
+      :ok
+    end
+
+    # An indexer of `login` whose password is `password`: "" saved through the save path, `nil`
+    # left out of the secrets, any other value stored as it is.
+    defp blank_password!(login, password, edit \\ & &1)
+
+    defp blank_password!(login, "", edit),
+      do: login!(login, edit, %{"username" => "frieren", "password" => ""})
+
+    defp blank_password!(login, password, edit) do
+      indexer = login!(login, edit)
+      secrets = %{"username" => "frieren", "password" => password}
+      seal!(indexer, if(password, do: secrets, else: Map.delete(secrets, "password")))
+      indexer
+    end
+
+    defp password_saved!(indexer, secrets \\ %{"password" => @password}) do
+      assert {:ok, updated} =
+               Cinder.Indexers.update(nil, indexer.id, indexer.lock_version, %{}, secrets)
+
+      updated
+    end
+
+    # The status of an indexer whose login sent nothing for a blank password: rejected
+    # credentials, with no backoff.
+    defp password_missing?(indexer) do
+      status = status(indexer)
+
+      {status.credentials_rejected, status.credentials_rejected_by, status.backoff, status.level} ==
+        {true, :password_missing, :none, 0}
+    end
+
+    defp with_setting(definition, setting),
+      do: Map.update!(definition, "settings", &[setting | &1])
+
+    for method <- ["post", "get"],
+        {kind, password} <- [{"blank", ""}, {"left out", nil}, {"only blank space", " \t "}] do
+      test "a #{method} login whose password is #{kind} sends nothing twice; once the password is saved it logs in" do
+        indexer =
+          blank_password!(%{post_login() | "method" => unquote(method)}, unquote(password))
+
+        site()
+
+        for _search <- 1..2 do
+          assert {:error, {:no_indexer_answered, report}} = search()
+          assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
+        end
+
+        assert wire() == []
+        assert password_missing?(indexer)
+        assert state(indexer) == {:credentials_rejected, :password_missing}
+        assert IndexerState.needs_admin?(state(indexer))
+
+        # The positive control: the save raises `config_version`, which ends the rejection.
+        password_saved!(indexer)
+        assert {:ok, [_row], _report} = search()
+
+        assert [
+                 {"nyaa.test", _method, "/login.php", query, body},
+                 {"nyaa.test", "GET", "/", _, _}
+               ] =
+                 wire()
+
+        sent = Map.merge(URI.decode_query(query), URI.decode_query(body))
+        assert sent["password"] == @password
+      end
+    end
+
+    # A password left out of the secrets renders as the definition's default.
+    for {kind, default, sent} <- [
+          {"a blank default is a blank password", "", []},
+          {"a default of blank space only is a blank password", "  ", []},
+          {"a default that is not blank is sent", "pw-Default-7",
+           [{"POST", "/login.php"}, {"GET", "/"}]}
+        ] do
+      test "with the password left out, #{kind}" do
+        default = unquote(default)
+
+        with_default = fn definition ->
+          Map.update!(definition, "settings", fn settings ->
+            Enum.map(settings, fn
+              %{"name" => "password"} = setting -> Map.put(setting, "default", default)
+              setting -> setting
+            end)
+          end)
+        end
+
+        indexer = blank_password!(post_login(), nil, with_default)
+        site()
+        search()
+
+        sent = wire()
+
+        assert for({_host, method, path, _query, _body} <- sent, do: {method, path}) ==
+                 unquote(sent)
+
+        assert password_missing?(indexer) == (unquote(sent) == [])
+
+        for {_host, "POST", "/login.php", _query, body} <- sent,
+            do: assert(URI.decode_query(body)["password"] == default)
+      end
+    end
+
+    test "a blank username, a text setting, still logs in" do
+      indexer = login!(post_login(), & &1, %{"username" => "", "password" => @password})
+      site()
+
+      assert {:ok, [_row], _report} = search()
+
+      assert [{"nyaa.test", "POST", "/login.php", "", body}, {"nyaa.test", "GET", "/", _, _}] =
+               wire()
+
+      assert body == "username=&password=#{@password}&keeplogged=1"
+      refute status(indexer).credentials_rejected
+    end
+
+    test "a second password setting the login reads, blank, sends nothing" do
+      login =
+        post_login(%{
+          "inputs" =>
+            obj([
+              {"username", "{{ .Config.username }}"},
+              {"password", "{{ .Config.password }}"},
+              {"secure_pin", "{{ .Config.pin }}"}
+            ])
+        })
+
+      pin = &with_setting(&1, %{"name" => "pin", "type" => "password", "label" => "PIN"})
+      indexer = login!(login, pin, Map.put(@secrets, "pin", ""))
+      site()
+
+      assert {:error, {:no_indexer_answered, _report}} = search()
+      assert wire() == []
+      assert password_missing?(indexer)
+
+      # The positive control: with the PIN saved, the next search posts it.
+      password_saved!(indexer, %{"pin" => "4821"})
+      assert {:ok, [_row], _report} = search()
+
+      assert [{"nyaa.test", "POST", "/login.php", "", body}, {"nyaa.test", "GET", "/", _, _}] =
+               wire()
+
+      assert URI.decode_query(body)["secure_pin"] == "4821"
+    end
+
+    test "a password setting no login text reads is not checked, though its name starts another's" do
+      pass = &with_setting(&1, %{"name" => "pass", "type" => "password", "label" => "Pass"})
+      indexer = login!(post_login(), pass, Map.put(@secrets, "pass", ""))
+      site()
+
+      assert {:ok, [_row], _report} = search()
+
+      assert [{"nyaa.test", "POST", "/login.php", "", _}, {"nyaa.test", "GET", "/", _, _}] =
+               wire()
+
+      refute status(indexer).credentials_rejected
+    end
+
+    test "a password read only by login.headers is checked too" do
+      login =
+        post_login(%{
+          "inputs" => obj([{"username", "{{ .Config.username }}"}]),
+          "headers" => %{"X-Pass" => ["{{ .Config.password }}"]}
+        })
+
+      indexer = blank_password!(login, "")
+      site()
+
+      assert {:error, {:no_indexer_answered, _report}} = search()
+      assert wire() == []
+      assert password_missing?(indexer)
+
+      # The positive control: with the password saved, the login sends the header.
+      password_saved!(indexer)
+      assert {:ok, [_row], _report} = search()
+      assert_received {:cardigann_request, "nyaa.test", "/login.php", _query, headers}
+      assert {"x-pass", @password} in headers
+    end
+
+    test "a form login run as a Test answers :password_missing with no request" do
+      login = %{
+        "method" => "form",
+        "path" => "login.php",
+        "inputs" =>
+          obj([{"user_x", "{{ .Config.username }}"}, {"pass_x", "{{ .Config.password }}"}]),
+        "test" => %{"path" => "my.php", "selector" => ~s|a[href*="logout"]|}
+      }
+
+      indexer = blank_password!(login, "")
+      form_site(landing(), "/takelogin.php")
+
+      assert {:ok, %{outcome: :password_missing}} = Native.test_indexer(indexer.id)
+      assert wire() == []
+      assert password_missing?(indexer)
+      assert %{outcome: :password_missing} = IndexerStatus.last_test(status(indexer))
+
+      # The positive control: with the password saved, the Test logs in and passes.
+      password_saved!(indexer)
+      assert {:ok, %{outcome: :success}} = Native.test_indexer(indexer.id)
+
+      assert [
+               {"nyaa.test", "GET", "/login.php", "", ""},
+               {"nyaa.test", "POST", "/takelogin.php", "", body},
+               {"nyaa.test", "GET", "/", _, _}
+             ] = wire()
+
+      assert URI.decode_query(body)["pass_x"] == @password
+    end
+
+    test "a stored session is still used; a login sign under it sends no login" do
+      indexer = blank_password!(post_login(), "")
+      site()
+
+      stored!(indexer, "sid=s3ss10n")
+      assert {:ok, [_row], _report} = search()
+      assert [{"nyaa.test", "GET", "/", _, _}] = wire()
+
+      stored!(indexer, "sid=0ld")
+      assert {:error, {:no_indexer_answered, report}} = search()
+      assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
+      assert [{"nyaa.test", "GET", "/", _, _}] = wire()
+      assert password_missing?(indexer)
+    end
+
+    test "a grab with no stored session sends nothing and is :indexer_auth_failed" do
+      indexer = t9_login!(post_login(), %{"username" => "frieren", "password" => ""})
+      t9_site()
+
+      assert grab(indexer) == {:error, :indexer_auth_failed}
+      assert sent() == []
+      assert password_missing?(indexer)
+
+      # The next grab meets rejected credentials and sends nothing either.
+      assert grab(indexer) == {:error, :indexer_auth_failed}
+      assert sent() == []
+
+      # The positive control: with the password saved, the next grab logs in and grabs.
+      saved = password_saved!(indexer)
+      assert grab(saved) == {:magnet, @magnet}
+      assert [{"POST", "/login.php", "", _}, {"GET", "/torrent/1", "sid=s3ss10n", _}] = sent()
+    end
+
+    test "a grab under a stored session grabs; a login sign under it sends no login" do
+      indexer = t9_login!(post_login(), %{"username" => "frieren", "password" => ""})
+      t9_site()
+
+      jar = Jar.put_string(Jar.new(), URI.parse(torrent9_base()), "sid=s3ss10n")
+      assert IndexerCookies.store_login(indexer, jar, @now) == :written
+      assert grab(indexer) == {:magnet, @magnet}
+      assert [{"GET", "/torrent/1", "sid=s3ss10n", _}] = sent()
+
+      stored_t9!(indexer)
+      assert grab(indexer) == {:error, :indexer_auth_failed}
+      assert [{"GET", "/torrent/1", "sid=0ld", _}] = sent()
+      assert password_missing?(indexer)
     end
   end
 end

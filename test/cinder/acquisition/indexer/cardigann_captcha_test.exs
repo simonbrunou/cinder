@@ -63,9 +63,9 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
     )
   end
 
-  defp captcha!(login \\ captcha_login()) do
+  defp captcha!(login \\ captcha_login(), secrets \\ @secrets) do
     definition = nyaa_like(&(&1 |> private() |> Map.put("login", login)))
-    [indexer] = setup!([{"captcha.yml", definition}], [{"captcha.yml", nyaa_base(), @secrets}])
+    [indexer] = setup!([{"captcha.yml", definition}], [{"captcha.yml", nyaa_base(), secrets}])
     indexer
   end
 
@@ -605,6 +605,27 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
 
       assert {:ok, %{outcome: :captcha_expired}} = answered(one, token)
       assert paths() == []
+    end
+
+    test "with a blank password the load still runs, and the answered login sends nothing (#1909)" do
+      indexer = captcha!(captcha_login(), %{"username" => "frieren", "password" => ""})
+      answer_site()
+      token = loaded!(indexer)
+
+      assert {:ok, %{outcome: :password_missing}} = answered(indexer, token)
+      assert paths() == []
+      assert Repo.get(IndexerCaptchas, indexer.id) == nil
+      assert status(indexer).credentials_rejected_by == :password_missing
+
+      # The positive control: with the password saved, a new load's answer posts the login.
+      assert {:ok, _updated} =
+               Cinder.Indexers.update(nil, indexer.id, indexer.lock_version, %{}, %{
+                 "password" => @password
+               })
+
+      token = loaded!(indexer)
+      assert {:ok, %{outcome: :success}} = answered(indexer, token)
+      assert paths() == [{"POST", "/takelogin.php"}, {"GET", "/"}]
     end
 
     # A login header that renders a control character: the login fails before its first request.

@@ -31,6 +31,18 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Login do
     sets it), else the `cookie` setting, goes in the jar as fixed cookies (`seed/2`), sent on
     every request to a credential host.
 
+  ## A blank password (#1909)
+
+  Before the first request of a `post`, `get` or `form` login, `run/2` reads each setting of
+  type `password` that a text of the `login` block reads (`.Config.<name>`, matched as
+  `Query.reads_setting?/2` matches it). The block's texts are every string it holds, at any
+  depth: its paths, inputs, cookies, headers, selector inputs, `error` and `test` entries
+  included. When one of those settings is blank as the login would render it, the stored value
+  or else the definition's default (`Query.config_variables/2`) being nil or only blank space,
+  the login sends no request, the landing page and `simpleCaptcha` GET included, and answers
+  `{:unsent, {:rejected_credentials, :password_missing}}`. `load_captcha/2`, which sends no
+  credential, does not check.
+
   ## Requests
 
   Every request takes `Cinder.Acquisition.Indexer.Cardigann.Fetch.send_session/3`: the untrusted
@@ -126,17 +138,42 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Login do
   one waited; `:none` goes on; and optionally `request`, keys that replace the copy's request
   map's (a grab's resolver and plug). Answers `t:answer/0`, `{:fresh, session}`, `{:not_run,
   outcome}` when a hold did not run its step, `{:unsent, class}` when the login fails before
-  its first hold (a base URL or a header that does not render), or what the hold made of the
-  last step's answer.
+  its first hold (a blank password, as the moduledoc says, or a base URL or a header that does
+  not render), or what the hold made of the last step's answer.
   """
   @spec run(map(), map()) ::
           answer() | {:fresh, term()} | {:not_run, term()} | {:unsent, term()} | term()
   def run(copy, opts) do
-    case start(copy, opts) do
-      {:ok, state} -> steps(state, plan(method(copy.definition), copy, opts), opts)
+    with :ok <- password_given(copy),
+         {:ok, state} <- start(copy, opts) do
+      steps(state, plan(method(copy.definition), copy, opts), opts)
+    else
       {:error, class} -> {:unsent, class}
     end
   end
+
+  # The moduledoc's "A blank password" (#1909).
+  defp password_given(copy) do
+    texts = texts(copy.definition.login)
+    variables = Query.config_variables(copy.definition, copy.config)
+
+    missing? =
+      Enum.any?(copy.definition.settings || [], fn setting ->
+        setting.type == "password" and Query.reads_setting?(texts, setting.name) and
+          blank?(variables[".Config." <> setting.name])
+      end)
+
+    if missing?, do: {:error, {:rejected_credentials, :password_missing}}, else: :ok
+  end
+
+  defp blank?(value), do: not is_binary(value) or String.trim(value) == ""
+
+  # Every text the login block holds, at any depth: each string of its maps, lists and pairs.
+  defp texts(text) when is_binary(text), do: [text]
+  defp texts(%{} = map), do: map |> Map.values() |> texts()
+  defp texts(list) when is_list(list), do: Enum.flat_map(list, &texts/1)
+  defp texts(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> texts()
+  defp texts(_other), do: []
 
   # A `form` login that carries the admin's captcha answer (#1681) sends no landing page and
   # reads no fresh row: the load's session gives the page, taken inside the hold of the first

@@ -159,6 +159,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   - a refused login, or a login sign after this grab's login (any login sign of the `cookie`
     method), records `{:rejected_credentials, {:login_rejected, method}}` and answers
     `:indexer_auth_failed`, with nothing more recorded;
+  - a login that sends nothing for a blank password
+    (`Cinder.Acquisition.Indexer.Cardigann.Login`'s "A blank password", #1909) records
+    `{:rejected_credentials, :password_missing}` and answers `:indexer_auth_failed` too;
   - a login that fails otherwise records its class as a search's login does (#1654's ladder, a
     limit's backoff), and answers `{:indexer_limit, until}` for a limit, else
     `{:cardigann_grab, :login_failed}`, with nothing more recorded.

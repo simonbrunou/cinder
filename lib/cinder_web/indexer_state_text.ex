@@ -90,6 +90,10 @@ defmodule CinderWeb.IndexerStateText do
   def detail({:credentials_rejected, :captcha_required}, _now),
     do: gettext("Login needs a captcha: solve it in Settings")
 
+  # A Cardigann login that sent nothing for a blank password (#1909).
+  def detail({:credentials_rejected, :password_missing}, _now),
+    do: gettext("Password missing: enter it in Settings")
+
   def detail({:credentials_rejected, _by}, _now),
     do: gettext("API key rejected: update it in Settings")
 

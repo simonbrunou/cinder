@@ -261,6 +261,22 @@ defmodule CinderWeb.IndexerStateTextTest do
                  "Shows : Clé API refusée : mettez-la à jour dans les Paramètres"
     end
 
+    # #1909: a Cardigann login that sent nothing for a blank password, as its state and as a
+    # Test's outcome.
+    test "words a missing password in English and on the French page" do
+      words = fn ->
+        {IndexerStateText.detail({:credentials_rejected, :password_missing}, @now),
+         IndexerStateText.last_test(%{outcome: :password_missing, at: at(-3_600)}, @now)}
+      end
+
+      assert words.() ==
+               {"Password missing: enter it in Settings", "Last Test: Password missing at 11:00"}
+
+      assert Gettext.with_locale(CinderWeb.Gettext, "fr", words) ==
+               {"Mot de passe manquant : saisissez-le dans les Paramètres",
+                "Dernier test : Mot de passe manquant à 11:00"}
+    end
+
     test "words the JSON and XML failure reasons on the French page" do
       french =
         Gettext.with_locale(CinderWeb.Gettext, "fr", fn ->

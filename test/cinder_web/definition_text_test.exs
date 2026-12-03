@@ -56,14 +56,24 @@ defmodule CinderWeb.DefinitionTextTest do
     {:replaced_by, "newer.yml", @at}
   ]
 
-  # A refused Cardigann login (#1680) and one that met its image captcha (#1681): its state's
-  # detail and its Test outcome. The password methods share one text on purpose, as
-  # `IndexerStateText.detail/2` words them.
+  # A refused Cardigann login (#1680), one that met its image captcha (#1681) and one that sent
+  # nothing for a blank password (#1909): its state's detail and its Test outcome. The password
+  # methods share one text on purpose, as `IndexerStateText.detail/2` words them.
   @login_states for(
                   method <- [:post, :get, :form, :cookie],
                   do: {:credentials_rejected, {:login_rejected, method}}
-                ) ++ [{:credentials_rejected, :captcha_required}]
-  @login_outcomes [:login_rejected, :cookie_rejected, :captcha_required, :captcha_expired]
+                ) ++
+                  [
+                    {:credentials_rejected, :captcha_required},
+                    {:credentials_rejected, :password_missing}
+                  ]
+  @login_outcomes [
+    :login_rejected,
+    :cookie_rejected,
+    :captcha_required,
+    :captcha_expired,
+    :password_missing
+  ]
 
   # The Cardigann form's refusals, `{field, validation}` (`Cinder.Indexers`,
   # `Cinder.Indexers.CardigannSettings`).

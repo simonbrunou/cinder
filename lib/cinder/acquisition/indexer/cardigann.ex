@@ -60,8 +60,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann do
   a page: the session logs in once and sends the page once more, and a second sign is rejected
   credentials, `{:rejected_credentials, {:login_rejected, method}}`. Each login request holds
   the slot as a page does, the gate and the spacing included, and the login's answer is
-  recorded inside its hold. A refused login, or a login failure, ends the call as a request
-  failure does.
+  recorded inside its hold. A login whose password setting is blank sends nothing and is
+  rejected credentials, `{:rejected_credentials, :password_missing}` (`Login`'s "A blank
+  password", #1909). A refused login, or a login failure, ends the call as a request failure
+  does.
 
   ## The Test
 
@@ -225,12 +227,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann do
   end
 
   # Whether any of `texts`, a definition's templates, reads one of the secret settings.
-  defp referenced?(texts, secret_values) do
-    Enum.any?(Map.keys(secret_values), fn key ->
-      pattern = Regex.compile!("\\.Config\\." <> Regex.escape(key) <> "(?![A-Za-z0-9_-])")
-      Enum.any?(texts, &Regex.match?(pattern, &1))
-    end)
-  end
+  defp referenced?(texts, secret_values),
+    do: Enum.any?(Map.keys(secret_values), &Query.reads_setting?(texts, &1))
 
   defp search_texts(search) do
     paths =

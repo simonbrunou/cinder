@@ -33,8 +33,9 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     and the failure count stay; the limit is the last failure.
   - `{:rejected_credentials, by}`: credentials rejected by `by`, `{:code, code}`,
     `{:http_status, 401}` or a refused Cardigann login `{:login_rejected, method}` (#1680,
-    `method` one of `:post`, `:get`, `:form` and `:cookie`), or `:captcha_required`, a `form`
-    login whose landing page showed its image captcha with no answer (#1681);
+    `method` one of `:post`, `:get`, `:form` and `:cookie`), `:captcha_required`, a `form`
+    login whose landing page showed its image captcha with no answer (#1681), or
+    `:password_missing`, a login that sent nothing for a blank password (#1909);
     `:rejected_credentials` and a grab's
     `:indexer_auth_failed` (#1659) reject them with no code. No backoff starts or ends; the
     level and the failure count stay; it is the last failure.
@@ -106,12 +107,14 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     :login_rejected,
     :cookie_rejected,
     :captcha_required,
-    :captcha_expired | @failure_tags
+    :captcha_expired,
+    :password_missing | @failure_tags
   ]
   @partial_kinds [:regex_limit, :filter_output_cap]
   # A refused Cardigann login, by its method (#1680).
   @login_methods [:post, :get, :form, :cookie]
-  # A refused Cardigann login, by its method (#1680), and a login that met a captcha (#1681).
+  # A refused Cardigann login, by its method (#1680), a login that met a captcha (#1681), and a
+  # login that sent nothing for a blank password (#1909).
   @rejected_by [
     :code,
     :http_status,
@@ -119,7 +122,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     :login_get,
     :login_form,
     :login_cookie,
-    :captcha
+    :captcha,
+    :password_missing
   ]
   @test_fields [:last_test, :last_test_code, :last_test_at, :last_test_config_version]
 
@@ -272,6 +276,9 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
 
   defp step(status, {:rejected_credentials, :captcha_required}, now),
     do: reject(status, :captcha, nil, now)
+
+  defp step(status, {:rejected_credentials, :password_missing}, now),
+    do: reject(status, :password_missing, nil, now)
 
   defp step(status, tag, now) when tag in [:rejected_credentials, :indexer_auth_failed],
     do: reject(status, nil, nil, now)
@@ -431,6 +438,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
   defp test_outcome({:limit, _wait}), do: :limit
   defp test_outcome({:rejected_credentials, {:login_rejected, :cookie}}), do: :cookie_rejected
   defp test_outcome({:rejected_credentials, :captcha_required}), do: :captcha_required
+  defp test_outcome({:rejected_credentials, :password_missing}), do: :password_missing
   defp test_outcome(:captcha_expired), do: :captcha_expired
 
   defp test_outcome({:rejected_credentials, {:login_rejected, method}})
