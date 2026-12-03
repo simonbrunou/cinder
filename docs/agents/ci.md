@@ -234,7 +234,9 @@ Calls below use the token and `$API` from [issue-tracker.md](issue-tracker.md).
      wall-clock bound on the loaded runner.
 - **Wall-clock tests.** When a test's match on its result already tells the expected ending
   from a competing deadline, put its elapsed bound well under that deadline, not at a guess
-  at runner lag. `libre_translate_test.exs`'s 5.2 s bound failed eight CI attempts on #1441,
+  at runner lag. Before you write a comment beside such a bound, run the wall-clock cases of
+  the test-comment bullet in [workflow.md](workflow.md) "Tool claims".
+  `libre_translate_test.exs`'s 5.2 s bound failed eight CI attempts on #1441,
   #1487 and `main` 5c24752f (#1443) until #1504 raised it to 30 s ([testing.md](testing.md),
   the `Cinder.Test.SilentServer` bullet). #637 (for #636) widened the subprocess bounds that
   raced process startup on the runner to 1 s. `Cinder.HTTPPolicyTest` "cancels a request

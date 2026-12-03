@@ -133,7 +133,11 @@ These bind a sentence in any doc, moduledoc, comment, test name or changelog fra
   at a deadline, a caller that waits past the deadline, one that returns without the kill, and a
   deadline that never fires. For a loaded runner, the cases are the places a stall or a lost
   signal can land: before the stub reports, after it, in the caller past its deadline, and a
-  release that never arrives. A different assertion can catch each case. On #1511 (PR #1577) "a
+  release that never arrives. For a wall-clock bound, the cases are the places a late deadline
+  can land: early enough that the call still ends under the bound, so the test passes, late
+  enough that the call ends past the bound but before the competing deadline, and past the
+  competing deadline.
+  A different assertion can catch each case. On #1511 (PR #1577) "a
   deadline that never cancels fails the match and the bound" held in no case: with the caller
   waiting past its deadline only the elapsed bound failed, since the task's own deadline check
   still returned `:request_timeout`, and with its kill removed only `refute Process.alive?/1`
@@ -143,7 +147,9 @@ These bind a sentence in any doc, moduledoc, comment, test name or changelog fra
   callers let the task's own elapsed check end the call, a caller stalled past the await exited
   `Task.await_many`, and a request stalled before its stub failed a 10 s `assert_receive`. A
   Standards review and a re-check found them one place at a time, about 10 minutes from the
-  first finding to the last hunk check.
+  first finding to the last hunk check. On #1995 (PR #2037) the first comment beside a 20 s
+  bound said only the bound fails a late deadline: a deadline 8 s late passed, and one 35 s
+  late failed the result match first. A Standards review and a re-check reworded it.
 - A sentence that names a role several modules play, such as "the import" or "a search", holds
   for each module playing it and each input form it takes. Before you write it, list the modules
   with `rg` for the function the sentence names and its callers, and the input forms each caller's
