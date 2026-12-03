@@ -272,8 +272,10 @@ defmodule Cinder.HTTPPolicy do
 
   A request has two time budgets. Req's `receive_timeout` bounds each wait for the server's next
   chunk, and Finch applies it per chunk. The total deadline bounds the whole request and ends it
-  with `{:error, :request_timeout}`. The deadline here is the longer of 60 s and the request's own
-  integer `receive_timeout`:
+  with `{:error, :request_timeout}`. It starts once the caller lets the request task run, after
+  the `[:cinder, :http, :request_task]` handlers have run in the caller, so a stall in those
+  handlers does not count against it. The deadline here is the longer of 60 s and the request's
+  own integer `receive_timeout`:
 
   - A receive_timeout past 60 s is the deadline, up to 4,294,967,295 ms, the largest timeout
     Erlang accepts. So a client sets one value and gets both. A
