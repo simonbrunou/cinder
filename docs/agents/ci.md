@@ -68,7 +68,13 @@ JS needs, follow the `container` job on the host with these changes:
    `CINDER_SMOKE_BASE_URL=http://127.0.0.1:<port>` for a free `<port>`, and
    `CINDER_SMOKE_CONTAINER=<name>`. The boot below reads `CINDER_SMOKE_BOOTSTRAP_TOKEN`. Leave
    `CINDER_SMOKE_BROWSER_CHANNEL` unset: CI runs Playwright's bundled Chromium (#842).
-2. `docker build -t cinder:<tag> .`
+2. `docker build -t cinder:<tag> .` The Dockerfile copies no `.github/`, and the job runs the
+   browser scripts from the checkout. So an image built from a commit's parent still serves a
+   commit that changes only `.github/scripts/`. To show that two builds made one image, compare
+   the `exporting manifest sha256:` digest of their build logs. On sbrn's containerd image store,
+   the `exporting manifest list` digest is the `docker image inspect` Id, and a new attestation
+   manifest changes it: on #1826 a rebuild with every step `CACHED` got a new attestation
+   manifest, a new Id and the same manifest digest.
 3. `docker rm --force <name>`, since the job boots a fresh container for each run. Then run the
    "Boot a fresh instance" step's `docker run` with `--name <name>`, image `cinder:<tag>`, and
    `-p 127.0.0.1:<port>:4000` in place of `--network "container:$(hostname)"`, which joins the
