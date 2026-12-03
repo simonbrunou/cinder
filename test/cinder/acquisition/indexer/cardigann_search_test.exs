@@ -921,6 +921,13 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
     end
   end
 
+  # The Nyaa-shaped definition with its `title` field replaced by `spec`.
+  defp with_title(spec) do
+    &update_in(&1, ["search", "fields"], fn %{values: values} ->
+      obj(List.keyreplace(values, "title", 0, {"title", spec}))
+    end)
+  end
+
   # A field's text, or its whole spec.
   defp spec(%{} = spec), do: spec
   defp spec(text), do: %{"text" => text}
@@ -930,38 +937,21 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
   @backtracks String.duplicate("a", 30) <> "!"
 
   defp limit_title(definition) do
-    update_in(definition, ["search", "fields"], fn %{values: values} ->
-      obj(
-        List.keyreplace(
-          values,
-          "title",
-          0,
-          {"title",
-           %{
-             "text" => "{{ .Result.title_default }}",
-             "filters" => [%{"name" => "re_replace", "args" => [@limit_pattern, "x"]}]
-           }}
-        )
-      )
-    end)
+    with_title(%{
+      "text" => "{{ .Result.title_default }}",
+      "filters" => [%{"name" => "re_replace", "args" => [@limit_pattern, "x"]}]
+    }).(definition)
   end
 
   # A filter that turns each Z into 2,000 bytes: `@cap_input`'s 40 Zs pass the 65,536-byte cap.
   @cap_filter %{"name" => "re_replace", "args" => ["Z", String.duplicate("x", 2_000)]}
   @cap_input String.duplicate("Z", 40)
 
-  defp cap_title(definition) do
-    update_in(definition, ["search", "fields"], fn %{values: values} ->
-      obj(
-        List.keyreplace(
-          values,
-          "title",
-          0,
-          {"title", %{"text" => "{{ .Result.title_default }}", "filters" => [@cap_filter]}}
-        )
+  defp cap_title(definition),
+    do:
+      with_title(%{"text" => "{{ .Result.title_default }}", "filters" => [@cap_filter]}).(
+        definition
       )
-    end)
-  end
 
   defp status(indexer), do: IndexerStatus.read([indexer])[indexer.id]
 
@@ -1387,6 +1377,58 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
       route(%{"nyaa.test" => fn _conn, _query -> padded.(2_097_153) end})
       assert {[], outcomes} = search_answer(Native.search_tv_query("frieren", categories: [5070]))
       assert outcomes == %{indexer.id => {:failed, :too_large}}
+    end
+  end
+
+  @a_to_b %{"name" => "re_replace", "args" => ["a", "b"]}
+
+  # The titles of the rows one search answers for a definition whose title is `spec`.
+  defp titles(spec) do
+    indexer = nyaa!(with_title(spec))
+    route(%{"nyaa.test" => fn _conn, _query -> nyaa_page(frieren()) end})
+    {rows, outcomes} = search_answer(Native.search_tv_query("frieren", categories: [5070]))
+    assert outcomes == %{indexer.id => :asked}
+    Enum.map(rows, & &1.title)
+  end
+
+  describe "a field's filters and its default (#1837)" do
+    test "an optional field with no value takes its default as it is, with no filter run on it" do
+      spec = %{
+        "selector" => "td.none",
+        "optional" => "true",
+        "default" => "aaa",
+        "filters" => [@a_to_b]
+      }
+
+      assert titles(spec) == ["aaa"]
+    end
+
+    test "an optional field whose value filters to blank takes its default" do
+      spec = %{
+        "text" => "{{ .Result.title_default }}",
+        "optional" => "true",
+        "default" => "kept",
+        "filters" => [%{"name" => "re_replace", "args" => [".+", ""]}]
+      }
+
+      assert titles(spec) == ["kept"]
+    end
+
+    test "an optional field with a value runs its filters on it and takes no default" do
+      spec = %{"text" => "aaa", "optional" => "true", "default" => "zzz", "filters" => [@a_to_b]}
+      assert titles(spec) == ["bbb"]
+    end
+
+    test "an optional field whose filter fails takes no default" do
+      # `split` on an index outside the parts fails, where Prowlarr's `split` throws.
+      spec = %{
+        "text" => "a/b",
+        "optional" => "true",
+        "default" => "kept",
+        "filters" => [%{"name" => "split", "args" => ["/", "5"]}]
+      }
+
+      assert titles(spec) == []
     end
   end
 

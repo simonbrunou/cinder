@@ -59,17 +59,19 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   1. the value: a `text` field's template rendered; else the worker's value, trimmed, or for a
      `case` field the first matching key's value rendered as a template;
-  2. an `optional` field with a blank value takes its `default` rendered; a blank default leaves
-     `.Result.<name>` nil and skips the filters;
-  3. the field's filters (`Cinder.Acquisition.Indexer.Cardigann.Filters`, in the definition's
-     charset). The issue orders the
-     default before the filters; Prowlarr filters the selector's value and leaves the default
-     unfiltered.
+  2. the field's filters (`Cinder.Acquisition.Indexer.Cardigann.Filters`, in the definition's
+     charset) on that value;
+  3. an `optional` field whose filtered value is blank, or that has no value, takes its
+     `default` rendered, as it is, with no filter run on it (#1837); a blank default leaves
+     `.Result.<name>` nil. Prowlarr's `CardigannParser` runs the filters and the default in this
+     order on HTML, XML and JSON rows.
 
-  A field with no value (a selector that matched nothing, a `case` that matched no key) or whose
-  template or filter fails leaves `.Result.<name>` nil and the row goes on, as Prowlarr's parser
-  does. A regex limit or the filter-chain cap in a field drops the row and marks the page
-  partial with that kind. `.Result.<name>` holds the field's text after its filters.
+  A field with no value (a selector that matched nothing, a `case` that matched no key) runs no
+  filter. One that is not `optional` leaves `.Result.<name>` nil and the row goes on. A field
+  whose template or filter fails leaves `.Result.<name>` nil and takes no default, and the row
+  goes on. A regex limit or the filter-chain cap in a field's template, filters or default drops
+  the row and marks the page partial with that kind, unless an earlier row marked it already.
+  `.Result.<name>` holds the field's text after its filters, or its default.
 
   ## Row filter and row
 
@@ -588,8 +590,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   # `{:ok, value}`, value nil for a field that failed or stayed blank, or `{:dropped, kind}`.
   defp field_value(field, worker_value, vars, now, charset) do
     with {:ok, raw} <- found(field, raw(field, worker_value, vars, now)),
-         {:ok, value} <- defaulted(field, raw, vars, now) do
-      filtered(field, value, vars, now, charset)
+         {:ok, value} <- filtered(field, raw, vars, now, charset) do
+      defaulted(field, value, vars, now)
     else
       :none -> {:ok, nil}
       {:dropped, kind} -> {:dropped, kind}
@@ -610,8 +612,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   defp raw(_field, _value, _vars, _now), do: :missing
 
   # A selector that matched nothing, or a `case` with no key that matched: an optional field
-  # goes on blank to its default, any other fails, as Prowlarr's `HandleSelector` throws.
-  defp found(%{optional: true}, :missing), do: {:ok, ""}
+  # goes on to its default with no value and no filter run, any other fails, as Prowlarr's
+  # `HandleSelector` returns null for the first and throws for the second.
+  defp found(%{optional: true}, :missing), do: {:ok, nil}
   defp found(_field, :missing), do: :none
   defp found(_field, raw), do: raw
 
@@ -624,29 +627,37 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     end
   end
 
-  defp defaulted(%{optional: true} = field, raw, vars, now) do
+  # An optional field whose filtered value is missing or blank takes its `default` rendered, as
+  # it is: Prowlarr's `CardigannParser` runs no filter on it. A blank default, or one whose
+  # template fails, reads nil; a limit in its template drops the row.
+  defp defaulted(%{optional: true} = field, value, vars, now) do
     cond do
-      not blank?(raw) ->
-        {:ok, raw}
+      not blank?(value) ->
+        {:ok, value}
 
       field.default == nil ->
-        :none
+        {:ok, nil}
 
       true ->
         field.default |> template(vars, now) |> rendered_default()
     end
   end
 
-  defp defaulted(_field, raw, _vars, _now), do: {:ok, raw}
+  defp defaulted(_field, value, _vars, _now), do: {:ok, value}
 
-  defp rendered_default({:ok, default}), do: if(blank?(default), do: :none, else: {:ok, default})
-  defp rendered_default(other), do: other
+  defp rendered_default({:ok, default}), do: {:ok, if(not blank?(default), do: default)}
+  defp rendered_default(:none), do: {:ok, nil}
+  defp rendered_default({:dropped, kind}), do: {:dropped, kind}
+
+  # A filter that fails gives `:none`, so an optional field takes no default after it, as
+  # Prowlarr's `catch` sets the field null. A limit in a filter drops the row.
+  defp filtered(_field, nil, _vars, _now, _charset), do: {:ok, nil}
 
   defp filtered(field, value, vars, now, charset) do
     case Filters.apply(value, field.filters || [], vars, now, encoding: charset) do
       {:ok, filtered} -> {:ok, filtered}
       {:error, kind} when kind in [:regex_limit, :filter_output_cap] -> {:dropped, kind}
-      {:error, _reason} -> {:ok, nil}
+      {:error, _reason} -> :none
     end
   end
 
