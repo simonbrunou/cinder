@@ -197,8 +197,9 @@ Calls below use the token and `$API` from [issue-tracker.md](issue-tracker.md).
      three other causes of a red test: **Shared state**, **CI runs the suite as root** and
      **Line cap**. When the test touches the diff, the failure is the diff's to fix. When one of
      those three causes fits, handle it as that bullet says. Either way, the failure is not a
-     flake, so skip the re-run. On a PR, also check whether `main` already fixed the test, as
-     the second bullet below says.
+     flake, so skip the re-run. The last bullet below is the one exception, for a test the diff
+     touches. On a PR, also check whether `main` already fixed the test, as the second bullet
+     below says.
      - On a PR, the diff is the PR's own. A red on `origin/main`'s head on the same test is no
        reason to skip the re-run, since the re-run tells a flake from **Broken `main`**.
      - On a PR, check whether `main` already fixed the failing test. Run `git fetch origin` and
@@ -222,6 +223,18 @@ Calls below use the token and `$API` from [issue-tracker.md](issue-tracker.md).
        `dependency-audit` job failed is the last green when its `test` passed, and a `failure`
        that reads `Has been cancelled` is not green. A skipped re-run leaves the run red for the
        search and the issue that AGENTS.md "Merge authority" asks for.
+     - A test the diff touches can still fail on the runner's load alone: on ExUnit's 60 s test
+       timeout, in a partition where a test outside the diff failed on the same timeout. Run
+       `origin/main`'s copy of the test with a sleep in each of its tasks, long enough to pass
+       60 s in all. When it fails with the same `test timed out after 60000ms`, the timeout
+       needs no diff, though the diff can still slow the test. Then ask whoever launched the
+       thread (the orchestrator in a child thread, the user otherwise) for the one re-run, with
+       the slowed run's output and the other test's failure line. A green re-run meets the
+       green CI of AGENTS.md "Merge authority". A re-run that fails that test again makes the
+       failure the diff's to fix, and one that fails only other tests goes on as "Re-running CI"
+       says. On #1806 (PR #2063), run 2106 timed out the `LoaderTest` sweep the diff touched and
+       the `ReqStubSleepTest` fence in one partition. `main`'s copy, each task sleeping 4 s,
+       failed the same way, and the re-run the orchestrator allowed went green.
   2. Re-run the job once, as "Re-running CI" says. Only the re-run can supply the green run: a
      green re-run of the identical tree (the same SHA, or an empty commit on it) makes the
      failure a flake, even when `CI / test (push)` on `origin/main`'s head failed the same test.
