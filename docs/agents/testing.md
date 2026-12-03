@@ -944,7 +944,14 @@
   "a deadline a loaded host cannot miss", copied from this bullet into a test comment, as a
   claim no run backs: a fix commit and a re-check. A refusal meant to come at once runs under
   that same deadline, with an `elapsed` assert below half of it (1 s and 10 s), so a refusal
-  that waited the deadline out fails it. On #1118 a healthy library root ran under the same 300
+  that waited the deadline out fails it. That assert is for a refusal whose result matches the
+  deadline's own, as `BoundedWalkTest`'s refused walk returns `{:error, :timeout}` like a stuck
+  one. When the test's match on its result already tells the expected ending from the deadline,
+  the test needs no `elapsed` assert: `Cinder.Download.Client.FetchErrorTest`'s Mint refusal
+  matches `:invalid_request_target`, and its connect and response waits each end in
+  `%Req.TransportError{reason: :timeout}`. On #1882 (PR #2070) a Standards review asked that
+  test for the assert; the author dropped it, since the match already does its job, and the
+  re-check agreed. On #1118 a healthy library root ran under the same 300
   ms as the wedged one, missed it on the loaded runner and turned `main` red: 43 minutes from
   the red run to the fix's merge. On #1512, in full local runs at load 60 to 64 on 16 CPUs,
   `BoundedWalkTest` missed its old 10 s deadline once and its guards' 5 s defaults three times.
