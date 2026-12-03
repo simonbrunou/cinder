@@ -19,6 +19,7 @@ defmodule Cinder.CardigannFixtures do
 
   import ExUnit.Assertions
 
+  alias Cinder.Acquisition.Indexer.Cardigann.Fetch
   alias Cinder.DefinitionFixtures
   alias Cinder.Indexers.Definitions.LoadCheck
 
@@ -450,6 +451,36 @@ defmodule Cinder.CardigannFixtures do
     </channel>
     </rss>
     """
+  end
+
+  @doc """
+  An RSS feed for `rss_like/1` that fills `Cinder.Acquisition.Indexer.Cardigann.Fetch.max_bytes/0`
+  (#1870): items of about 220 bytes, each a `title`, `link`, `pubDate`, an `enclosure` with `url`
+  and `length`, and a `torznab:attr` seeders count. With `:plain`, 9,461 titles read
+  `Dune.2021.1080p-G<n>`; with `:bold`, 9,132 titles each hold one `<b>x</b>`
+  (`Dune.2021.<b>x</b>1080p-G<n>`), one more element per item.
+  """
+  def capped_rss_feed(kind) when kind in [:plain, :bold] do
+    head = ~s(<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>\n)
+    tail = "</channel></rss>\n"
+    bold = if kind == :bold, do: "<b>x</b>", else: ""
+
+    1
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(fn i ->
+      ~s(<item><title>Dune.2021.#{bold}1080p-G#{i}</title><link>https://t/#{i}</link>) <>
+        ~s(<pubDate>Wed, 25 Nov 2026 10:30:00 +0000</pubDate>) <>
+        ~s(<enclosure url="https://t/#{i}.t" length="8589934592"/>) <>
+        ~s(<torznab:attr name="seeders" value="4"/></item>\n)
+    end)
+    |> Enum.reduce_while({[], byte_size(head) + byte_size(tail)}, fn item, {items, size} ->
+      size = size + byte_size(item)
+
+      if size > Fetch.max_bytes(),
+        do: {:halt, {items, size}},
+        else: {:cont, {[item | items], size}}
+    end)
+    |> then(fn {items, _size} -> IO.iodata_to_binary([head, Enum.reverse(items), tail]) end)
   end
 
   @doc """

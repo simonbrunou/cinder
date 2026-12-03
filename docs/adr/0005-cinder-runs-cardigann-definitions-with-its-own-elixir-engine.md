@@ -10,7 +10,10 @@ Cinder writes its own engine in Elixir. It covers the whole Cardigann schema tha
 reads: v11, and v12 for a definition that has moved to it. Cinder builds it in slices: Nyaa.si
 and Torrent9 first, then the rest of the public feature set, then logins, then captcha, then
 FlareSolverr (#1615). Its parsers are `yaml_elixir` (moved to runtime), `lazy_html` for HTML,
-`saxy` with Floki's matcher for XML, and `jason` with a small path walker for JSON. Regexes
+`saxy` with a selector matcher of Cinder's own for XML (Floki's until #1870, whose `HTMLTree`
+could pass the search's heap cap on a 2 MiB feed of about 9,000 items), and `jason` with a
+small path walker for
+JSON. Regexes
 run on `:re` behind a .NET translation layer. Templates, .NET date formats and legacy charsets
 are code of Cinder's own.
 

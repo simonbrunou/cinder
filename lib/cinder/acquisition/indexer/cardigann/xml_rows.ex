@@ -13,16 +13,18 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
      declaration. Saxy then expands only character references and the five predefined entities
      (`&amp;` and its kin), and keeps any other reference as its text;
   2. the page is already text in the definition's charset, so an `encoding` the XML declaration
-     names is read as UTF-8, as AngleSharp ignores it in a string; then `Saxy.SimpleForm` parses
-     the body, and a body it refuses is `{:error, :invalid_xml}`;
+     names is read as UTF-8, as AngleSharp ignores it in a string; then
+     `Cinder.Acquisition.Indexer.Cardigann.XmlTree.parse/1` reads the body's Saxy events into its
+     numbered elements, and a body Saxy refuses is `{:error, :invalid_xml}`;
   3. the rows selector and each field's selector and `case` keys are rendered with the search
      variables and pass `Cinder.Acquisition.Indexer.Cardigann.XmlSelector.compile/2`; a template
      that does not render, or a rendering the gate refuses, is `{:error, :definition_error}`;
-  4. Floki's selector engine runs each once on the whole tree, where every element carries its
-     pre-order number, an element's name is matched by its local part (`attr` for
-     `torznab:attr`, as a CSS type selector reads an XML element), and every element whose text
-     content holds a `:contains` needle carries its marker. Element names keep their case
-     (`pubDate`);
+  4. `XmlTree.select/3` runs each once on all the elements, where an element's name is matched
+     by its local part (`attr` for `torznab:attr`, as a CSS type selector reads an XML element)
+     and its case (`pubDate`), and a `:contains` marker matches each element whose text content
+     holds its needle. No Floki call runs (#1870): Floki's `HTMLTree` for a selector such as
+     `rss > channel > item` could pass the search's heap cap on a 2 MiB feed of about 9,000
+     items;
   5. the rows are the rows selector's matches in document order, at most
      `Cinder.Acquisition.Indexer.Newznab.Items.max_rows/0`. A field selector reads the row itself
      when it matches, else the row's first matching descendant: its `attribute`, nil when the
@@ -30,10 +32,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
      `case` gives `{:case, key}` for the first key that matches the field's element or one of its
      descendants, and nil when none does, as an HTML field does.
 
-  Every marker and number attribute name holds a random token, so a page cannot write one.
+  Every marker name holds a random token, so a page cannot write one.
   """
 
-  alias Cinder.Acquisition.Indexer.Cardigann.{Template, XmlSelector}
+  alias Cinder.Acquisition.Indexer.Cardigann.{Template, XmlSelector, XmlTree}
   alias Cinder.Acquisition.Indexer.Newznab.Items
 
   @type values :: [%{String.t() => String.t() | {:case, String.t()} | nil}]
@@ -51,10 +53,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
     token = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
     with :ok <- no_declaration(text),
-         {:ok, root} <- parse(text),
+         {:ok, tree} <- parse(text),
          {:ok, plan} <- plan(definition, variables, now, token) do
-      {tree, ends} = annotate(root, plan.marks, token)
-      {:ok, rows(tree, ends, plan, token)}
+      {:ok, rows(tree, plan)}
     end
   end
 
@@ -67,9 +68,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
   defp parse(text) do
     text = Regex.replace(@prolog, text, "\\1\\2UTF-8\\2", global: false)
 
-    case Saxy.SimpleForm.parse_string(text, expand_entity: :keep) do
-      {:ok, {_name, _attributes, _children} = root} -> {:ok, root}
-      _error -> {:error, :invalid_xml}
+    case XmlTree.parse(text) do
+      {:ok, tree} -> {:ok, tree}
+      :error -> {:error, :invalid_xml}
     end
   rescue
     _exception -> {:error, :invalid_xml}
@@ -153,8 +154,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
 
   defp compiled(selector, token) do
     case XmlSelector.compile(selector, token) do
-      {:ok, %{whole: whole, needles: needles}} ->
-        {:ok, %{whole: whole, needles: needles, token: token}}
+      {:ok, %{needles: needles, selectors: selectors}} ->
+        {:ok, %{needles: needles, selectors: selectors, token: token}}
 
       {:error, _code} ->
         {:error, :definition_error}
@@ -162,178 +163,57 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
   end
 
   defp marker(token, n), do: "cinder-#{token}-c#{n}"
-  defp id_attribute(token), do: "cinder-#{token}-id"
-
-  # --- the tree ---
-
-  # Each element gets its pre-order number and the markers its text content earns, and its name
-  # becomes its local part. Answers the tree and each number's last descendant number.
-  #
-  # An element's text content is a run of the page's text nodes in document order, so one pass
-  # records each element's run as a range of that whole text, and an element earns a needle's
-  # marker when an occurrence of the needle lies inside its range. This pass copies no text per
-  # level. Floki's selector runs after it still cost more on a deep page (#1870).
-  defp annotate(root, marks, token) do
-    {tree, state} =
-      number(root, id_attribute(token), %{id: 0, offset: 0, texts: [], ends: %{}, ranges: %{}})
-
-    if marks == [] do
-      {tree, state.ends}
-    else
-      text = IO.iodata_to_binary(state.texts)
-
-      found =
-        for {marker, needle} <- marks, do: {marker, byte_size(needle), occurrences(text, needle)}
-
-      {mark(tree, id_attribute(token), found, state.ranges), state.ends}
-    end
-  end
-
-  defp number({name, attributes, children}, id_attribute, state) do
-    id = state.id
-    start = state.offset
-
-    {kids, state} =
-      Enum.map_reduce(children, %{state | id: id + 1}, fn
-        child, state when is_binary(child) ->
-          {child, %{state | offset: state.offset + byte_size(child), texts: [state.texts, child]}}
-
-        child, state ->
-          number(child, id_attribute, state)
-      end)
-
-    state = %{
-      state
-      | ends: Map.put(state.ends, id, state.id - 1),
-        ranges: Map.put(state.ranges, id, {start, state.offset})
-    }
-
-    {{local(name), [{id_attribute, Integer.to_string(id)} | attributes], kids}, state}
-  end
-
-  # Where each occurrence of `needle` starts, overlapping ones included, as a sorted tuple. An
-  # empty needle needs none: it occurs in every element, as AngleSharp's `:contains("")` matches
-  # every one.
-  defp occurrences(_text, ""), do: {}
-  defp occurrences(text, needle), do: text |> occurrences(needle, 0, []) |> List.to_tuple()
-
-  defp occurrences(text, needle, from, acc) do
-    case :binary.match(text, needle, scope: {from, byte_size(text) - from}) do
-      {at, _size} -> occurrences(text, needle, at + 1, [at | acc])
-      :nomatch -> Enum.reverse(acc)
-    end
-  end
-
-  defp mark(
-         {name, [{id_attribute, id_text} | _] = attributes, children},
-         id_attribute,
-         found,
-         ranges
-       ) do
-    {start, stop} = Map.fetch!(ranges, String.to_integer(id_text))
-
-    earned =
-      for {marker, size, starts} <- found, holds?(starts, size, start, stop), do: {marker, ""}
-
-    kids = Enum.map(children, &mark(&1, id_attribute, found, ranges))
-    {name, attributes ++ earned, kids}
-  end
-
-  defp mark(text, _id_attribute, _found, _ranges) when is_binary(text), do: text
-
-  defp holds?(_starts, 0, _start, _stop), do: true
-
-  defp holds?(starts, size, start, stop) do
-    at = first_at_least(starts, start, 0, tuple_size(starts))
-    at != nil and at + size <= stop
-  end
-
-  # The smallest value of the sorted tuple `values` that is at least `floor`, or nil.
-  defp first_at_least(values, floor, low, high) when low < high do
-    mid = div(low + high, 2)
-
-    if elem(values, mid) >= floor,
-      do: first_at_least(values, floor, low, mid),
-      else: first_at_least(values, floor, mid + 1, high)
-  end
-
-  defp first_at_least(values, _floor, low, _high) when low < tuple_size(values),
-    do: elem(values, low)
-
-  defp first_at_least(_values, _floor, _low, _high), do: nil
-
-  defp local(name) do
-    case String.split(name, ":") do
-      [_one] -> name
-      parts -> List.last(parts)
-    end
-  end
 
   # --- the rows ---
 
-  defp rows(tree, ends, plan, token) do
-    id_attribute = id_attribute(token)
-    matched = matches(tree, plan.rows, id_attribute)
-    fields = Enum.map(plan.fields, &with_matches(&1, tree, id_attribute))
+  defp rows(tree, plan) do
+    marks = XmlTree.marks(tree, plan.marks)
+    matched = matches(tree, plan.rows, marks)
+    fields = Enum.map(plan.fields, &with_matches(&1, tree, marks))
 
-    matched.ids
+    matched
     |> Tuple.to_list()
     |> Enum.take(Items.max_rows())
-    |> Enum.map(fn row ->
-      Map.new(fields, fn field -> {field.name, value(field, row, ends, matched.nodes)} end)
-    end)
+    |> Enum.map(fn row -> Map.new(fields, &{&1.name, value(&1, row, tree)}) end)
   end
 
-  defp with_matches(%{selector: nil} = field, _tree, _id_attribute),
-    do: Map.put(field, :found, nil)
+  defp with_matches(%{selector: nil} = field, _tree, _marks), do: Map.put(field, :found, nil)
 
-  defp with_matches(field, tree, id_attribute) do
+  defp with_matches(field, tree, marks) do
     field
-    |> Map.put(:found, matches(tree, field.selector, id_attribute))
-    |> Map.put(:case_found, Enum.map(field.cases, &matches(tree, &1, id_attribute)))
-    |> Map.put(:remove_found, Enum.map(field.removes, &matches(tree, &1, id_attribute)))
+    |> Map.put(:found, matches(tree, field.selector, marks))
+    |> Map.put(:case_found, Enum.map(field.cases, &matches(tree, &1, marks)))
+    |> Map.put(:remove_found, Enum.map(field.removes, &matches(tree, &1, marks)))
   end
 
-  # One selector's matches: their numbers in document order and each number's element.
-  defp matches(tree, %{whole: whole}, id_attribute) do
-    nodes =
-      tree
-      |> Floki.find(whole)
-      |> Map.new(fn {_name, attributes, _children} = node ->
-        {String.to_integer(:proplists.get_value(id_attribute, attributes)), node}
-      end)
+  # One selector's matches: their numbers in document order, as a tuple.
+  defp matches(tree, %{selectors: selectors}, marks), do: XmlTree.select(tree, selectors, marks)
 
-    %{ids: nodes |> Map.keys() |> Enum.sort() |> List.to_tuple(), nodes: nodes}
-  end
+  defp value(%{found: nil}, _row, _tree), do: nil
 
-  defp value(%{found: nil}, _row, _ends, _row_nodes), do: nil
-
-  defp value(field, row, ends, _row_nodes) do
-    case within(field.found, row, Map.fetch!(ends, row)) do
+  defp value(field, row, tree) do
+    case within(field.found, row, XmlTree.last(tree, row)) do
       nil -> nil
-      id when field.keys != [] -> case_key(field, id, Map.fetch!(ends, id))
-      id -> read(Map.fetch!(field.found.nodes, id), field.attribute, removed(field, id, ends))
+      id when field.keys != [] -> case_key(field, id, XmlTree.last(tree, id))
+      id -> read(tree, id, field.attribute, removed(field, id, tree))
     end
   end
 
   # `remove` (#1679): the numbers of the element's descendants a `remove` selector matches,
   # whose text its text content then leaves out; the element itself stays.
-  defp removed(%{remove_found: []}, _id, _ends), do: MapSet.new()
+  defp removed(%{remove_found: []}, _id, _tree), do: []
 
-  defp removed(field, id, ends) do
-    last = Map.fetch!(ends, id)
+  defp removed(field, id, tree) do
+    last = XmlTree.last(tree, id)
 
     for found <- field.remove_found,
-        n <- Tuple.to_list(found.ids),
+        n <- Tuple.to_list(found),
         n > id and n <= last,
-        into: MapSet.new(),
         do: n
   end
 
   # The element itself when it matched, else its first matching descendant.
-  defp within(found, id, last) do
-    if Map.has_key?(found.nodes, id), do: id, else: first_after(found.ids, id, last)
-  end
+  defp within(found, id, last), do: first_after(found, id - 1, last)
 
   # The smallest number in the sorted tuple `ids` above `id` and at most `last`, or nil.
   defp first_after(ids, id, last), do: search(ids, id, last, 0, tuple_size(ids))
@@ -356,17 +236,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
     |> Enum.find_value(fn {key, found} -> if within(found, id, last), do: {:case, key} end)
   end
 
-  defp read({_name, attributes, _children}, attribute, _removed) when is_binary(attribute),
-    do: :proplists.get_value(attribute, attributes, nil)
+  defp read(tree, id, attribute, _removed) when is_binary(attribute),
+    do: XmlTree.attribute(tree, id, attribute)
 
-  defp read(node, nil, removed), do: node |> text(removed) |> IO.iodata_to_binary()
-
-  # Every element carries its number first (`number/3`).
-  defp text({_name, [{_id, id} | _], children}, removed) do
-    if MapSet.size(removed) > 0 and MapSet.member?(removed, String.to_integer(id)),
-      do: [],
-      else: Enum.map(children, &text(&1, removed))
-  end
-
-  defp text(text, _removed) when is_binary(text), do: text
+  defp read(tree, id, nil, removed), do: XmlTree.text(tree, id, removed)
 end

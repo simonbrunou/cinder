@@ -569,8 +569,8 @@ defmodule CinderWeb.LibraryLiveTest do
   end
 
   describe "sorting" do
-    # Rendered order, which has no `has_element?` equivalent. Floki is not a dependency here;
-    # LazyHTML is (test-only), and it is what LiveViewTest itself parses with.
+    # Rendered order, which has no `has_element?` equivalent. LazyHTML (test-only) is what
+    # LiveViewTest itself parses with.
     defp card_ids(html, selector) do
       html |> LazyHTML.from_fragment() |> LazyHTML.query(selector) |> LazyHTML.attribute("id")
     end
