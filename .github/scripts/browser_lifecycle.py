@@ -908,7 +908,8 @@ def case_11_passkey_add_then_sign_in(page):
 
 def seed_indexer(name, priority):
     """Creates an enabled configured Newznab indexer on a host that never answers, and returns
-    its id. Nothing in the case sends it a request: the case never presses Test."""
+    its id. Case 13 Tests its rows: it starts Tests through `start_indexer_test/1`, and its
+    last save starts one."""
     return rpc_int(
         "{:ok, row} = Cinder.Indexers.create(nil, %{"
         f"name: {_elixir_string(name)}, type: :newznab, priority: {priority}, "
@@ -1056,8 +1057,15 @@ def case_13_indexer_dialogs(page):
     name and key typed: #settings-form's FormData holds no indexer field and the dialog's form is
     not inside #settings-form; the typed name and key stay after another row's Test ends and
     after the edited row's Test ends; Tab stays inside the dialog. Escape closes each dialog and
-    focus returns to the button that opened it, and a real save of a typed key stores it and
-    returns focus to its Edit button."""
+    focus returns to the button that opened it. A real save of a typed key into the enabled row
+    starts a Test of it, or queues one while a Test of the row still runs
+    (`IndexersComponent.saved/5`). The case saw each earlier Test's notice before it saves, and
+    the runner clears a Test's mark before it sends the finish, so the save starts its Test. That
+    Test's finish replaces the save's notice under the new name, so the case waits for the
+    Test's notice, not the save's (#2004). It waits for `Test of CI Dialog Saved:`, the prefix of
+    a notice that names the Test's outcome or why it could not run; a Test that stored nothing,
+    found its indexer gone or did not finish has other wording and fails the wait. Then the dialog is gone, focus is on the
+    row's Edit button, and the store holds the new name and key."""
     first = seed_indexer("CI Dialog Alpha", 30)
     second = seed_indexer("CI Dialog Bravo", 31)
     context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
@@ -1130,7 +1138,7 @@ def case_13_indexer_dialogs(page):
         settings.locator("#indexer-form-name").fill("CI Dialog Saved")
         settings.locator("#indexer-form input[name='secrets[api_key]']").fill("ci-saved-key")
         settings.locator("#indexer-form-save").click()
-        expect(notice).to_have_text("CI Dialog Saved saved.", timeout=5_000)
+        expect(notice).to_contain_text("Test of CI Dialog Saved:", timeout=15_000)
         expect(box).to_have_count(0)
         expect(edit).to_be_focused()
         stored = rpc(
