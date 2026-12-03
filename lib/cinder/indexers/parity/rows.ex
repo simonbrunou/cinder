@@ -16,10 +16,10 @@ defmodule Cinder.Indexers.Parity.Rows do
     id-scoped rows first, then by the position of their indexer's first row among Prowlarr's rows
     of the same call and query origin. Prowlarr's `search_tv/3` answers its id query's rows, then
     its free-text query's, and a link both found is one row with both origins, which counts in
-    each; on a call whose Prowlarr rows carry no origin, every row counts. Rows of one indexer and
-    one origin keep their order, so this never hides an order bug among them; it does move an
-    indexer's id-scoped rows ahead of its free-text ones, as Native's adapters already return
-    them. An indexer with no Prowlarr row of that origin goes last.
+    each. A row with no origin counts in each too, though no Prowlarr callback answers one
+    (#1739). Rows of one indexer and one origin keep their order, so this never hides an order bug
+    among them; it does move an indexer's id-scoped rows ahead of its free-text ones, as Native's
+    adapters already return them. An indexer with no Prowlarr row of that origin goes last.
   - `:category_filter`, Prowlarr's filter after the fetch (`ReleaseSearchService.cs` 218-222 at
     `b0b5774`): only on a call to which Prowlarr's adapter sent categories (`searched_categories/2`),
     each Native row is dropped unless it has no category id, or one equal to a searched id, or one
@@ -30,12 +30,17 @@ defmodule Cinder.Indexers.Parity.Rows do
   - `:row_cap`, Native's 1,000 rows per indexer per query (#1618 point 4), which Prowlarr does
     not apply: a Prowlarr group of one call, one Prowlarr indexer and one query origin keeps its
     first 1,000 rows, only when Prowlarr recorded more than 1,000 there and Native recorded
-    exactly 1,000 for the same call, mapped indexer and origin. Prowlarr's adapter tags origins
-    on `search_tv/3` and the four book calls; on `search/1`, `search_movie/3` and the movie and
-    TV query calls its rows carry none, so a group there has no origin and takes Native's count
-    of the indexer, when every Native row of it has one and the same origin. A Prowlarr row with
-    both origins (its `search_tv/3` merge) has no single query, so the cap leaves its call
-    alone.
+    exactly 1,000 for the same call, mapped indexer and origin. Prowlarr's adapter tags an origin
+    on every row of every search callback (#1739). A group of rows with no origin, which no
+    Prowlarr callback answers, takes Native's count of the indexer, when every Native row of it
+    has one and the same origin. A Prowlarr row with both origins (its `search_tv/3` merge) has
+    no single query, so the cap leaves its call alone.
+
+  On `search_movie/3` every Prowlarr row is id-scoped, while Native asks an indexer whose caps
+  lack `imdbid` by its text (#1632). When the two sources read one indexer's caps differently, so
+  that the indexer answers Prowlarr's id query and Native asks it by text, `:order` leaves the
+  call's free-text Native rows in Native's order behind its id-scoped ones, and `:row_cap` never
+  caps that indexer's Prowlarr rows, since Native has no id-scoped row of it to count.
   """
 
   alias Cinder.Acquisition.IndexerSource.Prowlarr
@@ -146,9 +151,8 @@ defmodule Cinder.Indexers.Parity.Rows do
       else: {%{p | outcome: map_rows(p.outcome, &cap(&1, capped))}, n}
   end
 
-  # Prowlarr's adapter leaves the rows of search/1, search_movie/3 and the movie and TV query
-  # calls untagged, so an untagged group stands for the call's one query: it takes Native's
-  # count of that indexer, when all came from one query.
+  # A group with no origin, which no Prowlarr callback answers since #1739, stands for the call's
+  # one query: it takes Native's count of that indexer, when all came from one query.
   defp native_count(native_full, cid, nil) do
     case for({{^cid, _origin}, count} <- native_full, do: count) do
       [count] -> count
@@ -182,8 +186,8 @@ defmodule Cinder.Indexers.Parity.Rows do
      Map.get(origin_ranks, cid(:native, row, map), map_size(origin_ranks))}
   end
 
-  # Each configured indexer's place among Prowlarr's rows that carry `origin`; on a call whose
-  # rows carry no origin, among all of them.
+  # Each configured indexer's place among Prowlarr's rows that carry `origin` or no origin at
+  # all, which no Prowlarr callback answers since #1739.
   defp origin_ranks(rows, origin, map) do
     rows
     |> Enum.filter(&(Map.get(&1, :query_origins) in [nil, []] or origin in &1.query_origins))

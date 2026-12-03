@@ -1567,9 +1567,7 @@ defmodule Cinder.Indexers.ParityTest do
           {:search_movie_query, ["Your Name 2016", [categories: [5070]]]}
         ],
         titles: {"Your.Name.2016.1080p.BluRay-AAA", "Your.Name.2016.1080p.BluRay-BBB"},
-        attrs: [query_origins: [:id_scoped], category_ids: [5070]],
-        # Prowlarr's search/1 tags no query origin.
-        prowlarr_attrs: [query_origins: nil]
+        attrs: [query_origins: [:id_scoped], category_ids: [5070]]
       }
     end
 
@@ -1656,10 +1654,7 @@ defmodule Cinder.Indexers.ParityTest do
 
     defp kind_rows(kind, side, titles, attrs \\ []) do
       c = kind_case(kind)
-      side_attrs = if side == :prowlarr, do: Map.get(c, :prowlarr_attrs, []), else: []
-
-      for {title, indexer} <- titles,
-          do: row(title, side, indexer, c.attrs ++ side_attrs ++ attrs)
+      for {title, indexer} <- titles, do: row(title, side, indexer, c.attrs ++ attrs)
     end
 
     # What each caller's pick looks like over the rows of these cases, so a caller whose answer

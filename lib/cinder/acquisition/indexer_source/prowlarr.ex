@@ -7,11 +7,18 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
   `config :cinder, #{inspect(__MODULE__)}` at runtime. Searches by IMDb id with
   Prowlarr's `{ImdbId:...}` query token (`type=movie`) and returns normalized
   release maps (`%{title, size, download_url, download_url_origin, protocol, category_ids,
-  indexer_id, indexer_source, indexer_name, published_at}`, plus `tvdb_id` when the result
-  reports a positive integer one). `download_url` is the result's non-blank `downloadUrl`, else
+  indexer_id, indexer_source, indexer_name, published_at, query_origins}`, plus `tvdb_id` when
+  the result reports a positive integer one). `download_url` is the result's non-blank `downloadUrl`, else
   its non-blank `magnetUrl`; `protocol` is `:usenet` for Usenet results, `:torrent` otherwise.
   `indexer_source` is always `"prowlarr"`, and `indexer_name` is the result's `indexer` field,
   nil when blank or not a string. No result carries a `credentials_version`.
+
+  Each search callback also sets each row's `query_origins`: `[:id_scoped]` on `search/1` (so on
+  `search_movie/3`), `search_ebook/3` and `search_audiobook/3`, and `[:free_text]` on
+  `search_movie_query/2`, `search_tv_query/2`, `search_ebook_query/2` and
+  `search_audiobook_query/2`. On `search_tv/3` a row carries the origin of the query that returned
+  it, `[:id_scoped]` for the TVDB id query and `[:free_text]` for the title query, and a link both
+  queries returned carries both.
 
   `search_tv/3` is the TV sibling: `type=tvsearch`, unioning a `{TvdbId:...}{Season:...}`
   token query with a free-text title + `{Season:...}` query (see `search_tv/3` for why
@@ -73,8 +80,9 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
   @doc "The Newznab category the audiobook searches are scoped to."
   def audiobook_category, do: @audiobook_category
 
+  @doc "Searches by IMDb id (`type=movie`). Each row is tagged `[:id_scoped]`."
   @impl true
-  def search(imdb_id), do: send_one(:search, [imdb_id])
+  def search(imdb_id), do: tagged(send_one(:search, [imdb_id]), :id_scoped)
 
   @doc """
   A standard movie search: `search/1` of `imdb_id`, the one request Prowlarr has always sent.
@@ -85,12 +93,8 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
   def search_movie(imdb_id, _query, _opts), do: search(imdb_id)
 
   @impl true
-  def search_tv(nil, title, season) do
-    case send_one(:search_tv, [nil, title, season]) do
-      {:ok, releases} -> {:ok, tag_query_origin(releases, :free_text)}
-      {:error, _reason} = error -> error
-    end
-  end
+  def search_tv(nil, title, season),
+    do: tagged(send_one(:search_tv, [nil, title, season]), :free_text)
 
   # Text-scraper indexers (1337x & co.) return nothing for a {TvdbId:...} token —
   # Prowlarr does no id→title resolution for them — so the id query alone hides every
@@ -143,12 +147,20 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
   `movie`, `music`, `tvsearch` and `book` as its basic search, which sends each Newznab or Torznab
   indexer it asks the type as its `t`. On prod, altHUB and NinjaCentral answered each of 245
   `moviesearch` queries over a month with no results (#1627).
+
+  Each row is tagged `[:free_text]`.
   """
   @impl true
-  def search_movie_query(query, opts), do: send_one(:search_movie_query, [query, opts])
+  def search_movie_query(query, opts),
+    do: tagged(send_one(:search_movie_query, [query, opts]), :free_text)
 
+  @doc """
+  Free-text TV search (`type=tvsearch`), scoped to the `categories` `opts` names, if any (anime
+  passes 5070). Each row is tagged `[:free_text]`.
+  """
   @impl true
-  def search_tv_query(query, opts), do: send_one(:search_tv_query, [query, opts])
+  def search_tv_query(query, opts),
+    do: tagged(send_one(:search_tv_query, [query, opts]), :free_text)
 
   @doc """
   Structured book search (`type=book`).

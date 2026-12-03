@@ -119,6 +119,30 @@ defmodule Cinder.Indexers.Parity.RowsTest do
       assert native(apply_one(:order, p, n, :search_tv, [123, "Show", 1])) ==
                ["B-m", "B-m", "A-ft"]
     end
+
+    # #1739: Prowlarr's search_movie/3 tags its rows `[:id_scoped]`. Native asks an indexer whose
+    # caps lack `imdbid` by text (#1632), so where the two sources read one indexer's caps
+    # differently, its free-text Native rows find no Prowlarr row of their origin.
+    test "on search_movie/3 keeps Native's order among its free-text rows when every Prowlarr row is id-scoped" do
+      args = ["tt1160419", "Dune 2021", []]
+      p = [row("B", 12, query_origins: [:id_scoped]), row("A", 11, query_origins: [:id_scoped])]
+
+      n = [
+        row("A-id", 1, query_origins: [:id_scoped]),
+        row("A-ft", 1, query_origins: [:free_text]),
+        row("B-id", 2, query_origins: [:id_scoped]),
+        row("B-ft", 2, query_origins: [:free_text])
+      ]
+
+      assert native(apply_one(:order, p, n, :search_movie, args)) ==
+               ["B-id", "A-id", "A-ft", "B-ft"]
+
+      # Rows with no origin rank each indexer in both origins.
+      untagged = Enum.map(p, &Map.delete(&1, :query_origins))
+
+      assert native(apply_one(:order, untagged, n, :search_movie, args)) ==
+               ["B-id", "A-id", "B-ft", "A-ft"]
+    end
   end
 
   describe ":category_filter" do
@@ -189,9 +213,9 @@ defmodule Cinder.Indexers.Parity.RowsTest do
   end
 
   describe ":row_cap" do
-    # Prowlarr's adapter tags no query origin on search_movie_query/2, the default call here
-    # (`tag_query_origin/2` runs on search_tv/3 and the book calls only); Native tags every row
-    # with exactly one.
+    # `rows/4` builds Prowlarr rows with no query origin by default, which no Prowlarr callback
+    # answers since #1739: they reach `Rows`' branches for a row with no origin. Native tags every
+    # row with exactly one.
     defp rows(prefix, id, n, origins \\ nil),
       do: for(i <- 1..n, do: row("#{prefix}#{i}", id, query_origins: origins))
 
@@ -229,6 +253,32 @@ defmodule Cinder.Indexers.Parity.RowsTest do
       # when their sum is 1,000.
       two = native_rows("P", 1, 999) ++ rows("I", 1, 1, [:id_scoped])
       assert "P1001" in prowlarr(apply_one(:row_cap, rows("P", 11, 1001), two))
+    end
+
+    # #1739: Prowlarr tags `[:id_scoped]` on search/1 and search_movie/3, and `[:free_text]` on
+    # the movie and TV query calls.
+    test "caps a group of Prowlarr's tagged rows against Native's rows of the same origin" do
+      ft = rows("P", 11, 1001, [:free_text])
+      assert "P1001" not in prowlarr(apply_one(:row_cap, ft, native_rows("P", 1, 1000)))
+
+      tv_query = ["Show", [categories: [5070]]]
+      pair = apply_one(:row_cap, ft, native_rows("P", 1, 1000), :search_tv_query, tv_query)
+      assert "P1001" not in prowlarr(pair)
+
+      id = rows("P", 11, 1001, [:id_scoped])
+      pair = apply_one(:row_cap, id, rows("P", 1, 1000, [:id_scoped]), :search, ["tt1160419"])
+      assert "P1001" not in prowlarr(pair)
+    end
+
+    test "on search_movie/3 leaves Prowlarr's id-scoped group whole when Native asked that indexer by text" do
+      args = ["tt1160419", "Dune 2021", []]
+      id = rows("P", 11, 1001, [:id_scoped])
+      text = native_rows("P", 1, 1000)
+      assert "P1001" in prowlarr(apply_one(:row_cap, id, text, :search_movie, args))
+
+      # A group with no origin takes Native's count of the indexer, whatever its one origin.
+      untagged = rows("P", 11, 1001)
+      assert "P1001" not in prowlarr(apply_one(:row_cap, untagged, text, :search_movie, args))
     end
 
     test "leaves a call alone when a Prowlarr row of it merged both query origins" do

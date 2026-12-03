@@ -7,10 +7,8 @@ defmodule Cinder.Acquisition.IndexerSourceContractTest do
   #
   # Listed exceptions, each asserted exactly below:
   # - Prowlarr answers `{:ok, []}` when every indexer it asks is down: its API returns `[]`.
-  # - Prowlarr tags no query origin on `search/1`, `search_movie/3` (which sends its `search/1`),
-  #   `search_movie_query/2` and `search_tv_query/2`, and `search_tv/3` merges both origins onto a
-  #   link both of its queries return. Callers read a missing origin as untagged
-  #   (`Cinder.Acquisition.title_guard/2`), so this PR leaves them.
+  # - Prowlarr's `search_tv/3` merges both origins onto a link both of its queries return, as the
+  #   `IndexerSource.search_tv/3` callback doc allows.
   use Cinder.DataCase, async: false
 
   import Mox
@@ -34,12 +32,12 @@ defmodule Cinder.Acquisition.IndexerSourceContractTest do
     {:search_audiobook_query, ["Title", []], :free_text}
   ]
 
-  # The query origins Prowlarr tags, per callback: nil for none.
+  # The query origins of Prowlarr's rows, per callback, in row order.
   @prowlarr_origins %{
-    search: nil,
-    search_movie: nil,
-    search_movie_query: nil,
-    search_tv_query: nil,
+    search: [[:id_scoped]],
+    search_movie: [[:id_scoped]],
+    search_movie_query: [[:free_text]],
+    search_tv_query: [[:free_text]],
     search_tv: [[:id_scoped], [:free_text]],
     search_ebook: [[:id_scoped]],
     search_ebook_query: [[:free_text]],
@@ -147,7 +145,7 @@ defmodule Cinder.Acquisition.IndexerSourceContractTest do
   defp origins(result), do: result |> rows() |> Enum.map(&Map.get(&1, :query_origins))
 
   defp expected_origins(Prowlarr, {name, _args, _origin}),
-    do: Map.fetch!(@prowlarr_origins, name) || [nil]
+    do: Map.fetch!(@prowlarr_origins, name)
 
   defp expected_origins(Native, {_name, _args, origin}), do: [[origin]]
 end

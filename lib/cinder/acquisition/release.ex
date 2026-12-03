@@ -83,8 +83,7 @@ defmodule Cinder.Acquisition.Release do
 
   @doc """
   Whether only a free-text query found `release`: its `query_origins` is a non-empty list without
-  `:id_scoped`. A release with no recorded origin, `nil` (as Prowlarr's `search/1` rows carry)
-  or `[]`, is not.
+  `:id_scoped`. A release with no recorded origin, `nil` or `[]`, is not.
   The IMDb movie guard reads such a release by the Title.Year rule when the movie has a year
   (#1632), and drops it when the movie has none (#1850).
   """

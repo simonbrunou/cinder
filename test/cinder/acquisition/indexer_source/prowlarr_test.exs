@@ -54,7 +54,8 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
                indexer_id: nil,
                indexer_source: "prowlarr",
                indexer_name: nil,
-               published_at: nil
+               published_at: nil,
+               query_origins: [:id_scoped]
              },
              %{
                title: "Inception.2010.2160p.WEB-DL-GRP",
@@ -66,7 +67,8 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
                indexer_id: nil,
                indexer_source: "prowlarr",
                indexer_name: nil,
-               published_at: nil
+               published_at: nil,
+               query_origins: [:id_scoped]
              },
              %{
                title: "Inception.2010.1080p.WEB-DL-GRP",
@@ -78,7 +80,8 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
                indexer_id: nil,
                indexer_source: "prowlarr",
                indexer_name: nil,
-               published_at: nil
+               published_at: nil,
+               query_origins: [:id_scoped]
              },
              %{
                title: "Inception.2010.720p.WEB-DL-GRP",
@@ -90,7 +93,8 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
                indexer_id: nil,
                indexer_source: "prowlarr",
                indexer_name: nil,
-               published_at: nil
+               published_at: nil,
+               query_origins: [:id_scoped]
              }
            ]
   end
@@ -130,7 +134,7 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
       Req.Test.json(conn, [%{"title" => "Dune.2021.1080p-GRP", "downloadUrl" => "magnet:?1"}])
     end)
 
-    assert {:ok, [%{title: "Dune.2021.1080p-GRP"}]} =
+    assert {:ok, [%{title: "Dune.2021.1080p-GRP", query_origins: [:id_scoped]}]} =
              Prowlarr.search_movie("tt1160419", "Dune 2021", categories: [5070])
 
     assert_received {:prowlarr_params, "/api/v1/search",
@@ -188,6 +192,7 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
     assert result.category_ids == [5070]
     assert result.indexer_id == 12
     assert result.published_at == ~U[2026-07-13 10:00:00Z]
+    assert result.query_origins == [:free_text]
   end
 
   test "search_movie_query/2 drops results whose title exceeds the length bound" do
@@ -230,6 +235,7 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
     assert result.category_ids == []
     assert result.indexer_id == nil
     assert result.published_at == nil
+    assert result.query_origins == [:free_text]
   end
 
   test "search_tv/3 queries tvsearch by TVDB id + title + season and normalizes results" do
@@ -478,6 +484,24 @@ defmodule Cinder.Acquisition.IndexerSource.ProwlarrTest do
     end)
 
     assert {:error, {:prowlarr_status, 500}} = Prowlarr.search("tt1375666")
+  end
+
+  # #1739: the movie and TV callbacks tag their rows, and an error answer passes through as it is.
+  test "search_movie/3, search_movie_query/2 and search_tv_query/2 answer Prowlarr's error as it is" do
+    calls = [
+      fn -> Prowlarr.search_movie("tt1375666", "Inception 2010", []) end,
+      fn -> Prowlarr.search_movie_query("Inception 2010", []) end,
+      fn -> Prowlarr.search_tv_query("Show", categories: [5070]) end
+    ]
+
+    Req.Test.stub(Cinder.ProwlarrStub, fn conn ->
+      conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "boom"})
+    end)
+
+    assert Enum.map(calls, & &1.()) == List.duplicate({:error, {:prowlarr_status, 500}}, 3)
+
+    Req.Test.stub(Cinder.ProwlarrStub, &Req.Test.json(&1, %{"unexpected" => true}))
+    assert Enum.map(calls, & &1.()) == List.duplicate({:error, :unexpected_response}, 3)
   end
 
   test "search/1 returns an error (not a raise) on a 200 that isn't a list" do
