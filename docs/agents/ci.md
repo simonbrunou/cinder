@@ -87,6 +87,36 @@ JS needs, follow the `container` job on the host with these changes:
    `CINDER_SMOKE_SCREENSHOT_DIR` set, the lifecycle script saves a full-page screenshot of each
    failed case; `docker logs <name>` shows the server's side.
 
+To run one case, or one case several times as a flake fix needs, boot a container as step 3
+says and run step 5's smoke, then hand the script a narrowed `CASES` list in place of step 5's
+lifecycle run. The name is the first string of a `CASES` entry, such as
+`case13_indexer_dialogs`; a name no entry holds stops on an `AssertionError` before any case
+runs. This runs case 13 twelve times:
+
+```sh
+<venv>/bin/python - .github/scripts/browser_lifecycle.py case13_indexer_dialogs 12 <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("browser_lifecycle", sys.argv[1])
+lifecycle = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lifecycle)
+lifecycle.CASES = [c for c in lifecycle.CASES if c[0] == sys.argv[2]] * int(sys.argv[3])
+assert lifecycle.CASES, sys.argv[2]
+lifecycle.main()
+EOF
+```
+
+It prints `PASS: <name>` or `FAIL: <name>` for each run. When each run passed, it ends on
+`All 12 lifecycle cases passed.` and exits 0. When a case failed, it ends on the list under
+`<k>/12 lifecycle case(s) failed:` and exits 1, unless saving that case's screenshot (step 5's
+`CINDER_SMOKE_SCREENSHOT_DIR`) raised, which ends it on that traceback.
+
+Each script process numbers the TMDB ids of the movies cases 1 to 10 seed from -900001, in
+seeding order, and the container keeps the movies an earlier process stored. So a later process
+there, full or narrowed, fails each case that draws an id an earlier process took, on `tmdb_id`
+"has already been taken" (`movies_tmdb_id_index`). Once any process on a container ran one of
+cases 1 to 10, boot a fresh container as step 3 says and run step 5's smoke before you run any
+of them there.
+
 A one-off script built on `browser_lifecycle.py` that measures what a viewer sees after a live
 patch, such as a poster that moves to another card or one already in the browser's cache,
 leaves out the `page.route` that `main()` sets on `**/image.tmdb.org/**`. Playwright turns off
