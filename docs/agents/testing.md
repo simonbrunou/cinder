@@ -242,6 +242,18 @@
   probe. Behaviour that needs a real page (a patch, focus, a WebAuthn ceremony) gets a case in a
   browser script under `.github/scripts/`, which `mix test` does not run: [ci.md](ci.md)
   "Browser scripts locally" says how to run one.
+- When a case of `.github/scripts/browser_lifecycle.py` calls a function of the script with a page,
+  that function gets a test that loads the script under `python3` with `playwright.sync_api`
+  stubbed and the env vars it reads at load set, and drives the function with a fake page,
+  as `test/code_health/browser_lifecycle_add_dialog_test.exs` does. The cases run only under
+  the script's `main` guard, so the load runs none. Any JavaScript the function hands to
+  `page.evaluate` runs in that test under `node` against a fake `document`; the fake `evaluate`
+  checks it got that same script, and the `node` result matches what the fake page returns. Any
+  time the function measures comes from a fake clock that the fake wait sets to the time it
+  returns. A source check keeps the browser case calling the function. On #2024 (PR #2036) the
+  first tests returned a canned `evaluate` result, read the real clock and called the function
+  directly. A wrong element id in the JavaScript, a time read before the wait and a case back
+  on its inline check each passed: three review findings and two fix commits.
 - A LiveView test asserts on an element, never on the whole view's HTML
   (`deps/phoenix/usage-rules/liveview.md`): `has_element?(view, selector, text)` or
   `view |> element(selector, text) |> has_element?()`. An `assert render(view) =~ text` passes on
