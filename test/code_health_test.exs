@@ -99,8 +99,13 @@ defmodule Cinder.CodeHealthTest do
   # #816: every `CinderWeb` or `Gettext` module a domain module references, with the reason.
   # docs/agents/architecture.md "Translation stays in the web layer" has the rule.
   @allowed_refs %{
-    # The supervision tree starts the endpoint and its telemetry.
-    "lib/cinder/application.ex" => ["CinderWeb.Endpoint", "CinderWeb.Telemetry"],
+    # The supervision tree starts the endpoint and its telemetry. The boot installs the log filter
+    # for LiveView crash reports before any child starts (#1851).
+    "lib/cinder/application.ex" => [
+      "CinderWeb.Endpoint",
+      "CinderWeb.Telemetry",
+      "CinderWeb.CrashReportFilter"
+    ],
     # Composing the body is the email's only render step, in the recipient's locale.
     "lib/cinder/notifier/email.ex" => ["CinderWeb.Gettext", "CinderWeb.LiveHelpers", "Gettext"],
     # A held book's reason, worded in the canonical locale like the rest of the embed.

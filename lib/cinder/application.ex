@@ -9,6 +9,9 @@ defmodule Cinder.Application do
 
   @impl true
   def start(_type, _args) do
+    # Before any child starts, so the `Last message:` line of a LiveView crash report runs a form's
+    # fields through `:filter_parameters` (#1851).
+    :ok = CinderWeb.CrashReportFilter.install()
     :ok = Cinder.Mailer.limit_gen_smtp_logs()
 
     # See https://hexdocs.pm/elixir/Supervisor.html

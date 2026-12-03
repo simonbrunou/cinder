@@ -237,6 +237,9 @@ config :logger, :default_formatter,
 # Cinder.Settings.Registry key, contains one of these names.
 # "captcha": a Cardigann Edit dialog posts the admin's captcha answer under a "captcha" key
 # (#1681), filtered as a whole map. No other param key named in lib/cinder_web contains it.
+# CinderWeb.CrashReportFilter applies this list to a form event's decoded fields in the
+# `Last message:` line of a LiveView crash report too, and prints the whole value as [FILTERED]
+# when any field does not decode (#1851).
 config :phoenix, :filter_parameters, [
   "password",
   "email",
