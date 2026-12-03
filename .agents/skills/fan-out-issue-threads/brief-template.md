@@ -63,8 +63,11 @@ write.
 - Review before the first push with the `code-review` skill (Standards and Spec){{REVIEWERS}}.
   {{REVIEW_RULES}} Fix the findings, re-review the fix diff once, and post the review summary as
   a PR comment.
-- {{SHIP}} The PR body ends with `Closes #{{N}}` and `Part of #{{PARENT}}`. Call
-  `link_pull_request` right after opening it.
+- {{SHIP}} The PR body ends with `Part of #{{PARENT}}` and, unless the issue's Agent Brief keeps
+  #{{N}} open after the merge, `Closes #{{N}}`. When it keeps #{{N}} open, for example for a
+  diagnostics-only fix, the PR body, the squash body and every commit message write `Refs #{{N}}`
+  with no close keyword. After the merge, relabel and comment on #{{N}} as that brief says,
+  through the `forgejo-issues` skill. Call `link_pull_request` right after opening it.
 
 ## CI and merge
 
@@ -151,9 +154,9 @@ every candidate, one PR per fix.
 
 ## Done when
 
-- The PR is merged with CI green, #{{N}} is closed, you read the CI run of the newest `main`
-  commit or `AGENTS.md` let you skip it, and the deploy check passed. Or you stopped with a
-  stated reason.
+- The PR is merged with CI green, you read the CI run of the newest `main` commit or `AGENTS.md`
+  let you skip it, and the deploy check passed. #{{N}} is closed or, when its Agent Brief keeps it
+  open, relabelled and commented on. Or you stopped with a stated reason.
 - Every issue you left is filed and linked from #{{N}}.
 - The retro ran, and each of its fixes is merged or listed with the reason it stayed open.
 

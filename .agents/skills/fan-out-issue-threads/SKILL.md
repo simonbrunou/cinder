@@ -143,9 +143,10 @@ line each cycle. Each cycle also checks:
   the thread knows which of its delegates it still needs.
 
 When a thread completes, read its REPORT block (step 6), then check Forgejo for the PR
-`merged: true`, the issue closed and `origin/main` moved. Launch a lane's next issue only after
-that check passes. A thread that stops without merging is a failure signal, so read why before
-launching more.
+`merged: true` and `origin/main` moved. Check too that the issue is closed or, when its Agent Brief
+keeps it open, relabelled and commented on. Launch a lane's next issue only after that check
+passes. A thread that stops without merging is a failure signal, so read why before launching
+more.
 
 When an outage or a rule change lands mid-run (a new `AGENTS.md` rule, a CI break), send every
 running thread one message with the fact and the behaviour you expect, and add it to the brief
