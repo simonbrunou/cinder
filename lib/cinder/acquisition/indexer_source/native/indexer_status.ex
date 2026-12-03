@@ -352,9 +352,10 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
   `:unchanged` (no field to write; see the moduledoc) or `:dropped` (the indexer is gone, or its
   `config_version` is no longer the one `indexer` carries).
 
-  An `Exqlite.Error`, as a write lock held past the busy timeout raises, answers `:not_written`
-  and logs a warning naming the indexer id and the error's module only, so the search that made the
-  request keeps its rows and its outcome.
+  An `Exqlite.Error`, as a write lock held past the busy timeout raises, and a
+  `DBConnection.ConnectionError`, as the pool raises when it drops a checkout that queued past its
+  limits (#1760), answer `:not_written` and log a warning naming the indexer id and the error's
+  module only. The error then does not reach the search or the grab that made the request.
   """
   @spec record(ConfiguredIndexer.t(), answer(), DateTime.t()) ::
           :written | :unchanged | :dropped | :not_written
@@ -362,7 +363,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
       when is_integer(id) do
     record_now(indexer, answer, DateTime.truncate(now, :second))
   rescue
-    error in Exqlite.Error ->
+    error in [Exqlite.Error, DBConnection.ConnectionError] ->
       Logger.warning(
         "native indexer status of indexer #{id} not recorded: #{inspect(error.__struct__)}"
       )

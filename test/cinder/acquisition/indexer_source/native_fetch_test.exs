@@ -18,6 +18,7 @@ defmodule Cinder.Acquisition.IndexerSource.NativeFetchTest do
   alias Cinder.Indexers
   alias Cinder.NzbFixture
   alias Cinder.Repo
+  alias Cinder.Test.HeldPool
 
   @lan "http://192.168.1.10:5076"
   @public_address {93, 184, 216, 34}
@@ -657,6 +658,35 @@ defmodule Cinder.Acquisition.IndexerSource.NativeFetchTest do
 
       assert Repo.get(IndexerStatus, indexer.id) == nil
       refute log =~ "not recorded"
+    end
+
+    # The grab records from the calling process, at Native's clock, read after the link's
+    # answer. The link stub sends `:hold_repo` when it gets the request, so that read switches
+    # the calling process to `Cinder.Test.HeldPool`'s pool, which drops the checkout of the
+    # record's first status read with a raised `DBConnection.ConnectionError` (#1760).
+    for type <- [:newznab, :torznab] do
+      test "a #{type} fetch whose record meets a dropped pool checkout still answers the fetch" do
+        indexer = lan_indexer!(unquote(type))
+        held = HeldPool.start!()
+        test = self()
+        ConfigCase.put_env(Native, clock: HeldPool.switching_clock(held, DateTime.utc_now()))
+
+        link_answers(fn _conn ->
+          send(test, :hold_repo)
+          {503, "down"}
+        end)
+
+        {result, log} = with_log(fn -> fetch(indexer, "#{@lan}/getnzb/1") end)
+        Repo.put_dynamic_repo(Repo)
+
+        assert {:error, {:nzb_fetch_status, 503}} = result
+
+        assert log =~
+                 "native indexer status of indexer #{indexer.id} not recorded: " <>
+                   "DBConnection.ConnectionError"
+
+        assert Repo.get(IndexerStatus, indexer.id) == nil
+      end
     end
 
     test "the key in the link never reaches the error or the log" do

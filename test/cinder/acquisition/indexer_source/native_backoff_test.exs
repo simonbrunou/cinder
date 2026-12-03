@@ -15,6 +15,7 @@ defmodule Cinder.Acquisition.IndexerSource.NativeBackoffTest do
   alias Cinder.Acquisition.IndexerSource.Native.IndexerStatus
   alias Cinder.ConfigCase
   alias Cinder.Indexers
+  alias Cinder.Test.HeldPool
 
   setup :verify_on_exit!
 
@@ -475,6 +476,72 @@ defmodule Cinder.Acquisition.IndexerSource.NativeBackoffTest do
       {result, _log} = ExUnit.CaptureLog.with_log(fn -> Native.search("tt0133093") end)
       assert {:error, {:no_indexer_answered, report}} = result
       assert outcomes(report) == %{indexer.id => {:failed, :crashed}}
+    end
+  end
+
+  describe "a dropped pool checkout while recording" do
+    # The process that records switches to `Cinder.Test.HeldPool`'s pool first, so the pool drops
+    # the checkout of the record's first status read, which raises `DBConnection.ConnectionError`
+    # (#1760).
+    test "keeps the search's rows and its outcome, and writes no failure" do
+      ConfigCase.put_env(:indexer_adapters, %{newznab: IndexerAdapterMock})
+      indexer = indexer!(:newznab, "ok.example")
+      held = HeldPool.start!()
+
+      row = %{
+        title: "Healthy",
+        download_url: "https://ok.example/1",
+        protocol: :usenet,
+        query_origins: [:id_scoped]
+      }
+
+      # An adapter records its own answer, in the search process, after it got its rows.
+      stub(IndexerAdapterMock, :search, fn indexer, _query, _context ->
+        Repo.put_dynamic_repo(held)
+        IndexerStatus.record(indexer, :success, Native.now())
+        {[row], :asked}
+      end)
+
+      {result, log} = ExUnit.CaptureLog.with_log(fn -> Native.search("tt0133093") end)
+
+      assert {:ok, [%{title: "Healthy"}], report} = result
+      assert outcomes(report) == %{indexer.id => :asked}
+
+      assert log =~
+               "native indexer status of indexer #{indexer.id} not recorded: " <>
+                 "DBConnection.ConnectionError"
+
+      refute log =~ "native search of indexer"
+      assert raw_row(indexer.id) == []
+    end
+
+    test "leaves a crashed search reported as crashed" do
+      ConfigCase.put_env(:indexer_adapters, %{newznab: IndexerAdapterMock})
+      indexer = indexer!(:newznab, "crash.example")
+      held = HeldPool.start!()
+      test = self()
+
+      # Native records a crashed search from the calling process, at its clock. The adapter sends
+      # `:hold_repo` before it raises, so the clock switches the calling process to the held pool
+      # after the gate's status read and before that record.
+      ConfigCase.put_env(Native, clock: HeldPool.switching_clock(held, @now))
+
+      stub(IndexerAdapterMock, :search, fn _indexer, _query, _context ->
+        send(test, :hold_repo)
+        raise "boom"
+      end)
+
+      {result, log} = ExUnit.CaptureLog.with_log(fn -> Native.search("tt0133093") end)
+      Repo.put_dynamic_repo(Repo)
+
+      assert {:error, {:no_indexer_answered, report}} = result
+      assert outcomes(report) == %{indexer.id => {:failed, :crashed}}
+
+      assert log =~
+               "native indexer status of indexer #{indexer.id} not recorded: " <>
+                 "DBConnection.ConnectionError"
+
+      assert raw_row(indexer.id) == []
     end
   end
 

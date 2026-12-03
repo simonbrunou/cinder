@@ -8,6 +8,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
   alias Cinder.Acquisition.IndexerSource.Report
   alias Cinder.Indexers
   alias Cinder.Repo
+  alias Cinder.Test.HeldPool
 
   @now ~U[2026-11-26 12:00:00Z]
 
@@ -33,6 +34,39 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatusTest do
 
     {:ok, row} = Indexers.create(nil, attrs, %{"api_key" => "nzb-key-0123456789"})
     row
+  end
+
+  describe "a dropped pool checkout" do
+    # Once this process switches to `Cinder.Test.HeldPool`'s pool, the pool drops the checkout of
+    # its first status read, which raises `DBConnection.ConnectionError`.
+    test "answers :not_written and logs the indexer id and the error's module only" do
+      indexer = indexer!()
+      held = HeldPool.start!()
+      Repo.put_dynamic_repo(held)
+
+      {result, log} =
+        ExUnit.CaptureLog.with_log(fn -> IndexerStatus.record(indexer, :crashed, @now) end)
+
+      Repo.put_dynamic_repo(Repo)
+
+      assert result == :not_written
+
+      # The warning's line ends at the module, and the log goes on, if at all, with an entry that
+      # starts with its time (the `$time` of `config/config.exs`'s Logger format), not with more
+      # of the warning. No entry holds the pool's name or the words "connection not available"
+      # or "dropped from queue", which open the pool's message.
+      line =
+        "[warning] native indexer status of indexer #{indexer.id} not recorded: " <>
+          "DBConnection.ConnectionError\n"
+
+      assert [_before, rest] = String.split(log, line, parts: 2)
+      assert rest == "" or rest =~ ~r/\A\d{2}:\d{2}:\d{2}\.\d{3} /
+      refute log =~ Atom.to_string(held)
+      refute log =~ "connection not available"
+      refute log =~ "dropped from queue"
+
+      assert Repo.get(IndexerStatus, indexer.id) == nil
+    end
   end
 
   describe "a failure" do
