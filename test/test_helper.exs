@@ -11,6 +11,18 @@ ExUnit.after_suite(&Cinder.LostTests.after_suite/1)
 # a log capture is open, so later `capture_log` calls capture again (#1716).
 :ok = Cinder.CaptureServerGuard.install()
 
+# Tries to load the modules each loaded application lists, with the loop Mix's `--preload-modules`
+# runs, so a test's timed call does not load them. A module otherwise loads on its first call,
+# through the VM's one code server. On a loaded host, three runs of
+# `Cinder.Accounts.OIDC.HTTPAdapterTest` waited there past its 15 s bound, under `Req.merge/2` or
+# `Req.Steps.run_plug/1` (#1730). What held the code server that long is unknown.
+# `:code.ensure_modules_loaded/1` returns the modules it cannot load instead of raising, and they
+# stay unloaded, such as most of those the `hex` archive's app file lists, which have no file on
+# the code path.
+for {app, _description, _version} <- Application.loaded_applications() do
+  :code.ensure_modules_loaded(Application.spec(app, :modules))
+end
+
 # A positive wait only costs time when the test is already failing, so the default is generous:
 # on the 3-core Forgejo CI runner a message a test waits for can take over a second (#636).
 # `Cinder.MutationFailures` writes each failure block to the file `scripts/mutation-check` names

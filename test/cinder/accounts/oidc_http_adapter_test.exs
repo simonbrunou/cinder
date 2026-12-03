@@ -18,9 +18,12 @@ defmodule Cinder.Accounts.OIDC.HTTPAdapterTest do
 
     # The adapter's own deadline is 20 s, and no option shortens it. A loaded host stalled this
     # stubbed call past it twice (#1730), so the call runs in a task the test waits 15 s for.
-    # Past 15 s, with the request task still alive, the wait's failure says where the task and
-    # its request task stood. The caller task holds no access to the stub to grant, so the
-    # request task reaches the stub through `$callers`.
+    # Past 15 s, the wait's failure says where the caller task stood, and where its request task
+    # stood once the caller had started one. Three such failures named the code server: the
+    # caller task or the request task waited there to load a module, under `Req.merge/2` or
+    # `Req.Steps.run_plug/1`. `test/test_helper.exs` now tries to load the loaded applications'
+    # modules first. The caller task holds no access to the stub to grant, so the request task
+    # reaches the stub through `$callers`.
     watch = BoundedRequestWait.watch()
 
     task =
