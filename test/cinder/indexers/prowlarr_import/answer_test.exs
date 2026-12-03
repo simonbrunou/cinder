@@ -289,17 +289,20 @@ defmodule Cinder.Indexers.ProwlarrImport.AnswerTest do
 
       raised =
         cases
-        |> Task.async_stream(fn {reader, body, path, value} ->
-          try do
-            case reader.(put_in(body, path, value)) do
-              {:ok, _read} -> nil
-              {:error, :unexpected_response} -> nil
-              other -> {path, value, {:answered, other}}
+        |> Task.async_stream(
+          fn {reader, body, path, value} ->
+            try do
+              case reader.(put_in(body, path, value)) do
+                {:ok, _read} -> nil
+                {:error, :unexpected_response} -> nil
+                other -> {path, value, {:answered, other}}
+              end
+            rescue
+              error -> {path, value, Exception.message(error)}
             end
-          rescue
-            error -> {path, value, Exception.message(error)}
-          end
-        end)
+          end,
+          timeout: :infinity
+        )
         |> Enum.flat_map(fn {:ok, result} -> List.wrap(result) end)
 
       assert length(cases) > 1_000

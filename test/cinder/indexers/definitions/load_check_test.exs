@@ -153,20 +153,23 @@ defmodule Cinder.Indexers.Definitions.LoadCheckTest do
           value <- [nil, "x", ["x"], [nil], [%{}], %{}, %{"a" => nil}],
           do: {path, value}
         )
-        |> Task.async_stream(fn {path, value} ->
-          try do
-            case Loader.load(yaml(put_in(copy, path, value))) do
-              {:ok, definition} ->
-                selectors = LoadCheck.selectors(definition)
-                if Enum.all?(selectors, &is_binary/1), do: nil, else: {path, value, selectors}
+        |> Task.async_stream(
+          fn {path, value} ->
+            try do
+              case Loader.load(yaml(put_in(copy, path, value))) do
+                {:ok, definition} ->
+                  selectors = LoadCheck.selectors(definition)
+                  if Enum.all?(selectors, &is_binary/1), do: nil, else: {path, value, selectors}
 
-              {:error, _reason} ->
-                nil
+                {:error, _reason} ->
+                  nil
+              end
+            rescue
+              error -> {path, value, Exception.message(error)}
             end
-          rescue
-            error -> {path, value, Exception.message(error)}
-          end
-        end)
+          end,
+          timeout: :infinity
+        )
         |> Enum.flat_map(fn {:ok, result} -> List.wrap(result) end)
 
       assert problems == []
@@ -444,20 +447,23 @@ defmodule Cinder.Indexers.Definitions.LoadCheckTest do
           value <- [nil, "x", ["x"], [nil], [%{}], %{}, %{"a" => nil}],
           do: {path, value}
         )
-        |> Task.async_stream(fn {path, value} ->
-          try do
-            case Loader.load(yaml(put_in(copy, path, value))) do
-              {:ok, definition} ->
-                patterns = LoadCheck.patterns(definition)
-                if Enum.all?(patterns, &is_binary/1), do: nil, else: {path, value, patterns}
+        |> Task.async_stream(
+          fn {path, value} ->
+            try do
+              case Loader.load(yaml(put_in(copy, path, value))) do
+                {:ok, definition} ->
+                  patterns = LoadCheck.patterns(definition)
+                  if Enum.all?(patterns, &is_binary/1), do: nil, else: {path, value, patterns}
 
-              {:error, _reason} ->
-                nil
+                {:error, _reason} ->
+                  nil
+              end
+            rescue
+              error -> {path, value, Exception.message(error)}
             end
-          rescue
-            error -> {path, value, Exception.message(error)}
-          end
-        end)
+          end,
+          timeout: :infinity
+        )
         |> Enum.flat_map(fn {:ok, result} -> List.wrap(result) end)
 
       assert problems == []

@@ -987,14 +987,17 @@ defmodule Cinder.Indexers.Definitions.LoaderTest do
           value <- [nil, "x", ["x"], [nil], [%{}], %{}, %{"a" => nil}],
           do: {path, value}
         )
-        |> Task.async_stream(fn {path, value} ->
-          try do
-            _answer = Loader.load(yaml(put_in(@full, path, value)))
-            nil
-          rescue
-            error -> {path, value, Exception.message(error)}
-          end
-        end)
+        |> Task.async_stream(
+          fn {path, value} ->
+            try do
+              _answer = Loader.load(yaml(put_in(@full, path, value)))
+              nil
+            rescue
+              error -> {path, value, Exception.message(error)}
+            end
+          end,
+          timeout: :infinity
+        )
         |> Enum.flat_map(fn {:ok, result} -> List.wrap(result) end)
 
       assert raised == []

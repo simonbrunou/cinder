@@ -100,24 +100,28 @@
   and a non-UTF-8 host, each with an out-of-range port, and `//:70000/x`, which 1.20.4 resolved.
   Review flagged the first and the last one round apart, about 27 minutes from the first finding
   to the second fix. A re-check's table of 41 Locations over both versions found the last.
-- A reader of untrusted input, such as a Cardigann definition (ADR 0005), returns its error on a
-  malformed value and never raises. Its tests fill every slot of one fixture, then put each wrong
-  shape in each slot in turn (null, a scalar, a list holding a scalar, a list holding null, an
-  empty mapping, a mapping holding null, a list holding an empty mapping) and assert that no call
-  raises. `test/cinder/indexers/definitions/loader_test.exs` "load/1 raises on none of seven value
-  shapes in any slot" is the model. It runs its loads through `Task.async_stream` in 1.6 s on a
-  quiet host and 2 to 4 s at a load of 61, where a first draft with nine shapes, one load after
-  another, took 19 s. On #1664 the Standards review found that `[~]` in two list slots raised
-  `BadMapError`, a fix round the sweep would have saved. A commit that adds a check over the loaded
-  copy, such as one that adds a `Cinder.Indexers.Definitions.LoadCheck` code, or makes a check read
-  another slot, adds or extends a sweep that runs that check over every slot it reads. Each fixture
-  reads no code before the sweep: a check that stops at its first refusal reads no slot after it,
-  and an empty list shows that none stopped. A slot supported under only one response type therefore
-  gets a fixture of its own (`rows.count` is supported only on an all-JSON search).
-  `test/cinder/indexers/definitions/load_check_test.exs` "raises on none of seven value shapes in
-  any slot the three checks read" is the model for the rows, field and certificate slots. On #1678
-  the Standards review found the JSON, XML and certificate checks outside any sweep, and the sweep
-  then found `certificates: [null]` raising in `Regex.match?/2`.
+- A reader of untrusted input, such as a Cardigann definition (ADR 0005), returns its error on
+  a malformed value and never raises. Its tests fill every slot of one fixture, then put each
+  wrong shape in each slot in turn (null, a scalar, a list holding a scalar, a list holding null,
+  an empty mapping, a mapping holding null, a list holding an empty mapping) and assert that
+  no call raises. `test/cinder/indexers/definitions/loader_test.exs` "load/1 raises on none of
+  seven value shapes in any slot" is the model. It runs its loads through `Task.async_stream`
+  in 1.6 s on a quiet host and 2 to 4 s at a load of 61, where a first draft with nine shapes,
+  one load after another, took 19 s. It passes `timeout: :infinity` to `Task.async_stream/3`,
+  since the default 5 s per task failed `LoadCheckTest`'s copy of the sweep once in a full
+  `mix test` on a loaded host (#1806). ExUnit's 60 s test timeout still ends a hung load in a run
+  with no `--timeout`, outside trace mode. `--trace` turns trace mode on, and so does a `--slowest`
+  or `--slowest-modules` above 0. On #1664 the Standards review found that `[~]` in two list
+  slots raised `BadMapError`, a fix round the sweep would have saved. A commit that adds a check
+  over the loaded copy, such as one that adds a `Cinder.Indexers.Definitions.LoadCheck` code, or
+  makes a check read another slot, adds or extends a sweep that runs that check over every slot
+  it reads. Each fixture reads no code before the sweep: a check that stops at its first refusal
+  reads no slot after it, and an empty list shows that none stopped. A slot supported under only
+  one response type therefore gets a fixture of its own (`rows.count` is supported only on an
+  all-JSON search). `test/cinder/indexers/definitions/load_check_test.exs` "raises on none of
+  seven value shapes in any slot the three checks read" is the model for the rows, field and
+  certificate slots. On #1678 the Standards review found the JSON, XML and certificate checks
+  outside any sweep, and the sweep then found `certificates: [null]` raising in `Regex.match?/2`.
 - A check that scans an untrusted pattern's text for a construct it refuses, such as
   `BoundedRegex`'s `\C`, has a test that runs every short string through each entry point. The
   strings are built from the backslash, the letters of the construct and of each escape that changes
