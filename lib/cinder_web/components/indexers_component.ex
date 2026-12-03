@@ -18,9 +18,10 @@ defmodule CinderWeb.IndexersComponent do
   which keeps the typed non-secret values across re-renders and saves through `Cinder.Indexers`.
   The API key input posts under `secrets[api_key]`, which `config :phoenix, :filter_parameters`
   filters from the logs, and its value goes from the save's params to the store, never into an
-  assign. A save of an enabled indexer tries to start its Test through `TestRunner.start/1` after
-  a create and after an edit that raised `config_version`; while a Test of that indexer still
-  runs, the save starts none. A refused save moves focus to the first field it refused. Each
+  assign. A save of an enabled indexer tries to start its Test through
+  `TestRunner.start_or_queue/1` after a create and after an edit that raised `config_version`;
+  while a Test of that indexer still runs, the save queues one, which starts once that Test ends
+  (#1807), and the notice says so. A refused save moves focus to the first field it refused. Each
   dialog wraps focus, closes on Escape, and gives focus back to the button that opened it when it
   goes, or to "Add indexer" once the edited indexer's row is gone.
 
@@ -640,7 +641,7 @@ defmodule CinderWeb.IndexersComponent do
 
   # The secret input goes from `params` to the store and is never assigned. A save of an enabled
   # indexer tries to start its Test after a create, and after an edit that raised
-  # `config_version`: `start_test/1` says when it starts none.
+  # `config_version`: `saved/5` says when it queues one instead.
   #
   # A save that carries a captcha answer (#1681) passes `IndexerCaptcha.check/3` first, and once
   # saved starts the Test that carries the answer in place of the one a save starts, enabled or
@@ -707,9 +708,12 @@ defmodule CinderWeb.IndexersComponent do
   end
 
   # An added site whose login shows an image captcha opens as the new row's Edit and loads its
-  # captcha, enabled or not.
+  # captcha, enabled or not. `:queued`: a Test of that indexer still runs, so the runner starts
+  # this one once it ends; a running Test that started before the save has its answer dropped for
+  # the edit (`Native.test_indexer/1`).
   defp saved(socket, dialog, form, row, nil) do
-    if row.enabled and form.test_on_save?(dialog, row), do: start_test(row.id)
+    started =
+      if row.enabled and form.test_on_save?(dialog, row), do: TestRunner.start_or_queue(row.id)
 
     cond do
       dialog.mode == :add and form == CardigannDialog and CardigannDialog.captcha?(dialog) ->
@@ -727,6 +731,12 @@ defmodule CinderWeb.IndexersComponent do
       dialog.mode == :add ->
         {:noreply,
          socket |> assign(notice: gettext("%{name} added.", name: row.name)) |> close_saved()}
+
+      started == :queued ->
+        notice =
+          gettext("%{name} saved: its Test starts once the running Test ends.", name: row.name)
+
+        {:noreply, socket |> assign(notice: notice) |> close_saved()}
 
       true ->
         {:noreply,
@@ -849,10 +859,6 @@ defmodule CinderWeb.IndexersComponent do
   defp accept_refusal(row, _reason), do: not_saved(row)
 
   defp acceptable?(%{held: reason}), do: reason in Hold.credential_reasons()
-
-  # `{:error, :running}`: a Test of that indexer started before the save still runs, and its
-  # answer is dropped for the edit (`Native.test_indexer/1`); the save starts none of its own.
-  defp start_test(id), do: _started = TestRunner.start(id)
 
   defp find_row(socket, raw) when is_binary(raw) do
     case Integer.parse(raw) do

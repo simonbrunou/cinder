@@ -8,9 +8,9 @@ defmodule Cinder.TestRunnerHelpers do
   `{:test_started, task_pid, indexer_id}` to the test process and waits for
   `{:answer, answer}`, which `answer/2` sends: `:raise` raises, any other answer goes through the
   Test's own record function (`Cinder.Acquisition.IndexerSource.Native.IndexerStatus.record_test/3`).
-  `stop_tests_on_exit/0` kills every Test still running when the test ends and waits until the
-  runner holds no mark, so no task reaches the database after the sandbox owner stops and no
-  mark carries over to a later test that reuses an indexer id.
+  `stop_tests_on_exit/0` kills every Test still running when the test ends, and the queued Test
+  each kill starts (#1807), until the runner holds no mark, so no task reaches the database after
+  the sandbox owner stops and no mark carries over to a later test that reuses an indexer id.
   """
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
@@ -46,22 +46,19 @@ defmodule Cinder.TestRunnerHelpers do
   @doc "Lets the blocked Test in `task_pid` answer `answer`."
   def answer(task_pid, answer), do: send(task_pid, {:answer, answer})
 
-  @doc "Kills every running Test when the test ends and waits for the runner to clear its marks."
-  def stop_tests_on_exit do
-    on_exit(fn ->
-      for pid <- Task.Supervisor.children(TestRunner.TaskSupervisor),
-          do: Process.exit(pid, :kill)
+  @doc """
+  When the test ends, kills every running Test until the runner clears its marks, up to 5 s. It
+  kills again each round, since a kill starts the Test queued behind it.
+  """
+  def stop_tests_on_exit, do: on_exit(fn -> kill_until_no_test(500) end)
 
-      await_no_test()
-    end)
-  end
+  defp kill_until_no_test(rounds) do
+    for pid <- Task.Supervisor.children(TestRunner.TaskSupervisor), do: Process.exit(pid, :kill)
 
-  @doc "Waits, up to 5 s, until the runner holds no mark."
-  def await_no_test(rounds \\ 500) do
     cond do
       TestRunner.running() == MapSet.new() -> :ok
       rounds == 0 -> flunk("a Test still holds its mark: #{inspect(TestRunner.running())}")
-      true -> sleep_then(fn -> await_no_test(rounds - 1) end)
+      true -> sleep_then(fn -> kill_until_no_test(rounds - 1) end)
     end
   end
 

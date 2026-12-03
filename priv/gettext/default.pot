@@ -9982,3 +9982,8 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "too many redirects"
 msgstr ""
+
+#: lib/cinder_web/components/indexers_component.ex
+#, elixir-autogen, elixir-format
+msgid "%{name} saved: its Test starts once the running Test ends."
+msgstr ""

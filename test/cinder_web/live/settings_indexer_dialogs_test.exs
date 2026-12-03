@@ -582,6 +582,15 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       assert stored_key(indexer) == nil
       assert {:ok, %{secrets: secrets}} = Indexers.fetch_with_secrets(indexer.id)
       assert secrets == %{}
+
+      # The typed key's save started a Test and the Clear queued one behind it (#1807). Both end
+      # here, while this process still owns the adapter stub.
+      id = indexer.id
+      assert_receive {:test_started, typed_pid, ^id}
+      answer(typed_pid, :test_success)
+      assert_receive {:test_started, cleared_pid, ^id}
+      answer(cleared_pid, :test_success)
+      assert_receive {TestRunner, :finished, ^id, {:ok, _last_test}}
     end
   end
 
@@ -1020,8 +1029,11 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       assert TestRunner.running() == MapSet.new()
     end
 
-    test "a save while a Test of that indexer runs starts no second Test", %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{})
+    # #1807: the running Test read the old configuration, so its answer is dropped, and the save
+    # queues the Test of the new one.
+    test "a save while a Test of that indexer runs tests the new configuration once it ends",
+         %{conn: conn} do
+      indexer = indexer!(:newznab, "a.example", %{name: "Alpha"})
       id = indexer.id
       {:ok, lv, _html} = live(conn, ~p"/settings")
       :ok = TestRunner.start(id)
@@ -1030,9 +1042,24 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       open_edit(lv, id)
       submit(lv, %{"indexer[base_url]" => "https://moved.example"})
 
-      assert has_element?(lv, "#indexers-notice", "saved.")
+      assert has_element?(
+               lv,
+               "#indexers-notice",
+               "Alpha saved: its Test starts once the running Test ends."
+             )
+
       assert [^task_pid] = Task.Supervisor.children(TestRunner.TaskSupervisor)
       refute_received {:test_started, _task_pid, _id}
+
+      answer(task_pid, :test_success)
+      assert_receive {TestRunner, :finished, ^id, {:error, :dropped}}
+      assert_receive {:test_started, rerun_pid, ^id}
+      assert rerun_pid != task_pid
+
+      answer(rerun_pid, :test_success)
+      assert_receive {TestRunner, :finished, ^id, {:ok, _last_test}}
+      eventually(fn -> has_element?(lv, "#indexer-#{id}-last-test", "Last Test: worked") end)
+      assert [%{base_url: "https://moved.example", config_version: 2}] = Indexers.list()
     end
   end
 

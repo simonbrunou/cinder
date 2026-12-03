@@ -10329,3 +10329,8 @@ msgstr "limite d'expression régulière atteinte"
 #, elixir-autogen, elixir-format
 msgid "too many redirects"
 msgstr "trop de redirections"
+
+#: lib/cinder_web/components/indexers_component.ex
+#, elixir-autogen, elixir-format
+msgid "%{name} saved: its Test starts once the running Test ends."
+msgstr "%{name} enregistré : son test démarre dès la fin du test en cours."

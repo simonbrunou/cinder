@@ -207,6 +207,183 @@ defmodule Cinder.Acquisition.IndexerSource.Native.TestRunnerTest do
     assert Task.Supervisor.children(TestRunner.TaskSupervisor) == []
   end
 
+  # #1807: the dialog save asks through `start_or_queue/1`.
+  describe "start_or_queue/1" do
+    # The next start or finish of `id` the runner broadcast, in the order they arrived.
+    defp next_event(id) do
+      receive do
+        {TestRunner, :started, ^id} -> :started
+        {TestRunner, :finished, ^id, result} -> {:finished, result}
+      after
+        1_000 -> flunk("no start or finish of indexer #{id}")
+      end
+    end
+
+    # Starts a Test of a new indexer and queues one behind it: the indexer's id and the running
+    # Test's task.
+    defp start_and_queue do
+      indexer = indexer!(:newznab, "nzb.example")
+      id = indexer.id
+      assert TestRunner.start(id) == :ok
+      assert next_event(id) == :started
+      assert_receive {:test_started, task_pid, ^id}
+      assert TestRunner.start_or_queue(id) == :queued
+      {indexer, task_pid}
+    end
+
+    test "with no Test running answers :ok and starts one" do
+      indexer = indexer!(:newznab, "nzb.example")
+      id = indexer.id
+
+      assert TestRunner.start_or_queue(id) == :ok
+      assert next_event(id) == :started
+      assert_receive {:test_started, task_pid, ^id}
+      assert TestRunner.running() == MapSet.new([id])
+
+      answer(task_pid, :test_success)
+      assert next_event(id) == {:finished, {:ok, %{outcome: :success, at: @now}}}
+      assert TestRunner.running() == MapSet.new()
+    end
+
+    test "while a Test runs answers :queued, and starts the queued Test after that one's finish" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+      assert [^task_pid] = Task.Supervisor.children(TestRunner.TaskSupervisor)
+      refute_received {TestRunner, :started, ^id}
+
+      answer(task_pid, :test_success)
+      assert next_event(id) == {:finished, {:ok, %{outcome: :success, at: @now}}}
+      assert next_event(id) == :started
+      assert_receive {:test_started, queued_pid, ^id}
+      assert queued_pid != task_pid
+
+      answer(queued_pid, {:http_status, 503})
+      assert next_event(id) == {:finished, {:ok, %{outcome: {:http_status, 503}, at: @now}}}
+      assert last_test(id) == %{outcome: {:http_status, 503}, at: @now}
+    end
+
+    test "a second ask while a Test is queued queues none more" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+      assert TestRunner.start_or_queue(id) == :queued
+
+      answer(task_pid, :test_success)
+      assert {:finished, {:ok, _}} = next_event(id)
+      assert next_event(id) == :started
+      assert_receive {:test_started, queued_pid, ^id}
+
+      answer(queued_pid, :test_success)
+      assert {:finished, {:ok, _}} = next_event(id)
+      # The runner would start a third Test in the step that broadcast the finish.
+      assert TestRunner.running() == MapSet.new()
+      assert Task.Supervisor.children(TestRunner.TaskSupervisor) == []
+    end
+
+    test "the queued Test starts after the running Test raises" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+
+      capture_log(fn ->
+        answer(task_pid, :raise)
+        assert next_event(id) == {:finished, {:error, :crashed}}
+        assert next_event(id) == :started
+      end)
+
+      assert_receive {:test_started, _queued_pid, ^id}
+    end
+
+    test "the queued Test starts after the running Test is killed" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+
+      Process.exit(task_pid, :kill)
+      assert next_event(id) == {:finished, {:error, :crashed}}
+      assert next_event(id) == :started
+      assert_receive {:test_started, _queued_pid, ^id}
+    end
+
+    test "running/0 asked on the finish of a Test with a queued one holds the id" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+
+      answer(task_pid, :test_success)
+      assert {:finished, {:ok, _}} = next_event(id)
+      assert TestRunner.running() == MapSet.new([id])
+    end
+
+    test "an ask while the queued Test runs queues one more" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+
+      answer(task_pid, :test_success)
+      assert {:finished, {:ok, _}} = next_event(id)
+      assert next_event(id) == :started
+      assert_receive {:test_started, queued_pid, ^id}
+      assert TestRunner.start_or_queue(id) == :queued
+
+      answer(queued_pid, :test_success)
+      assert {:finished, {:ok, _}} = next_event(id)
+      assert next_event(id) == :started
+      assert_receive {:test_started, third_pid, ^id}
+      assert third_pid not in [task_pid, queued_pid]
+    end
+
+    test "start/1 while a Test runs answers {:error, :running} and queues nothing" do
+      indexer = indexer!(:newznab, "nzb.example")
+      id = indexer.id
+      assert TestRunner.start(id) == :ok
+      assert_receive {:test_started, task_pid, ^id}
+
+      assert TestRunner.start(id) == {:error, :running}
+
+      answer(task_pid, :test_success)
+      assert_receive {TestRunner, :finished, ^id, {:ok, _}}
+      assert TestRunner.running() == MapSet.new()
+    end
+
+    test "start/1 while a Test is queued answers {:error, :running} and queues nothing more" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+      assert TestRunner.start(id) == {:error, :running}
+
+      answer(task_pid, :test_success)
+      assert {:finished, {:ok, _}} = next_event(id)
+      assert next_event(id) == :started
+      assert_receive {:test_started, queued_pid, ^id}
+      assert TestRunner.start(id) == {:error, :running}
+
+      answer(queued_pid, :test_success)
+      assert {:finished, {:ok, _}} = next_event(id)
+      assert TestRunner.running() == MapSet.new()
+    end
+
+    test "a restarted runner drops the queued Test with the marks" do
+      {_indexer, task_pid} = start_and_queue()
+      task_ref = Process.monitor(task_pid)
+
+      ref = Process.monitor(TestRunner)
+      capture_log(fn -> Process.exit(Process.whereis(TestRunner), :kill) end)
+      assert_receive {:DOWN, ^ref, :process, _pid, :killed}
+
+      assert_receive {TestRunner, :reset}
+      assert_receive {:DOWN, ^task_ref, :process, ^task_pid, :shutdown}
+      assert TestRunner.running() == MapSet.new()
+      assert Task.Supervisor.children(TestRunner.TaskSupervisor) == []
+    end
+
+    test "the queued Test of an indexer deleted before it starts finishes :not_found" do
+      {indexer, task_pid} = start_and_queue()
+      id = indexer.id
+      :ok = Indexers.delete(nil, id, indexer.lock_version)
+
+      answer(task_pid, :test_success)
+      assert next_event(id) == {:finished, {:error, :dropped}}
+      assert next_event(id) == :started
+      assert next_event(id) == {:finished, {:error, :not_found}}
+      refute_received {:test_started, _pid, ^id}
+    end
+  end
+
   test "a Test keeps running after the process that started it exits, and stores its outcome" do
     indexer = indexer!(:newznab, "nzb.example")
     id = indexer.id
