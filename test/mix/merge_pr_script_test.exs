@@ -25,7 +25,9 @@ defmodule Cinder.MergePrScriptTest do
       if [[ -e $STUB/merged ]]; then
         body='{"merged":true,"merge_commit_sha":"m1"}'
       else
-        body="{\\"state\\":\\"open\\",\\"merged\\":false,\\"title\\":\\"fix: x\\",\\"base\\":{\\"ref\\":\\"main\\"},\\"head\\":{\\"sha\\":\\"$(cat "$STUB/head")\\"}}"
+        title=fix:\\ x
+        [[ -e $STUB/title ]] && title=$(cat "$STUB/title")
+        body="{\\"state\\":\\"open\\",\\"merged\\":false,\\"title\\":\\"$title\\",\\"base\\":{\\"ref\\":\\"main\\"},\\"head\\":{\\"sha\\":\\"$(cat "$STUB/head")\\"}}"
       fi
       code=200 ;;
     "GET /commits/"*"/status")
@@ -228,6 +230,47 @@ defmodule Cinder.MergePrScriptTest do
     assert code == 1, out
     assert out =~ "FAIL: read that message against the final diff"
     assert lines(ctx, "fences.log") == []
+  end
+
+  # The squash takes its subject from the PR title, so a body file that opens with the title
+  # prints the subject twice on main. #2060's first body file held a whole commit message.
+  for {title, first} <- [
+        {"fix: x", "fix: x"},
+        {"fix: x", "fix: x (#7)"},
+        {"fix: x", "fix: x (#1832)"},
+        {"fix: x", "\n  fix: x  "},
+        {"fix: x (#7)", "fix: x"},
+        {"fix: x(#7)", "fix: x\t(#1832) (#7)"}
+      ] do
+    @title title
+    @first first
+
+    test "stops before reading CI when --body-file opens with the title: " <>
+           "#{inspect(title)}, #{inspect(first)}",
+         ctx do
+      File.write!(Path.join(ctx.stub, "title"), @title)
+      file = Path.join(ctx.dir, "body.txt")
+      File.write!(file, @first <> "\n\nThe body.\n")
+      File.write!(Path.join(ctx.stub, "posts"), "200\n")
+
+      {out, code} = run(ctx, ["--body-file=#{file}", "7"])
+
+      assert code == 1, out
+      assert out =~ "FAIL: --body-file: its first line is the PR title"
+      assert posts(ctx) == 0
+      refute Enum.any?(lines(ctx, "curl.log"), &String.ends_with?(&1, "/status"))
+    end
+  end
+
+  test "a --body-file whose first line is not the title becomes the squash body", ctx do
+    file = Path.join(ctx.dir, "body.txt")
+    File.write!(file, "fix: x reads the y file\n\nRefs #3\n")
+
+    {out, code} = run(ctx, ["--dry-run", "--body-file=#{file}", "7"])
+
+    assert code == 0, out
+    assert out =~ "squash body from: --body-file #{file}"
+    assert out =~ ~s("MergeMessageField": "fix: x reads the y file\\n\\nRefs #3")
   end
 
   test "a 405 retry does not re-run check 7 while the merged tree is unchanged", ctx do

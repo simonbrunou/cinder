@@ -17,8 +17,11 @@
 # It stops at the first check that fails:
 #   1. the PR is open against main; its head SHA comes from the API, never from a local branch;
 #      a squash's PR title does not already end in another number, such as its issue's `(#n)`,
-#      since the squash appends the PR's own; after `git fetch origin`, this checkout's
-#      scripts/merge-pr and scripts/merge-fences equal origin/main's. It stops on any difference:
+#      since the squash appends the PR's own; a --body-file's first line is not that title, with
+#      or without the `(#n)` numbers that end either one and the whitespace around either one,
+#      since the squash takes its subject from the title; after `git fetch origin`,
+#      this checkout's scripts/merge-pr and scripts/merge-fences equal origin/main's. It stops on
+#      any difference:
 #      an older copy, from a branch cut before a check reached main, leaves that check out (on
 #      #1746, #1743's migration check), and a copy the PR or a local edit changed is not main's
 #      yet. Checks 3 to 5 compare them again with the origin/main SHA they read;
@@ -135,6 +138,19 @@ echo "head: $sha"
 if [[ $style == squash && ${title%"(#$pr)"} =~ \(#([0-9]+)\)[[:space:]]*$ ]]; then
   bare=$(sed -E 's/[[:space:]]*\(#[0-9]+\)[[:space:]]*$//' <<<"${title%"(#$pr)"}")
   fail "the title ends in (#${BASH_REMATCH[1]}), and the squash appends (#$pr). Retitle it with: fj pr -R origin edit $pr title \"$bare\" (give the title: without one, fj opens an editor). A retitle moves no SHA, so re-run this at once. Keep Closes #${BASH_REMATCH[1]} in the squash body (the fix commit's body or --body-file)."
+fi
+# The squash takes its subject from the title, so a body file that opens with the title would
+# print the subject twice on main. Both sides are compared without the whitespace around them and
+# the `(#n)` numbers that end them, whichever numbers those are.
+subject_core() {
+  local s=$1 re='^(.*[^[:space:]])?[[:space:]]*\(#[0-9]+\)[[:space:]]*$'
+  s=${s#"${s%%[![:space:]]*}"}
+  while [[ $s =~ $re ]]; do s=${BASH_REMATCH[1]}; done
+  printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
+if [[ -n $body_file ]]; then
+  [[ $(subject_core "${body_text%%$'\n'*}") != "$(subject_core "$title")" ]] ||
+    fail "--body-file: its first line is the PR title, which the squash already takes as its subject. Write the body only, the text after a commit message's subject and blank line, and re-run this."
 fi
 
 fetch_head() {
