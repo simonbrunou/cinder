@@ -21,6 +21,13 @@ defmodule Cinder.Download.Client.Fetch do
   `bytes/3` is `answer/3` followed by `Cinder.Download.Client.DownloadCheck.check/2`, which hands
   a client only a recognised file (#1658). `attributed/3` is `answer/3`'s answer beside which host
   gave it (#1659).
+
+  All three read `:connect_timeout` from `opts`, in milliseconds, 5,000 when unset: the timeout
+  of each new network connection a hop opens. A hop that reuses a pooled connection, or that a
+  `:plug` answers, opens none. No production caller sets it; a test sets it for headroom on a
+  loaded host (#1882). An unpinned hop with no `:plug` goes through Req's Finch adapter, which
+  starts and keeps a Finch pool for each distinct set of pool options, so each distinct value adds
+  one: a caller passes a fixed value.
   """
 
   alias Cinder.Download.Client.DownloadCheck
@@ -127,7 +134,7 @@ defmodule Cinder.Download.Client.Fetch do
       |> HTTPPolicy.request_options(
         receive_timeout: Keyword.get(opts, :receive_timeout, 15_000),
         pool_timeout: 5_000,
-        connect_options: [timeout: 5_000],
+        connect_options: [timeout: Keyword.get(opts, :connect_timeout, 5_000)],
         retry: false,
         redirect: false,
         plug: Keyword.get(opts, :plug)
