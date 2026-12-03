@@ -14,6 +14,10 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
   @stub Cinder.DownloadCheckStub
   @max_bytes 64 * 1024
 
+  # The check counts a limit's wait from its `:now` option, so three "a limit" tests pass this
+  # fixed time and expect the exact end: a slow fetch on a loaded host cannot move it (#1829).
+  @now ~U[2026-01-01 00:00:00Z]
+
   defp fetch(link \\ @link, opts \\ []) do
     Fetch.bytes(
       link,
@@ -736,9 +740,19 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
   describe "a limit" do
     test "HTTP 429 with Retry-After: 600 is a limit that ends 10 minutes later" do
       from_source(429, "", [{"retry-after", "600"}])
+      assert fetch(@link, now: @now) == {:error, {:indexer_limit, DateTime.add(@now, 600)}}
+    end
+
+    # Without `:now` the check reads the wall clock once the answer arrives, so this 600 s limit
+    # ends between 600 s after a clock read before the fetch and 600 s after one once it returns.
+    test "with no :now option, the check counts the wait from the wall clock" do
+      from_source(429, "", [{"retry-after", "600"}])
       before = DateTime.utc_now(:second)
       assert {:error, {:indexer_limit, until}} = fetch()
-      assert DateTime.diff(until, before) in 600..602
+      after_fetch = DateTime.utc_now(:second)
+
+      assert DateTime.compare(until, DateTime.add(before, 600)) in [:gt, :eq]
+      assert DateTime.compare(until, DateTime.add(after_fetch, 600)) in [:lt, :eq]
     end
 
     test "a limit from another host keeps its status, so it is no limit of the indexer's" do
@@ -751,17 +765,15 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
 
     test "HTTP 429 with no stated wait ends the limit after one hour" do
       from_source(429, "")
-      before = DateTime.utc_now(:second)
-      assert {:error, {:indexer_limit, until}} = fetch()
-      assert DateTime.diff(until, before) in 3600..3602
+      assert fetch(@link, now: @now) == {:error, {:indexer_limit, DateTime.add(@now, 3600)}}
     end
 
     test "Newznab errors 500 and 501 that hold \"limit\" are limits, timed by Retry in N minutes" do
       for code <- [500, 501] do
         from_source(200, error_body(code, "Request limit reached. Retry in 5 minutes"))
-        before = DateTime.utc_now(:second)
-        assert {:error, {:indexer_limit, until}} = fetch()
-        assert {code, DateTime.diff(until, before) in 300..302} == {code, true}
+
+        assert {code, fetch(@link, now: @now)} ==
+                 {code, {:error, {:indexer_limit, DateTime.add(@now, 300)}}}
       end
     end
 
