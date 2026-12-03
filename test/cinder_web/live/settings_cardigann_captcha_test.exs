@@ -25,6 +25,7 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
   @now ~U[2026-11-26 12:00:00Z]
   @answer "XyZ12-answer"
   @png <<0x89, "PNG\r\n", 0x1A, "\n", "png-body">>
+  @after_switch "Once you switch, solve this indexer's captcha in its Edit dialog."
 
   setup :register_and_log_in_admin
   setup :reset_cinder_env
@@ -46,9 +47,9 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
     %{copy: copy}
   end
 
-  defp captcha_definition(extra \\ %{}) do
+  defp captcha_definition(id \\ "tracker", extra \\ %{}) do
     definition(
-      "tracker",
+      id,
       Map.merge(
         %{
           "links" => [link(), "https://second.invalid/"],
@@ -149,6 +150,8 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
 
   defp open_edit(lv, row), do: lv |> element("#indexer-#{row.id}-edit") |> render_click()
 
+  defp open_switch(lv, row), do: lv |> element("#indexer-#{row.id}-switch") |> render_click()
+
   defp load(lv) do
     lv |> target() |> render_click("load_captcha", %{})
     render_async(lv)
@@ -187,6 +190,8 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
   end
 
   defp submit(lv, typed), do: lv |> target() |> render_submit("save", form_params(lv, typed))
+
+  defp change(lv, typed), do: lv |> target() |> render_change("change", form_params(lv, typed))
 
   defp answer_field(lv) do
     [input] = nodes(lv, "input[name='captcha[answer]']")
@@ -540,6 +545,70 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
       assert_receive {TestRunner, :finished, ^id, _result}
       # The page gets the same broadcast: its read of the rows follows it.
       eventually(fn -> render(lv) =~ "Login needs a captcha: solve it in Settings" end)
+    end
+  end
+
+  # A Switch opens the form on the replacing copy (#1945). Its captcha is solved in the row's Edit
+  # once the Switch is saved, so the form says so, as the Add form does before its save.
+  describe "a Switch to a copy whose login shows an image captcha" do
+    setup do
+      plain = definition("tracker")
+      mirror!(plain)
+
+      row =
+        cardigann!(plain, %{"username" => "frieren", "password" => "pw-Secret-91"}, %{
+          name: "Switch site",
+          enabled: false
+        })
+
+      newer = captcha_definition("newer", %{"replaces" => ["tracker"]})
+      assert {:ok, {:loaded, _}} = apply_files([{"v11", "newer.yml", newer}])
+      %{row: row}
+    end
+
+    test "says the captcha is solved in Edit after the save, also after a change and a refused save",
+         %{conn: conn, row: row} do
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      open_switch(lv, row)
+      assert has?(lv, "#indexer-dialog-title", "Switch to newer.yml")
+      assert has?(lv, "#indexer-form-captcha-after-switch", @after_switch)
+      refute has?(lv, "#indexer-form-captcha-after-save")
+      refute has?(lv, "#indexer-form-captcha")
+
+      change(lv, %{"indexer[name]" => "Renamed site"})
+      assert has?(lv, "#indexer-form-captcha-after-switch", @after_switch)
+
+      submit(lv, %{"indexer[base_url]" => ""})
+      assert has?(lv, "#indexer-dialog-title", "Switch to newer.yml")
+      assert dialog(lv) =~ "Enter the indexer&#39;s URL."
+      assert has?(lv, "#indexer-form-captcha-after-switch", @after_switch)
+    end
+
+    # What the line says: the save closes the dialog, and the row's Edit shows the captcha.
+    test "once the Switch is saved, the row's Edit shows the captcha", %{conn: conn, row: row} do
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      open_switch(lv, row)
+      submit(lv, %{})
+
+      [stored] = Indexers.list()
+      assert stored.definition == "newer.yml"
+      refute has_element?(lv, "#indexer-dialog")
+
+      open_edit(lv, stored)
+      assert has?(lv, "#indexer-form-captcha")
+      refute has?(lv, "#indexer-form-captcha-after-switch")
+    end
+
+    test "a Switch to a copy with no captcha says nothing about one", %{conn: conn, row: row} do
+      # A newer commit's copy of the same name, with no captcha.
+      newer = definition("newer", %{"replaces" => ["tracker"]})
+      assert {:ok, {:loaded, _}} = apply_files([{"v11", "newer.yml", newer}])
+
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      open_switch(lv, row)
+      assert has?(lv, "#indexer-dialog-title", "Switch to newer.yml")
+      refute has?(lv, "#indexer-form-captcha-after-switch")
+      refute dialog(lv) =~ ~r/captcha/i
     end
   end
 end

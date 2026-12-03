@@ -422,6 +422,13 @@ defmodule CinderWeb.CardigannComponents do
         >
           {gettext("Save this indexer first, then solve its captcha here.")}
         </p>
+        <p
+          :if={@dialog.mode == :switch and CardigannDialog.captcha?(@dialog)}
+          id="indexer-form-captcha-after-switch"
+          class="mb-2 text-sm"
+        >
+          {gettext("Once you switch, solve this indexer's captcha in its Edit dialog.")}
+        </p>
         <.captcha
           :if={@dialog.mode == :edit and CardigannDialog.captcha?(@dialog)}
           dialog={@dialog}

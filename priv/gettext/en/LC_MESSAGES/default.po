@@ -9893,3 +9893,8 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "Not answered yet. Last Test %{at}: %{outcome}"
 msgstr ""
+
+#: lib/cinder_web/cardigann_components.ex
+#, elixir-autogen, elixir-format
+msgid "Once you switch, solve this indexer's captcha in its Edit dialog."
+msgstr ""

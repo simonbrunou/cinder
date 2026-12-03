@@ -10239,3 +10239,8 @@ msgstr "C’est votre seul indexeur qui fonctionne : après la suppression, aucu
 #, elixir-autogen, elixir-format
 msgid "Not answered yet. Last Test %{at}: %{outcome}"
 msgstr "Pas encore de réponse. Dernier test %{at} : %{outcome}"
+
+#: lib/cinder_web/cardigann_components.ex
+#, elixir-autogen, elixir-format
+msgid "Once you switch, solve this indexer's captcha in its Edit dialog."
+msgstr "Une fois le passage à la nouvelle définition enregistré, résolvez le captcha de cet indexeur dans sa fenêtre « Modifier »."
