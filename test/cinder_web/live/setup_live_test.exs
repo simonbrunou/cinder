@@ -918,6 +918,12 @@ defmodule CinderWeb.SetupLiveTest do
       indexer = usable!(:newznab, "nzb.example")
       {:ok, lv, _html} = live(conn, ~p"/setup")
       validate(lv, "native")
+      # `validate` leaves the page a queued refresh of its indexers table. The refresh queues
+      # `:indexers_changed`, whose handler recomputes the gate. `render/1` and `has_element?/3`
+      # each ping the page before they read: `render/1`'s ping reaches the page's mailbox after
+      # the refresh, and the check's ping after `:indexers_changed`. So the page recomputes the
+      # gate before the disable, not after it (#2014).
+      render(lv)
       assert has_element?(lv, "#finish-setup:not([disabled])")
 
       # Another tab disables it: no message tells this page.
