@@ -390,6 +390,7 @@ defmodule Cinder.LostTestsPartitionsTest do
       :ok =
         TestPartitions.run([], "2", fn _args -> flunk("ran one process") end,
           build: build,
+          lock: [path: Path.join(ctx.tmp_dir, "mix-test.lock")],
           start: fn partition, _total, _args ->
             send(me, {:trapped, partition.n, trapped?()})
             File.write!(partition.log, "Result: 1 passed\n")

@@ -24,6 +24,12 @@ defmodule Cinder.TestPartitions do
   `test-partitions/fences.log`. When they exit non-zero, `run/4` prints that log and raises
   `Mix.Error` before any partition starts.
 
+  Once the fences pass, the run tries to take the host-wide lock of
+  `Cinder.TestPartitions.HostLock` before its partitions start, and frees it once the last one
+  ended, so partitioned runs from several checkouts on one host run one at a time (#1986). A run
+  that waits prints one line saying so, and starts without the lock after 60 minutes, as it
+  does when it cannot take the lock. A one-process run takes no lock.
+
   A partition's output goes to `test-partitions/<number>.log`. `run/4` prints a passed
   partition's log as it ends and a failed one's after every partition ended, then one summary
   line per partition, and raises `Mix.Error` when any partition exited non-zero. The exit status
@@ -47,6 +53,7 @@ defmodule Cinder.TestPartitions do
   partitioned run reads the manifest one process would have left.
   """
 
+  alias Cinder.TestPartitions.HostLock
   alias Cinder.TestPartitions.Partition
 
   @default_count 4
@@ -107,9 +114,12 @@ defmodule Cinder.TestPartitions do
   Runs the suite as `plan/2` says. One process calls `one_process` with `args` and returns what it
   returns. Partitions return `:ok` or raise `Mix.Error`.
 
-  Options, for the tests: `:build`, the build folder to copy (`Mix.Project.build_path/0`), and
+  Options, for the tests: `:build`, the build folder to copy (`Mix.Project.build_path/0`),
   `:start`, a function of the partition, the count and `args` that runs the partition and returns
-  its exit status (`start/4` with the `mix` on `PATH`).
+  its exit status (`start/4` with the `mix` on `PATH`), and `:lock`, the options of
+  `Cinder.TestPartitions.HostLock.settings/1` (`[]`, the host-wide lock). A test passes a lock
+  path of its own: in a bare `mix test`, the run that started the test's partition holds the
+  host-wide one when it took it.
   """
   @spec run([String.t()], String.t() | nil, ([String.t()] -> result), keyword()) :: result | :ok
         when result: term()
@@ -264,15 +274,8 @@ defmodule Cinder.TestPartitions do
     run_fences!(hd(partitions), root, build, args, start)
 
     ended =
-      partitions
-      |> Task.async_stream(&%{&1 | status: start.(&1, count, args)},
-        max_concurrency: count,
-        ordered: false,
-        timeout: :infinity
-      )
-      |> Enum.map(fn {:ok, partition} ->
-        if partition.status == 0, do: print_log(partition, count)
-        partition
+      HostLock.with_lock(Keyword.get(opts, :lock, []), fn ->
+        start_all(partitions, count, args, start)
       end)
       |> Enum.sort_by(& &1.n)
 
@@ -297,6 +300,20 @@ defmodule Cinder.TestPartitions do
             Enum.map_join(failed, ", ", & &1.n)
         )
     end
+  end
+
+  # Starts every partition at once and returns each as it ended, printing a passed one's log.
+  defp start_all(partitions, count, args, start) do
+    partitions
+    |> Task.async_stream(&%{&1 | status: start.(&1, count, args)},
+      max_concurrency: count,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.map(fn {:ok, partition} ->
+      if partition.status == 0, do: print_log(partition, count)
+      partition
+    end)
   end
 
   # Runs the fences as a one-partition run in the first partition's build folder and database,

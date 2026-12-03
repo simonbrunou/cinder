@@ -7,6 +7,7 @@ defmodule Cinder.TestPartitionsTest do
 
   alias Cinder.Test.ChildVM
   alias Cinder.TestPartitions
+  alias Cinder.TestPartitions.HostLock
   alias Cinder.TestPartitions.Partition
 
   describe "plan/2" do
@@ -92,10 +93,13 @@ defmodule Cinder.TestPartitionsTest do
   end
 
   describe "run/4 in one process" do
-    test "calls the alias's own ExUnit step with the arguments as given" do
+    @tag :tmp_dir
+    test "calls the alias's own ExUnit step with the arguments as given", ctx do
       for {args, count} <- [{["test/mix"], nil}, {[], "1"}, {["--failed"], "4"}] do
-        assert TestPartitions.run(args, count, &{:ran, &1}, start: &unexpected_start/3) ==
-                 {:ran, args}
+        assert TestPartitions.run(args, count, &{:ran, &1},
+                 lock: lock(ctx),
+                 start: &unexpected_start/3
+               ) == {:ran, args}
       end
     end
   end
@@ -112,6 +116,7 @@ defmodule Cinder.TestPartitionsTest do
           assert :ok =
                    TestPartitions.run(["--seed", "0"], "3", &unexpected_one_process/1,
                      build: build,
+                     lock: lock(ctx),
                      start: fn partition, total, args ->
                        send(me, {:started, partition.n, total, args, partition.build})
                        File.write!(partition.log, "Result: #{partition.n} passed\n")
@@ -172,6 +177,7 @@ defmodule Cinder.TestPartitionsTest do
         assert :ok =
                  TestPartitions.run([], "3", &unexpected_one_process/1,
                    build: build,
+                   lock: lock(ctx),
                    start: passing_fences(start)
                  )
       end)
@@ -187,6 +193,7 @@ defmodule Cinder.TestPartitionsTest do
       capture_io(fn ->
         TestPartitions.run([], "2", &unexpected_one_process/1,
           build: build,
+          lock: lock(ctx),
           start: fn partition, _total, _args ->
             beam = File.read(Path.join(partition.build, "lib/cinder/ebin/Elixir.Cinder.beam"))
 
@@ -237,6 +244,7 @@ defmodule Cinder.TestPartitionsTest do
           assert_raise Mix.Error, "mix test: 1 of 2 partitions failed: 1", fn ->
             TestPartitions.run([], "2", &unexpected_one_process/1,
               build: build,
+              lock: lock(ctx),
               start: passing_fences(start)
             )
           end
@@ -264,6 +272,7 @@ defmodule Cinder.TestPartitionsTest do
           assert_raise Mix.Error, "mix test: 1 of 2 partitions failed: 2", fn ->
             TestPartitions.run([], "2", &unexpected_one_process/1,
               build: build,
+              lock: lock(ctx),
               start: passing_fences(start)
             )
           end
@@ -285,6 +294,7 @@ defmodule Cinder.TestPartitionsTest do
           assert_raise Mix.Error, "mix test: 2 of 2 partitions failed: 1, 2", fn ->
             TestPartitions.run([], "2", &unexpected_one_process/1,
               build: build,
+              lock: lock(ctx),
               start: passing_fences(start)
             )
           end
@@ -310,6 +320,7 @@ defmodule Cinder.TestPartitionsTest do
         assert_raise Mix.Error, "mix test: 1 of 2 partitions failed: 2", fn ->
           TestPartitions.run([], "2", &unexpected_one_process/1,
             build: build,
+            lock: lock(ctx),
             start: passing_fences(start)
           )
         end
@@ -340,6 +351,7 @@ defmodule Cinder.TestPartitionsTest do
       capture_io(fn ->
         TestPartitions.run([], "2", &unexpected_one_process/1,
           build: build,
+          lock: lock(ctx),
           start: passing_fences(start)
         )
       end)
@@ -373,6 +385,7 @@ defmodule Cinder.TestPartitionsTest do
                        fn ->
                          TestPartitions.run([], "2", &unexpected_one_process/1,
                            build: build,
+                           lock: lock(ctx),
                            start: start
                          )
                        end
@@ -383,6 +396,435 @@ defmodule Cinder.TestPartitionsTest do
       assert output =~ "==> mix test: the fences exited 2\n"
       assert output =~ "1) test fence (Cinder.CodeHealthTest)"
       assert read_manifest(base) == {1, %{{F, :"test fence"} => "test/code_health_test.exs"}}
+    end
+  end
+
+  describe "run/4 and the host-wide lock" do
+    @describetag :tmp_dir
+
+    test "a run waits while another holds the lock, then takes it and starts", ctx do
+      build = build!(ctx.tmp_dir)
+      holder = hold!(lock_path(ctx))
+      {flock, calls} = counting_flock!(ctx.tmp_dir)
+      me = self()
+
+      {task, io} =
+        start_run(
+          build: build,
+          lock: [path: lock_path(ctx), poll_ms: 50, flock: flock],
+          start:
+            passing_fences(fn partition, _total, _args ->
+              send(me, {:started, partition.n})
+              File.write!(partition.log, "Result: 1 passed\n")
+              0
+            end)
+        )
+
+      waiting =
+        "mix test: waiting for another full run, which holds the host-wide lock " <>
+          lock_path(ctx) <> "\n"
+
+      await_output(io, waiting)
+      # Three tries found the lock held: the wait line still prints once.
+      await_calls(calls, 3)
+      refute_received {:started, _}
+      release!(holder)
+      assert {:ok, :ok} = Task.await(task, 30_000)
+      assert_received {:started, 1}
+      assert_received {:started, 2}
+
+      took = "mix test: took the host-wide lock #{lock_path(ctx)}\n"
+      out = output(io)
+      assert [_, after_wait] = String.split(out, waiting)
+      assert after_wait =~ took
+      refute out =~ "stopped waiting"
+    end
+
+    test "a waiting run tries again every poll_ms", ctx do
+      build = build!(ctx.tmp_dir)
+      holder = hold!(lock_path(ctx))
+      {flock, calls} = counting_flock!(ctx.tmp_dir)
+
+      {task, _io} =
+        start_run(
+          build: build,
+          lock: [path: lock_path(ctx), poll_ms: 50, flock: flock],
+          start: passing_fences(&passing_partition/3)
+        )
+
+      [first | _] = times = await_calls(calls, 9)
+      release!(holder)
+      assert {:ok, :ok} = Task.await(task, 30_000)
+      # Eight sleeps of 50 ms and nine flock starts; eight sleeps of 1 s, the default, take 8 s.
+      assert (Enum.at(times, 8) - first) / 1_000_000 < 5_000
+    end
+
+    test "the wait line names the checkout the lock file holds", ctx do
+      build = build!(ctx.tmp_dir)
+      holder = hold!(lock_path(ctx))
+      File.write!(lock_path(ctx), "/home/someone/cinder-other")
+
+      {task, io} =
+        start_run(
+          build: build,
+          lock: [path: lock_path(ctx), poll_ms: 50],
+          start: passing_fences(&passing_partition/3)
+        )
+
+      await_output(
+        io,
+        "mix test: waiting for the full run of /home/someone/cinder-other, which holds the " <>
+          "host-wide lock #{lock_path(ctx)}\n"
+      )
+
+      release!(holder)
+      assert {:ok, :ok} = Task.await(task, 30_000)
+      refute output(io) =~ "another full run"
+    end
+
+    test "a run that finds the lock free prints no wait line, and empties the file after", ctx do
+      build = build!(ctx.tmp_dir)
+      # A folder that does not exist yet, as ~/.cache/cinder on a first run.
+      path = Path.join([ctx.tmp_dir, "cache", "cinder", "mix-test.lock"])
+      me = self()
+
+      output =
+        capture_io(fn ->
+          assert :ok =
+                   TestPartitions.run([], "2", &unexpected_one_process/1,
+                     build: build,
+                     lock: [path: path],
+                     start:
+                       passing_fences(fn partition, total, args ->
+                         send(me, {:holds, File.read!(path)})
+                         passing_partition(partition, total, args)
+                       end)
+                   )
+        end)
+
+      assert output =~ "mix test: took the host-wide lock #{path}\n"
+      refute output =~ "waiting"
+      # The run names its checkout while it holds the lock, and no one once it freed it.
+      assert_received {:holds, checkout}
+      assert checkout == File.cwd!()
+      assert File.read!(path) == ""
+    end
+
+    test "a run whose wait reaches the bound starts its partitions without the lock", ctx do
+      build = build!(ctx.tmp_dir)
+      holder = hold!(lock_path(ctx))
+      me = self()
+      started_at = System.monotonic_time(:millisecond)
+
+      output =
+        capture_io(fn ->
+          assert :ok =
+                   TestPartitions.run([], "2", &unexpected_one_process/1,
+                     build: build,
+                     lock: [path: lock_path(ctx), wait_ms: 300, poll_ms: 10_000],
+                     start:
+                       passing_fences(fn partition, total, args ->
+                         send(me, {:started, partition.n, System.monotonic_time(:millisecond)})
+                         passing_partition(partition, total, args)
+                       end)
+                   )
+        end)
+
+      release!(holder)
+      assert_received {:started, 1, at}
+      assert_received {:started, 2, _}
+      # The fences and the build copies run before the wait, so the floor is the wait alone. The
+      # run sleeps no further than the bound: a full 10 s poll would start the partitions later.
+      assert at - started_at >= 300
+      assert at - started_at < 5_000
+
+      assert output =~
+               "mix test: stopped waiting for the host-wide lock #{lock_path(ctx)} after 300 ms; " <>
+                 "starting the partitions without it\n"
+
+      refute output =~ "took the host-wide lock"
+    end
+
+    test "a run that cannot take the lock says so once and runs its partitions", ctx do
+      file = Path.join(ctx.tmp_dir, "a-file")
+      File.write!(file, "")
+      under_file = Path.join(file, "mix-test.lock")
+      missing = Path.join(ctx.tmp_dir, "no-flock")
+
+      for {lock, reason} <- [
+            {[path: under_file], "not a directory"},
+            {[path: lock_path(ctx), flock: nil], "no flock on PATH"},
+            {[path: lock_path(ctx), flock: missing], "cannot start #{missing}: :enoent"},
+            {[path: lock_path(ctx), flock: System.find_executable("false")], "flock exited 1"}
+          ] do
+        build = build!(ctx.tmp_dir)
+        me = self()
+
+        output =
+          capture_io(fn ->
+            assert :ok =
+                     TestPartitions.run([], "2", &unexpected_one_process/1,
+                       build: build,
+                       lock: lock,
+                       start:
+                         passing_fences(fn partition, total, args ->
+                           send(me, {:started, partition.n})
+                           passing_partition(partition, total, args)
+                         end)
+                     )
+          end)
+
+        line =
+          "mix test: cannot take the host-wide lock #{lock[:path]} (#{reason}); " <>
+            "running without it\n"
+
+        # The cannot line is the run's only line about the lock.
+        assert output =~ line
+        assert length(String.split(output, "host-wide lock")) == 2, output
+        assert_received {:started, 1}
+        assert_received {:started, 2}
+      end
+    end
+
+    test "a red fence stops the run without waiting for the lock", ctx do
+      build = build!(ctx.tmp_dir)
+      holder = hold!(lock_path(ctx))
+
+      start = fn partition, _total, _args ->
+        File.write!(partition.log, "Result: 1/2 passed\n")
+        2
+      end
+
+      output =
+        capture_io(fn ->
+          assert_raise Mix.Error, ~r/the fences .* exited 2, so no partition started/, fn ->
+            TestPartitions.run([], "2", &unexpected_one_process/1,
+              build: build,
+              lock: [path: lock_path(ctx), wait_ms: 200, poll_ms: 50],
+              start: start
+            )
+          end
+        end)
+
+      release!(holder)
+      refute output =~ "host-wide lock"
+    end
+
+    test "a one-process run starts at once while another run holds the lock", ctx do
+      holder = hold!(lock_path(ctx))
+
+      for {args, count} <- [{["test/mix"], nil}, {[], "1"}] do
+        output =
+          capture_io(fn ->
+            assert TestPartitions.run(args, count, &{:ran, &1},
+                     lock: [path: lock_path(ctx), wait_ms: 200, poll_ms: 50],
+                     start: &unexpected_start/3
+                   ) == {:ran, args}
+          end)
+
+        refute output =~ "host-wide lock"
+      end
+
+      release!(holder)
+    end
+
+    test "a run frees the lock after a failed partition and after a raise", ctx do
+      fail = fn partition, _total, _args ->
+        File.write!(partition.log, "Result: 0/1 passed\n")
+        1
+      end
+
+      # A partition that leaves no log: printing it raises File.Error.
+      raise_on_print = fn _partition, _total, _args -> 0 end
+
+      for {start, error} <- [{fail, Mix.Error}, {raise_on_print, File.Error}] do
+        capture_io(fn ->
+          assert_raise error, fn ->
+            TestPartitions.run([], "2", &unexpected_one_process/1,
+              build: build!(ctx.tmp_dir),
+              lock: lock(ctx),
+              start: passing_fences(start)
+            )
+          end
+        end)
+
+        output =
+          capture_io(fn ->
+            assert :ok =
+                     TestPartitions.run([], "2", &unexpected_one_process/1,
+                       build: build!(ctx.tmp_dir),
+                       lock: [path: lock_path(ctx), wait_ms: 200, poll_ms: 50],
+                       start: passing_fences(&passing_partition/3)
+                     )
+          end)
+
+        assert output =~ "mix test: took the host-wide lock #{lock_path(ctx)}\n"
+        refute output =~ "waiting"
+      end
+    end
+  end
+
+  describe "HostLock" do
+    @describetag :tmp_dir
+
+    @boot_ms ChildVM.timeout_ms()
+
+    test "the defaults: a 60-minute wait bound, a try every second and the flock on PATH" do
+      settings = HostLock.settings([])
+      assert settings.wait_ms == 3_600_000
+      assert settings.poll_ms == 1_000
+      assert settings.flock == System.find_executable("flock")
+    end
+
+    test "release/1 returns once the flock process exited, so the lock is free", ctx do
+      path = lock_path(ctx)
+      port = acquire!(path)
+
+      assert :ok = HostLock.release(port)
+      assert {_, 0} = System.cmd("flock", ["-n", path, "true"])
+      # release/1 took the exit status: a release that returned before it leaves it here.
+      await_closed(port)
+      refute_received {^port, _}
+    end
+
+    test "release/1 leaves no message of the port behind when the holder prints", ctx do
+      path = lock_path(ctx)
+      port = acquire!(path)
+      # The holder's `: > "$0"` now fails on a folder and prints why.
+      File.rm!(path)
+      File.mkdir!(path)
+
+      assert :ok = HostLock.release(port)
+      await_closed(port)
+      refute_received {^port, _}
+    end
+
+    test "release/1 after its flock died returns and keeps the next holder's checkout", ctx do
+      path = lock_path(ctx)
+      port = acquire!(path)
+
+      # `flock` leads a process group of its own, which its `sh` shares.
+      {:os_pid, pid} = Port.info(port, :os_pid)
+      {_, 0} = System.cmd("kill", ["-KILL", "--", "-#{pid}"])
+      await_closed(port)
+
+      # The lock is free once its holder died, and the next holder names its checkout.
+      File.write!(path, "stale")
+      next = acquire!(path)
+      assert File.read!(path) == File.cwd!()
+
+      assert :ok = HostLock.release(port)
+      assert File.read!(path) == File.cwd!()
+      assert :ok = HostLock.release(next)
+    end
+
+    test "the default lock path is the same for every checkout, build folder and TMPDIR", ctx do
+      path = HostLock.settings([]).path
+      assert path == Path.join(System.user_home!(), ".cache/cinder/mix-test.lock")
+
+      other = Path.join(ctx.tmp_dir, "other-checkout")
+      File.mkdir_p!(other)
+
+      {child, 0} =
+        ChildVM.run(
+          # `Mix.Project.build_path/0` reads MIX_BUILD_PATH on each call.
+          ~s|System.put_env("MIX_BUILD_PATH", "#{other}/_build"); | <>
+            ~s|IO.puts(Cinder.TestPartitions.HostLock.settings([]).path)|,
+          other,
+          Path.dirname(:code.which(TestPartitions)),
+          env: {"TMPDIR", other}
+        )
+
+      assert child == path
+    end
+
+    test "a run with no :lock option takes the lock under the home directory", ctx do
+      home = Path.join(ctx.tmp_dir, "home")
+      File.mkdir_p!(home)
+      build = build!(Path.join(ctx.tmp_dir, "checkout"))
+
+      code = """
+      Mix.start()
+
+      :ok =
+        Cinder.TestPartitions.run([], "2", fn _ -> raise "ran one process" end,
+          build: #{inspect(build)},
+          start: fn partition, _total, _args ->
+            File.write!(partition.log, "Result: 1 passed\\n")
+            0
+          end
+        )
+      """
+
+      {output, 0} =
+        ChildVM.run(code, ctx.tmp_dir, Path.dirname(:code.which(TestPartitions)),
+          env: {"HOME", home}
+        )
+
+      lock = Path.join(home, ".cache/cinder/mix-test.lock")
+      assert output =~ "mix test: took the host-wide lock #{lock}\n"
+      assert File.read!(lock) == ""
+    end
+
+    test "two runs in two OS processes never run partitions at the same time", ctx do
+      %{port: port, dir: child_dir, events: events, release: release} =
+        child_run!(ctx.tmp_dir, "child-a")
+
+      build = build!(ctx.tmp_dir)
+
+      {task, io} =
+        start_run(
+          build: build,
+          lock: [path: lock_path(ctx), poll_ms: 50],
+          start:
+            passing_fences(fn partition, total, args ->
+              File.write!(events, "parent start #{partition.n}\n", [:append])
+              passing_partition(partition, total, args)
+            end)
+        )
+
+      await_output(
+        io,
+        "mix test: waiting for the full run of #{child_dir}, which holds the host-wide lock " <>
+          "#{lock_path(ctx)}\n"
+      )
+
+      File.write!(release, "")
+      assert_receive {^port, {:data, {:eol, "exit 0"}}}, @boot_ms
+      assert {:ok, :ok} = Task.await(task, 30_000)
+      assert output(io) =~ "mix test: took the host-wide lock #{lock_path(ctx)}\n"
+
+      lines = events |> File.read!() |> String.split("\n", trim: true)
+      {child, parent} = Enum.split_while(lines, &String.starts_with?(&1, "child"))
+
+      assert Enum.sort(child) == [
+               "child end 1",
+               "child end 2",
+               "child start 1",
+               "child start 2"
+             ]
+
+      assert Enum.sort(parent) == ["parent start 1", "parent start 2"]
+    end
+
+    test "a run waiting on a holder killed with SIGKILL takes the lock", ctx do
+      %{port: port, pid: pid} = child_run!(ctx.tmp_dir, "child-b")
+      build = build!(ctx.tmp_dir)
+
+      {task, io} =
+        start_run(
+          build: build,
+          lock: [path: lock_path(ctx), poll_ms: 50],
+          start: passing_fences(&passing_partition/3)
+        )
+
+      await_output(io, "mix test: waiting for the full run of")
+      {_, 0} = System.cmd("kill", ["-KILL", pid])
+      assert_receive {^port, {:data, {:eol, "exit " <> _}}}, @boot_ms
+      # The bound is 60 minutes, so only the kill frees the lock before ExUnit's timeout.
+      assert {:ok, :ok} = Task.await(task, 30_000)
+      assert output(io) =~ "mix test: took the host-wide lock #{lock_path(ctx)}\n"
+      refute output(io) =~ "stopped waiting"
     end
   end
 
@@ -573,6 +1015,196 @@ defmodule Cinder.TestPartitionsTest do
       else
         start.(partition, total, args)
       end
+    end
+  end
+
+  # Starts a child VM in `<dir>/<name>` that runs a partitioned `run/4` on the lock of `dir`'s
+  # test, with two partitions that each wait for the `release` file. Returns once the child took
+  # the lock, with the child's port, OS pid, folder, events file and release file. The events
+  # file gets one line as each partition starts and ends. A partition gives up after 60 s, so a
+  # red test leaves no child behind for long.
+  defp child_run!(dir, name) do
+    child_dir = Path.join(dir, name)
+    File.mkdir_p!(child_dir)
+    build = build!(child_dir)
+    lock = Path.join(dir, "mix-test.lock")
+    events = Path.join(dir, "events")
+    release = Path.join(dir, "release")
+
+    code = """
+    Mix.start()
+    IO.puts("pid \#{System.pid()}")
+
+    wait = fn wait, n ->
+      cond do
+        File.exists?(#{inspect(release)}) -> :ok
+        n == 0 -> :gave_up
+        true -> Process.sleep(20) && wait.(wait, n - 1)
+      end
+    end
+
+    :ok =
+      Cinder.TestPartitions.run([], "2", fn _ -> raise "ran one process" end,
+        build: #{inspect(build)},
+        lock: [path: #{inspect(lock)}, poll_ms: 50],
+        start: fn partition, _total, _args ->
+          File.write!(partition.log, "Result: 1 passed\\n")
+
+          if Path.basename(partition.log) != "fences.log" do
+            File.write!(#{inspect(events)}, "child start \#{partition.n}\\n", [:append])
+            :ok = wait.(wait, 3_000)
+            File.write!(#{inspect(events)}, "child end \#{partition.n}\\n", [:append])
+          end
+
+          0
+        end
+      )
+    """
+
+    port =
+      ChildVM.open(code, child_dir, Path.dirname(:code.which(TestPartitions)),
+        env: {"TMPDIR", child_dir}
+      )
+
+    assert_receive {^port, {:data, {:eol, "pid " <> pid}}}, ChildVM.timeout_ms()
+
+    # A test that fails before it releases the child would leave it waiting for the release
+    # file, and the next run of the test reuses the same tmp_dir: that child then wrote its
+    # lines into the next run's events file. A child already gone makes `kill` exit 1.
+    on_exit(fn -> System.cmd("kill", ["-KILL", pid], stderr_to_stdout: true) end)
+
+    assert_receive {^port, {:data, {:eol, "mix test: took the host-wide lock " <> ^lock}}},
+                   ChildVM.timeout_ms()
+
+    %{port: port, pid: pid, dir: child_dir, events: events, release: release}
+  end
+
+  defp passing_partition(partition, _total, _args) do
+    File.write!(partition.log, "Result: 1 passed\n")
+    0
+  end
+
+  # Waits up to 10 s for `port` to close; a port closed already answers at once.
+  defp await_closed(port) do
+    ref = Port.monitor(port)
+    assert_receive {:DOWN, ^ref, :port, ^port, _reason}, 10_000
+  end
+
+  # An executable that logs each call's time in ns to the returned log, then runs `flock`.
+  defp counting_flock!(dir) do
+    exe = Path.join(dir, "counting-flock")
+    log = Path.join(dir, "flock-calls")
+
+    File.write!(exe, """
+    #!/bin/sh
+    date +%s%N >> #{log}
+    exec #{System.find_executable("flock")} "$@"
+    """)
+
+    File.chmod!(exe, 0o755)
+    {exe, log}
+  end
+
+  defp calls(log) do
+    case File.read(log) do
+      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&String.to_integer/1)
+      {:error, :enoent} -> []
+    end
+  end
+
+  # Polls `log` until it holds `count` calls, for up to 20 s, and returns their times.
+  defp await_calls(log, count) do
+    await_calls(log, count, System.monotonic_time(:millisecond) + 20_000)
+  end
+
+  defp await_calls(log, count, deadline) do
+    calls = calls(log)
+
+    cond do
+      length(calls) >= count ->
+        calls
+
+      System.monotonic_time(:millisecond) > deadline ->
+        flunk("flock ran #{length(calls)} times, not #{count}")
+
+      true ->
+        Process.sleep(50)
+        await_calls(log, count, deadline)
+    end
+  end
+
+  # Takes the lock at `path` in this process through HostLock and returns its port.
+  defp acquire!(path) do
+    capture_io(fn -> send(self(), {:held, HostLock.acquire(path: path)}) end)
+    assert_received {:held, port} when is_port(port)
+    port
+  end
+
+  defp lock_path(ctx), do: Path.join(ctx.tmp_dir, "mix-test.lock")
+
+  # The lock of this test's own tmp_dir: in a bare `mix test`, the run that started this file's
+  # partition holds the host-wide one when it took it, so a run here on the default path would
+  # wait on its own parent run.
+  defp lock(ctx), do: [path: lock_path(ctx)]
+
+  # Takes the lock at `path` through util-linux `flock`, as another run's lock process does, and
+  # returns its port. Fails the test when the lock is not free.
+  defp hold!(path) do
+    port =
+      Port.open({:spawn_executable, System.find_executable("flock")}, [
+        :binary,
+        :exit_status,
+        line: 1024,
+        args: ["-n", path, "sh", "-c", "echo locked; read -r _"]
+      ])
+
+    assert_receive {^port, {:data, {:eol, "locked"}}}, 10_000
+    port
+  end
+
+  defp release!(port) do
+    Port.command(port, "\n")
+    assert_receive {^port, {:exit_status, 0}}, 10_000
+  end
+
+  # Starts a two-partition `run/4` with `opts` in a task whose output goes to a StringIO the test
+  # reads while the run waits. The task returns `{:ok, result}`, or `{:raised, message}` on a
+  # `Mix.Error`.
+  defp start_run(opts) do
+    io = start_supervised!(%{id: StringIO, start: {StringIO, :open, [""]}})
+
+    task =
+      Task.async(fn ->
+        Process.group_leader(self(), io)
+
+        try do
+          {:ok, TestPartitions.run([], "2", &{:one_process, &1}, opts)}
+        rescue
+          error in Mix.Error -> {:raised, error.message}
+        end
+      end)
+
+    {task, io}
+  end
+
+  defp output(io), do: io |> StringIO.contents() |> elem(1)
+
+  # Polls the run's output until it holds `text`, for up to 20 s.
+  defp await_output(io, text) do
+    await_output(io, text, System.monotonic_time(:millisecond) + 20_000)
+  end
+
+  defp await_output(io, text, deadline) do
+    cond do
+      output(io) =~ text ->
+        :ok
+
+      System.monotonic_time(:millisecond) > deadline ->
+        flunk("the run never printed #{inspect(text)}:\n#{output(io)}")
+
+      true ->
+        Process.sleep(50)
+        await_output(io, text, deadline)
     end
   end
 

@@ -692,9 +692,15 @@
 - A full `mix test` ends with its slowest partition, and the dev host's load lengthens it. On
   #1473, at a load average of 11 to 24 on its 16 CPUs, a 4-partition run of `mix test.unchecked`
   took 375 s, without the gates and before #1498 split its slowest module. On #1503 two full runs,
-  gates included, started at a load of 61 and 64 and took 625 s and 755 s. Both ran past the
-  600 s cap of one foreground Bash call, so start a full run in Claude Code with
-  `run_in_background` and `timeout: 1800000`. A background call stops at its `timeout`: on #913
+  gates included, started at a load of 61 and 64 and took 625 s and 755 s. Once its fences pass,
+  a partitioned run also waits, for up to 60 minutes, while another partitioned run on the host
+  holds the host-wide lock (`Cinder.TestPartitions.HostLock`), and prints this line:
+  `mix test: waiting for the full run of <checkout>, which holds the host-wide lock <path>`.
+  It prints `waiting for another full run` when the lock file names no checkout. Full runs side
+  by side at a load of 80 to 114 had failed 7 to 30 tests each that the branch did not touch
+  (#1986). The wait and the run each pass the 600 s cap of one foreground Bash call, so start a
+  full run in Claude Code with `run_in_background` and `timeout: 7200000`, the Bash tool's
+  maximum. A background call stops at its `timeout`: on #913
   a run cut off at 600000 cost about 20 minutes to the green rerun. On #1205 it ended red on a
   new test's `assert {:error, :unexpected_response} = HTTP.server_machine_id(), message`, which
   `test/code_health/assert_match_message_test.exs` rejects: 8 minutes for what the fence run

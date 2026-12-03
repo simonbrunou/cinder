@@ -107,7 +107,7 @@ write.
   review fix, run {{TEST_FIX}}, and CI's full run on the pushed SHA gates that push. Any other
   later push, such as one after a merge of `origin/main`, takes the run the repo's docs ask for.
 - Start a run that can outlast the 600 s cap of one foreground Bash call (a full cinder
-  `mix test`, `docs/agents/testing.md`) with `run_in_background`, `timeout: 1800000` and its
+  `mix test`, `docs/agents/testing.md`) with `run_in_background`, `timeout: 7200000` and its
   output in a file, call `t3_background_wait` with its task id, then wait for the run to exit in
   foreground calls, each a loop bounded by round count as the global CLAUDE.md's round-count
   bullet says. A bare cinder `mix test` prints each passed partition's `Result:` line while
