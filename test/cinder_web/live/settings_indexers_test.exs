@@ -272,6 +272,38 @@ defmodule CinderWeb.SettingsIndexersTest do
              )
     end
 
+    # #1779: the detail line names the Test, so the row shows no second line for it. After an
+    # edit the Test is from other settings: the row asks for a Test and shows the old one below.
+    test "a Test answered with a query error shows in the detail line alone", %{conn: conn} do
+      indexer = indexer!(:newznab, "a.example", %{name: "Alpha"})
+      id = indexer.id
+      usable = indexer!(:newznab, "b.example")
+      {:written, _} = IndexerStatus.record_test(usable, :test_success, @now)
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      click(lv, "#indexer-#{id}-test")
+      assert_receive {:test_started, task_pid, ^id}
+      answer(task_pid, {:query_error, 201})
+      assert_receive {TestRunner, :finished, ^id, _result}
+
+      line = "Not answered yet. Last Test at 12:00: Query refused (code 201)"
+      eventually(fn -> has_element?(lv, "#indexer-#{id}-detail", line) end)
+      assert has_element?(lv, "#indexer-#{id}-badge.badge-warning")
+      refute has_element?(lv, "#indexer-#{id}-last-test")
+      assert has_element?(lv, "#indexer-#{usable.id}-last-test", "Last Test: worked at 12:00")
+
+      {:ok, _edited} = Indexers.update(nil, id, indexer.lock_version, %{api_path: "/v2"})
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      assert has_element?(lv, "#indexer-#{id}-detail", "Not checked yet: press Test in Settings")
+
+      assert has_element?(
+               lv,
+               "#indexer-#{id}-last-test",
+               "Last Test: Query refused (code 201) at 12:00"
+             )
+    end
+
     test "an indexer whose secrets do not decrypt says so and cannot be tested", %{conn: conn} do
       locked = indexer!(:newznab, "locked.example")
       :ok = undecryptable!(locked)

@@ -28,6 +28,14 @@ defmodule CinderWeb.IndexerStateText do
 
   def detail(:never_checked, _now), do: gettext("Not checked yet: press Test in Settings")
 
+  # A Test that left the indexer never checked, such as one answered with a query error (#1779).
+  def detail({:tested_without_answer, outcome, at}, now),
+    do:
+      gettext("Not answered yet. Last Test %{at}: %{outcome}",
+        at: at_phrase(at, now),
+        outcome: test_outcome(outcome)
+      )
+
   def detail({:failure_backoff, until, last_failure, failures}, now),
     do:
       gettext("Backing off %{until} (%{wait}): %{cause}, %{failures}",

@@ -181,6 +181,18 @@ defmodule Cinder.NewznabFixtures do
     end)
   end
 
+  @doc """
+  Stubs `Cinder.NewznabStub` so `host` answers `t=caps` with `caps/0` and every other request
+  with HTTP 400 and `<error code="201">`, which the Newznab adapter reads as `{:query_error, 201}`.
+  """
+  def refuse_queries(host) do
+    route(%{
+      host => fn _conn, query ->
+        if query["t"] == "caps", do: :default, else: {400, error(201, "Incorrect parameter")}
+      end
+    })
+  end
+
   @doc "The search requests (no `t=caps`) the stub received for `host` so far, in order."
   def searches(host) do
     receive_all([])

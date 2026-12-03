@@ -9888,3 +9888,8 @@ msgstr ""
 #, elixir-autogen, elixir-format, fuzzy
 msgid "It is your only working indexer, so after the delete no indexer is known to work."
 msgstr ""
+
+#: lib/cinder_web/indexer_state_text.ex
+#, elixir-autogen, elixir-format
+msgid "Not answered yet. Last Test %{at}: %{outcome}"
+msgstr ""

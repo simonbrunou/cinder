@@ -304,7 +304,7 @@ defmodule CinderWeb.IndexersComponent do
   defp row_view(row, rows, now, testing, only_source?) do
     Map.merge(row, %{
       detail: detail_line(row, now),
-      last_test_line: row.last_test && IndexerStateText.last_test(row.last_test, now),
+      last_test_line: last_test_line(row, now),
       testing?: MapSet.member?(testing, row.id),
       testable?: testable?(row, testing),
       accept?: acceptable?(row.definition_actions),
@@ -313,6 +313,13 @@ defmodule CinderWeb.IndexersComponent do
       focus_after_delete: focus_after_delete(row, rows)
     })
   end
+
+  # A row whose detail line already names its last Test shows no second line for it (#1779).
+  defp last_test_line(%{state: {:tested_without_answer, _outcome, _at}}, _now), do: nil
+  defp last_test_line(%{last_test: nil}, _now), do: nil
+
+  defp last_test_line(%{last_test: last_test}, now),
+    do: IndexerStateText.last_test(last_test, now)
 
   defp detail_line(%{state: :disabled, secrets_readable: false}, now),
     do: IndexerStateText.detail(:undecryptable, now)

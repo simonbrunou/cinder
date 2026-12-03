@@ -10234,3 +10234,8 @@ msgstr "Cinder interroge vos indexeurs lui-même (Intégré), ou passe par Prowl
 #, elixir-autogen, elixir-format
 msgid "It is your only working indexer, so after the delete no indexer is known to work."
 msgstr "C’est votre seul indexeur qui fonctionne : après la suppression, aucun indexeur n’est connu pour fonctionner."
+
+#: lib/cinder_web/indexer_state_text.ex
+#, elixir-autogen, elixir-format
+msgid "Not answered yet. Last Test %{at}: %{outcome}"
+msgstr "Pas encore de réponse. Dernier test %{at} : %{outcome}"

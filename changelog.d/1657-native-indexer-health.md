@@ -16,7 +16,8 @@
   no adapter, or the FlareSolverr toggle on for a type other than Cardigann, #1682), credentials
   rejected, a limit backoff that has not ended, a failure backoff that has not ended, failures or
   a limit whose backoff has ended, usable (a success recorded with no failure or limit after
-  it), and never checked. Under the native source the dashboard's indexer row shows
+  it), tested with no usable answer under its current settings (#1779), and never checked.
+  Under the native source the dashboard's indexer row shows
   `Native.health/0`, which sends no request: red with no indexer added or none enabled, green
   when every enabled indexer is usable, else yellow while one is usable and red when none is,
   naming the first 5 that are not and how many more.

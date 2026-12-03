@@ -36,8 +36,8 @@ defmodule Cinder.CodeHealth.ReqStubSleepTest do
   # A file that aliases or imports `Req` or a module under it, requires one with `as:`, or names
   # either fixtures module in such a form or in an import other than its plain `import`, fails the
   # test "no test file renames Req.Test or the fixtures". A `test/support` function or macro
-  # other than the two `route/1` that installs a stub fails "each test/support function that
-  # installs a Req.Test stub is one the walk follows".
+  # that installs a stub, other than those that test lists, fails "each test/support function
+  # that installs a Req.Test stub is one the walk follows".
   use ExUnit.Case, async: true
 
   @req_test [[:Req, :Test], [:"Elixir", :Req, :Test]]
@@ -261,7 +261,9 @@ defmodule Cinder.CodeHealth.ReqStubSleepTest do
 
     assert helpers == [
              {"test/support/cardigann_fixtures.ex", {:route, 1}},
-             {"test/support/newznab_fixtures.ex", {:route, 1}}
+             {"test/support/newznab_fixtures.ex", {:route, 1}},
+             # Its stub's only fn is its own, which answers and never sleeps.
+             {"test/support/newznab_fixtures.ex", {:refuse_queries, 1}}
            ],
            "The walk follows the two fixtures' route/1 alone among test/support's " <>
              "functions that install a Req.Test stub. A caller's fn given to any other one " <>

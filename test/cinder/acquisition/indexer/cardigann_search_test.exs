@@ -991,6 +991,22 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
       assert status.last_failure == nil
     end
 
+    # #1779: the Test records the partial kind, which starts no backoff and records no success,
+    # so the indexer reads that Test instead of never checked.
+    test "a Test whose only row hits the regex limit reads that Test in the indexer's state" do
+      indexer = nyaa!(&limit_title/1)
+      [fine | _] = frieren()
+
+      route(%{
+        "nyaa.test" => fn _conn, _query -> nyaa_page([%{fine | id: 2, title: @backtracks}]) end
+      })
+
+      assert Native.test_indexer(indexer.id) == {:ok, %{outcome: :regex_limit, at: @now}}
+
+      assert [%{state: {:tested_without_answer, :regex_limit, @now}}] =
+               Native.IndexerState.list(@now)
+    end
+
     test "a keyword filter that hits the regex limit sends no request for that query" do
       limited_keywords = fn definition ->
         put_in(definition, ["search", "keywordsfilters"], [

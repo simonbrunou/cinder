@@ -971,6 +971,23 @@ defmodule CinderWeb.SetupLiveTest do
       assert has_element?(lv, "#setup-check-indexer .hero-x-circle")
     end
 
+    # #1779: the reason names the Test instead of asking for one, and Finish stays locked.
+    test "an indexer whose Test got a query error does not pass, and the reason names that Test",
+         %{conn: conn} do
+      indexer = indexer!(:newznab, "nzb.example")
+      {:written, _} = IndexerStatus.record_test(indexer, {:query_error, 201}, @now)
+      {:ok, lv, _html} = live(conn, ~p"/setup")
+      validate(lv, "native")
+
+      assert has_element?(lv, "#finish-setup[disabled]")
+
+      assert has_element?(
+               lv,
+               "#setup-check-indexer .text-error",
+               "Not answered yet. Last Test at 12:00: Query refused (code 201)"
+             )
+    end
+
     test "a Usenet indexer with only the torrent client working keeps Finish locked",
          %{conn: conn} do
       usable!(:newznab, "nzb.example")

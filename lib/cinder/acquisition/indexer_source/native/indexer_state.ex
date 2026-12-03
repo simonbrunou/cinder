@@ -36,7 +36,10 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
      since it keeps searching on its running copy: `{:definition_update_held, reason,
      last_success_at}`, `{:removed_upstream, last_success_at}` or `{:replaced_by, name,
      last_success_at}`.
-  10. `:never_checked`: no success since its last `config_version` rise, no failure in a row,
+  10. `{:tested_without_answer, outcome, at}`: as rule 11, but its last Test ran under its
+     current `config_version` (#1779), at `at`. Its `outcome` changed no backoff and recorded no
+     success, such as a query error, a Cardigann page a limit cut, or an expired captcha.
+  11. `:never_checked`: no success since its last `config_version` rise, no failure in a row,
      and no limit.
 
   Rules 2 to 5 need the admin (`needs_admin?/1`), and rules 6 to 8 wait themselves out, so red
@@ -69,6 +72,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
           | {:definition_update_held, term(), DateTime.t()}
           | {:removed_upstream, DateTime.t()}
           | {:replaced_by, String.t(), DateTime.t()}
+          | {:tested_without_answer, IndexerStatus.test_outcome(), DateTime.t()}
           | :never_checked
 
   @type entry :: %{
@@ -202,12 +206,29 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
 
   defp state(indexer, status, adapters, now, code) do
     case {Native.not_supported(indexer, adapters), code} do
-      {nil, {:not_supported, feature}} -> {:not_supported, feature}
-      {nil, {:no_longer_loads, reason}} -> {:definition_no_longer_loads, reason}
-      {nil, code} -> status |> recorded_state(now) |> with_code(code)
-      {feature, _code} -> {:not_supported, feature}
+      {nil, {:not_supported, feature}} ->
+        {:not_supported, feature}
+
+      {nil, {:no_longer_loads, reason}} ->
+        {:definition_no_longer_loads, reason}
+
+      {nil, code} ->
+        status |> recorded_state(now) |> with_test(status, indexer) |> with_code(code)
+
+      {feature, _code} ->
+        {:not_supported, feature}
     end
   end
+
+  # A Test under the current `config_version` that left the indexer never checked names itself.
+  defp with_test(:never_checked, status, indexer) do
+    case IndexerStatus.current_test(status, indexer.config_version) do
+      %{outcome: outcome, at: at} -> {:tested_without_answer, outcome, at}
+      nil -> :never_checked
+    end
+  end
+
+  defp with_test(state, _status, _indexer), do: state
 
   # A definition code that is not red stands in for a usable state only.
   defp with_code({:usable, at}, {:held, reason}), do: {:definition_update_held, reason, at}

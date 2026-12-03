@@ -1,7 +1,8 @@
 defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
   # The per-indexer state function, the source's `health/0` and the gate (#1657, #1619 points 6,
   # 13 and 14, #1623 points 1 and 9). Each state is reached through the real status transitions
-  # (`IndexerStatus.record/3`), never by writing a row by hand. Every expected time is a literal.
+  # (`IndexerStatus.record/3`), never by writing a row by hand, except the one test that clears
+  # `last_test_config_version` as the #1779 migration leaves it. Every expected time is a literal.
   #
   # Not async: Native's clock and the adapter map are global config.
   use Cinder.DataCase, async: false
@@ -56,7 +57,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
             {{:definition_update_held, :hosts, @now}, false},
             {{:removed_upstream, @now}, false},
             {{:replaced_by, "successor.yml", @now}, false},
-            {:never_checked, false}
+            {:never_checked, false},
+            {{:tested_without_answer, {:query_error, 201}, @now}, false}
           ],
           IndexerState.needs_admin?(state) != expected,
           do: flunk("#{inspect(state)} is not #{expected}")
@@ -83,7 +85,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
             {{:definition_update_held, :hosts, @now}, true},
             {{:removed_upstream, @now}, true},
             {{:replaced_by, "successor.yml", @now}, true},
-            {:never_checked, false}
+            {:never_checked, false},
+            {{:tested_without_answer, {:query_error, 201}, @now}, false}
           ],
           IndexerState.passes?(%{state: state}) != expected,
           do: flunk("#{inspect(state)} is not #{expected}")
@@ -257,6 +260,97 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
       {:written, _} = IndexerStatus.record_test(indexer, :test_success, @now)
 
       assert state(indexer) == {:usable, @now}
+    end
+  end
+
+  describe "list/1: a Test that got no usable answer (#1779)" do
+    # A Test answered with a query error starts no backoff and records no success
+    # (`IndexerStatus.transition/3`). Under the `config_version` it ran with, the indexer reads
+    # that Test instead of never checked.
+    defp query_error_test!(indexer) do
+      refuse_queries("nzb.example")
+      assert Native.test_indexer(indexer.id) == {:ok, %{outcome: {:query_error, 201}, at: @now}}
+      indexer
+    end
+
+    test "a never-checked indexer whose Test got a query error reads that Test and fails the gate" do
+      indexer!(:newznab, "nzb.example") |> query_error_test!()
+      [entry] = IndexerState.list(@now)
+
+      assert {entry.state, IndexerState.usable?(entry), IndexerState.passes?(entry),
+              IndexerState.needs_admin?(entry.state), IndexerState.passes_gate?(@now)} ==
+               {{:tested_without_answer, {:query_error, 201}, @now}, false, false, false, false}
+    end
+
+    test "an edit after it reads never checked, until a Test under the new version runs" do
+      indexer = indexer!(:newznab, "nzb.example") |> query_error_test!()
+      {:ok, edited} = Indexers.update(nil, indexer.id, indexer.lock_version, %{api_path: "/v2"})
+      assert state(edited) == :never_checked
+
+      query_error_test!(edited)
+      assert state(edited) == {:tested_without_answer, {:query_error, 201}, @now}
+    end
+
+    # A search's write leaves the last Test columns, its `config_version` included.
+    test "a search's write under the same config_version keeps the Test in the state" do
+      indexer = indexer!(:newznab, "nzb.example") |> query_error_test!()
+      assert IndexerStatus.record(indexer, :regex_limit, at(60)) == :written
+
+      assert state(indexer, at(60)) == {:tested_without_answer, {:query_error, 201}, @now}
+    end
+
+    # A partial page after the edit stores the reset row under the new `config_version`, so the
+    # row's own version cannot tell that the last Test ran before the edit.
+    test "an edit, then a write that stores the reset row, still reads never checked" do
+      indexer = indexer!(:newznab, "nzb.example") |> query_error_test!()
+      {:ok, edited} = Indexers.update(nil, indexer.id, indexer.lock_version, %{api_path: "/v2"})
+      assert IndexerStatus.record(edited, :regex_limit, at(60)) == :written
+
+      assert Repo.get(IndexerStatus, indexer.id).config_version == edited.config_version
+      assert state(edited, at(60)) == :never_checked
+    end
+
+    # The migration leaves every row written before it with no `last_test_config_version`.
+    # This test writes that column by hand, the one row here not reached through a transition.
+    test "a last Test with no stored config_version reads never checked" do
+      indexer = indexer!(:newznab, "nzb.example") |> query_error_test!()
+
+      {1, _} =
+        Repo.update_all(from(s in IndexerStatus, where: s.configured_indexer_id == ^indexer.id),
+          set: [last_test_config_version: nil]
+        )
+
+      assert state(indexer) == :never_checked
+    end
+
+    test "each Test outcome that changes no backoff and records no success reads that Test" do
+      for {outcome, n} <-
+            Enum.with_index([
+              {:query_error, 203},
+              :regex_limit,
+              :filter_output_cap,
+              :captcha_expired
+            ]) do
+        indexer = indexer!(:newznab, "n#{n}.example")
+        {:written, _} = IndexerStatus.record_test(indexer, outcome, at(-60))
+
+        assert {outcome, state(indexer)} ==
+                 {outcome, {:tested_without_answer, outcome, ~U[2026-11-26 11:59:00Z]}}
+      end
+    end
+
+    test "a Test that passed, failed or hit a limit reads its own state, not the Test" do
+      for {{answer, expected}, n} <-
+            Enum.with_index([
+              {:test_success, {:usable, @now}},
+              {:timeout, {:failure_backoff, at(60), :timeout, 1}},
+              {{:limit, at(600)}, {:limit_backoff, at(600)}},
+              {{:rejected_credentials, {:code, 100}}, {:credentials_rejected, {:code, 100}}}
+            ]) do
+        indexer = indexer!(:newznab, "n#{n}.example")
+        {:written, _} = IndexerStatus.record_test(indexer, answer, @now)
+        assert {answer, state(indexer)} == {answer, expected}
+      end
     end
   end
 

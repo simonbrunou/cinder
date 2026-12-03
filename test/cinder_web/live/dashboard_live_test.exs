@@ -1125,6 +1125,51 @@ defmodule CinderWeb.DashboardLiveTest do
           do: assert(has_element?(lv, "#dash-health-status-indexer-#{indexer.id}.badge-error"))
     end
 
+    # A Test answered with a query error leaves the status never checked (#1779): the row names
+    # that Test instead of asking for one.
+    defp query_error_test!(indexer) do
+      Cinder.NewznabFixtures.refuse_queries(URI.parse(indexer.base_url).host)
+      assert Native.test_indexer(indexer.id) == {:ok, %{outcome: {:query_error, 201}, at: @now}}
+    end
+
+    test "an indexer whose Test got a query error names that Test, in yellow", %{conn: conn} do
+      put_env(:household_timezone, "Asia/Tokyo")
+      refused = indexer!("Refused")
+      query_error_test!(refused)
+      fresh = indexer!("Fresh")
+
+      lv = rows(conn)
+      line = "Not answered yet. Last Test at 21:00: Query refused (code 201)"
+      assert has_element?(lv, indexer_row(refused) <> " p.text-warning", line)
+      assert has_element?(lv, "#dash-health-status-indexer-#{refused.id}.badge-warning")
+
+      assert has_element?(
+               lv,
+               indexer_row(fresh) <> " p.text-warning",
+               "Not checked yet: press Test in Settings"
+             )
+
+      assert has_element?(
+               lv,
+               "#dashboard-health li:has(#dash-health-status-indexer) p.text-error",
+               "Refused: " <> line
+             )
+    end
+
+    test "the French page words a Test that got a query error", %{conn: conn, user: admin} do
+      assert {:ok, _admin} = Accounts.update_user_locale(admin, %{locale: "fr"})
+      refused = indexer!("Refused")
+      query_error_test!(refused)
+
+      lv = rows(conn)
+
+      assert has_element?(
+               lv,
+               indexer_row(refused) <> " p.text-warning",
+               "Pas encore de réponse. Dernier test à 12:00 : Requête refusée (code 201)"
+             )
+    end
+
     test "every line counts its wait from the instant the check judged the states",
          %{conn: conn} do
       limited = indexer!("Limited")

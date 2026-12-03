@@ -98,6 +98,15 @@ defmodule CinderWeb.IndexerStateTextTest do
       assert IndexerStateText.detail(:never_checked, @now) ==
                "Not checked yet: press Test in Settings"
 
+      assert IndexerStateText.detail(
+               {:tested_without_answer, {:query_error, 201}, at(-60)},
+               @now
+             ) == "Not answered yet. Last Test at 11:59: Query refused (code 201)"
+
+      assert IndexerStateText.detail({:tested_without_answer, :regex_limit, at(-86_400)}, @now) ==
+               "Not answered yet. Last Test on Nov 25 at 12:00: " <>
+                 "A regular expression hit its limit"
+
       assert IndexerStateText.detail({:failure_backoff, at(1_500), :timeout, 3}, @now) ==
                "Backing off until 12:25 (in 25 min): Timed out, 3 failures in a row"
 

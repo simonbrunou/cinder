@@ -63,7 +63,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
   `reset/2` applies a `config_version` rise: the last success clears, the level and the failure
   count go to 0, a failure backoff ends and rejected credentials end. A limit backoff stays, and a
   disable or re-enable, which leaves `config_version`, changes nothing. `read/1` applies it, and
-  the next write stores the reset row under the new version.
+  the next write stores the reset row under the new version. The last Test stays, with the
+  `config_version` it ran under (#1779), so `current_test/2` tells a Test from before the edit.
 
   ## Writes
 
@@ -120,7 +121,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     :login_cookie,
     :captcha
   ]
-  @test_fields [:last_test, :last_test_code, :last_test_at]
+  @test_fields [:last_test, :last_test_code, :last_test_at, :last_test_config_version]
 
   @fields [
     :config_version,
@@ -158,6 +159,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     field :last_test, Ecto.Enum, values: @test_tags
     field :last_test_code, :integer
     field :last_test_at, :utc_datetime
+    field :last_test_config_version, :integer
   end
 
   @type t :: %__MODULE__{}
@@ -374,11 +376,11 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
   @doc """
   Records the answer of a per-indexer Test of `indexer` at `now` (#1657): in one write, the
   status after `answer` (`:test_success` for a pass, else the class or tag as `record/3` takes
-  it) and the last Test, its outcome and `now`. Answers `{:written, last_test}`, `:dropped` (the
-  indexer is gone, or its `config_version` is no longer the one `indexer` carries, so neither
-  the status nor the last Test changes) or `:not_written`, as `record/3` does on an
-  `Exqlite.Error`. A query error leaves the status as `transition/3` does and still stores the
-  last Test.
+  it) and the last Test, its outcome, `now` and the `config_version` it ran under. Answers
+  `{:written, last_test}`, `:dropped` (the indexer is gone, or its `config_version` is no longer
+  the one `indexer` carries, so neither the status nor the last Test changes) or `:not_written`,
+  as `record/3` does on an `Exqlite.Error`. A query error leaves the status as `transition/3`
+  does and still stores the last Test.
   """
   @spec record_test(ConfiguredIndexer.t(), answer(), DateTime.t()) ::
           {:written, last_test()} | :dropped | :not_written
@@ -412,6 +414,18 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     %{outcome: outcome, at: status.last_test_at}
   end
 
+  @doc """
+  The last Test `status` holds when it ran under `config_version` (#1779), else nil: no Test
+  reached it, the Test ran under another `config_version`, or the row was written before the
+  Test's `config_version` was stored.
+  """
+  @spec current_test(t(), integer()) :: last_test() | nil
+  def current_test(%__MODULE__{last_test_config_version: version} = status, config_version)
+      when version == config_version and is_integer(version),
+      do: last_test(status)
+
+  def current_test(%__MODULE__{}, _config_version), do: nil
+
   defp test_outcome(:test_success), do: :success
   defp test_outcome({:query_error, code}), do: {:query_error, code}
   defp test_outcome({:limit, _wait}), do: :limit
@@ -437,7 +451,12 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
 
         row =
           status
-          |> struct!(last_test: tag, last_test_code: code, last_test_at: now)
+          |> struct!(
+            last_test: tag,
+            last_test_code: code,
+            last_test_at: now,
+            last_test_config_version: indexer.config_version
+          )
           |> Map.take([:configured_indexer_id | @fields ++ @test_fields])
 
         Repo.insert_all(__MODULE__, [row],

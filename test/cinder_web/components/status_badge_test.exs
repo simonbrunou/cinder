@@ -202,6 +202,7 @@ defmodule CinderWeb.StatusBadgeTest do
         {{:credentials_rejected, nil}, "Needs attention", "badge-error", "hero-"},
         {{:definition_no_longer_loads, :parse_error}, "Needs attention", "badge-error", "hero-"},
         {:never_checked, "Warning", "badge-warning", "hero-exclamation-triangle"},
+        {{:tested_without_answer, {:query_error, 201}, @at}, "Warning", "badge-warning", "hero-"},
         {{:limit_backoff, @at}, "Warning", "badge-warning", "hero-"},
         {{:failure_backoff, @at, :timeout, 1}, "Warning", "badge-warning", "hero-"},
         {{:retry_due, @at, :limit, 0}, "Warning", "badge-warning", "hero-"},
@@ -230,6 +231,7 @@ defmodule CinderWeb.StatusBadgeTest do
             {{:removed_upstream, @at}, :warning},
             {{:replaced_by, "Other", @at}, :warning},
             {:never_checked, :warning},
+            {{:tested_without_answer, {:query_error, 201}, @at}, :warning},
             {{:limit_backoff, @at}, :warning},
             {:some_new_state, :warning}
           ] do
