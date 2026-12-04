@@ -220,6 +220,43 @@ defmodule CinderWeb.StatusBadgeTest do
       end
     end
 
+    # A dashboard per-indexer row the admin must act on (#1799): its state names no network
+    # failure, so its `:health` badge reads as the indexers table does and keeps its title.
+    test "a per-indexer health error reads Needs attention, with its reason as the title" do
+      for state <- [
+            :undecryptable,
+            {:not_supported, :flaresolverr},
+            {:definition_no_longer_loads, :not_utf8},
+            {:credentials_rejected, {:code, 101}}
+          ] do
+        reason = {:native_indexer, state, @at}
+        html = badge(%{kind: :health, status: {:error, reason}})
+        assert html =~ "Needs attention", inspect(state)
+        assert html =~ "badge-error", inspect(state)
+        assert html =~ "hero-exclamation-circle", inspect(state)
+        refute html =~ "Unreachable", inspect(state)
+        refute html =~ "hero-exclamation-triangle", inspect(state)
+
+        title =
+          reason
+          |> CoreComponents.health_reason()
+          |> Phoenix.HTML.html_escape()
+          |> Phoenix.HTML.safe_to_string()
+
+        assert html =~ ~s(title="#{title}"), inspect(state)
+      end
+    end
+
+    test "the Built-in source row's errors still read Unreachable" do
+      listed = [%{name: "Locked", state: :undecryptable}]
+
+      for reason <- [:no_indexer_added, :no_indexer_enabled, {:native_indexers, listed, 0, @at}] do
+        html = badge(%{kind: :health, status: {:error, reason}})
+        assert html =~ "Unreachable", inspect(reason)
+        refute html =~ "Needs attention", inspect(reason)
+      end
+    end
+
     test "Health.native_indexer_level/1, which the dashboard's per-indexer rows read, gives the same levels" do
       for {state, level} <- [
             {{:usable, @at}, :ok},

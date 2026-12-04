@@ -645,7 +645,9 @@ defmodule CinderWeb.CoreComponents do
 
   `kind` selects the vocabulary; `status` is the state within it. Derived-state callers
   (episode, grab) resolve the atom themselves and pass it; `health` passes `:ok`,
-  `{:warning, reason}`, or `{:error, reason}` (the reason becomes the hover title).
+  `{:warning, reason}`, or `{:error, reason}` (the reason becomes the hover title). A `health`
+  error reads "Unreachable", except a per-indexer row's `{:native_indexer, state, at}`, which
+  reads as the `indexer` kind reads `state`.
 
   ## Examples
 
@@ -876,6 +878,11 @@ defmodule CinderWeb.CoreComponents do
 
   defp badge_spec(:health, {:warning, _reason}),
     do: {gettext("Warning"), "badge-warning", "hero-exclamation-triangle"}
+
+  # A dashboard per-indexer row the admin must act on: its state names no network failure, so the
+  # badge takes the words and icon the indexers table in `/settings` gives that state (#1799).
+  defp badge_spec(:health, {:error, {:native_indexer, state, _at}}),
+    do: badge_spec(:indexer, state)
 
   defp badge_spec(:health, {:error, _reason}),
     do: {gettext("Unreachable"), "badge-error", "hero-exclamation-triangle"}

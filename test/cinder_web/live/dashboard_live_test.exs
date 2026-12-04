@@ -1125,6 +1125,35 @@ defmodule CinderWeb.DashboardLiveTest do
           do: assert(has_element?(lv, "#dash-health-status-indexer-#{indexer.id}.badge-error"))
     end
 
+    # Cinder reached an indexer that rejected its API key, so its row's badge reads as the
+    # indexers table in /settings does (#1799); the Indexers row keeps Unreachable under either
+    # source.
+    test "a red indexer row reads Needs attention, not Unreachable", %{conn: conn} do
+      rejected = indexer!("Rejected")
+      :written = IndexerStatus.record(rejected, {:rejected_credentials, {:code, 101}}, @now)
+      badge = "#dash-health-status-indexer-#{rejected.id}"
+
+      lv = rows(conn)
+      assert has_element?(lv, badge, "Needs attention")
+      refute has_element?(lv, badge, "Unreachable")
+      assert has_element?(lv, badge <> ".badge-error")
+      assert has_element?(lv, badge <> ~s([data-kindle="badge-error|Needs attention"]))
+      assert has_element?(lv, badge <> " .hero-exclamation-circle")
+      refute has_element?(lv, badge <> " .hero-exclamation-triangle")
+
+      assert has_element?(
+               lv,
+               badge <> ~s{[title="API key rejected (code 101): update it in Settings"]}
+             )
+
+      assert has_element?(lv, "#dash-health-status-indexer.badge-error", "Unreachable")
+
+      Req.Test.stub(Cinder.ProwlarrStub, &Plug.Conn.send_resp(&1, 500, ""))
+      put_env(:indexer_source, Prowlarr)
+      lv = rows(conn)
+      assert has_element?(lv, ~s(#dash-health-status-indexer[title="HTTP 500"]), "Unreachable")
+    end
+
     # A Test answered with a query error leaves the status never checked (#1779): the row names
     # that Test instead of asking for one.
     defp query_error_test!(indexer) do
