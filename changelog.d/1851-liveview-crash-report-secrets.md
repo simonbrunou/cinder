@@ -8,5 +8,4 @@
   fields decoded, filtered by the same `config :phoenix, :filter_parameters` rule as Phoenix's own
   event log line: each field whose name contains a listed name, or whose value holds one followed
   by `=`, prints `[FILTERED]`. When any field cannot be decoded, the whole value prints as
-  `[FILTERED]`. A crash in a handler that has no clause for the fields still prints them in the
-  report's stack trace (#2007).
+  `[FILTERED]`.
