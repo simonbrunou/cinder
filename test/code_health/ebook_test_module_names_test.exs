@@ -19,7 +19,7 @@ defmodule Cinder.CodeHealth.EbookTestModuleNamesTest do
   # Code.ensure_loaded?(...)` blocks of the migration tests, which hold no test module today; and
   # a module in an `.ex` file under `test/support`, which the `Cinder.CodeHealthTest` fence reads
   # since the test build compiles it into the app.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   test "no Book*Test module has an Audiobook*Test sibling" do
     files = Path.wildcard("test/**/*.exs")

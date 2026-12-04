@@ -18,7 +18,7 @@ defmodule Cinder.CodeHealth.CompilerOptionsTest do
   # walk does not see include: `Code` reached under an alias of another name or held in a
   # variable, `Kernel.apply/3` or `apply/3` with a function name not written as an atom, and a
   # call to the private `:elixir_config` that the `Code` functions use. A fixture shows each.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @setters [:compiler_options, :put_compiler_option]
 

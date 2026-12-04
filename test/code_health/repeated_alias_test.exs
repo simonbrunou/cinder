@@ -15,7 +15,7 @@ defmodule Cinder.CodeHealth.RepeatedAliasTest do
   # argument, a tuple), at a file's top level, in a `Kernel.defmodule` body, or from a macro; one
   # module spelled two ways, as `__MODULE__.B` beside its full name, `Elixir.A.B` beside `A.B`,
   # or `B.C` through an earlier `alias A.B` beside `A.B.C`.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @sources "{lib,test}/**/*.{ex,exs}"
 

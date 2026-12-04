@@ -26,7 +26,7 @@ defmodule Cinder.CodeHealth.ScriptTempDirTest do
   # value the fence does not read (`$TMP`); a name built from parts (`"TMP""DIR"`,
   # `"temp" + "file"`); in Elixir, `System` under another alias, `apply/3` and a single-quoted
   # charlist.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @name ~r/(?<![\w-])(TMPDIR|mktemp)(?![\w-])/
   @python_name ~r/(?<![\w-])(TMPDIR|tempfile|mktemp)(?![\w-])/

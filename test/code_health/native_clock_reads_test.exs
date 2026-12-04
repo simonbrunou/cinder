@@ -32,7 +32,7 @@ defmodule Cinder.CodeHealth.NativeClockReadsTest do
   # its call to `IndexerState.passes_gate?/0`.
   #
   # Not async: `compile/1` sets global compiler options (`compiler_options_test.exs`).
-  use ExUnit.Case, async: false
+  use Cinder.CodeHealthCase, async: false
 
   alias Cinder.Acquisition.Indexer.NewznabAnswer
   alias Cinder.Acquisition.IndexerSource.Native

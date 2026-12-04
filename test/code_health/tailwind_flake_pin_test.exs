@@ -37,7 +37,7 @@ defmodule Cinder.CodeHealth.TailwindFlakePinTest do
   # fence does not read; `builtins.scopedImport`, which can supply the name to the file it
   # imports, and which `builtins.${"scoped" + /* c */ "Import"}` reaches without spelling its own
   # name.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @version "4.1.12"
 

@@ -11,7 +11,7 @@ defmodule Cinder.CodeHealth.TrivyignoreEntriesTest do
   # no blank line between, since those lines read as the header. To accept another ID form, add
   # it to `@id` with a fixture. Forms the fence does not check include: what the comment lines
   # say.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @path ".trivyignore"
   @id ~r/\A(CVE-\d{4}-\d{4,}|GHSA(-[23456789cfghjmpqrvwx]{4}){3})\z/

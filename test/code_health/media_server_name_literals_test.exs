@@ -11,7 +11,7 @@ defmodule Cinder.CodeHealth.MediaServerNameLiteralsTest do
   # msgid ("Sign in with Plex", which the sign-in pages keep on purpose) or HEEx template text; a
   # piece of an interpolated string ("#{x} Plex"); a charlist or an atom; a name built at run time
   # ("Pl" <> "ex"); and the `.heex` files, which the walk does not read.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @names Enum.map(Cinder.Settings.Registry.media_servers(), & &1.name)
   @sigils [:sigil_s, :sigil_S]

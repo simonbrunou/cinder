@@ -3,7 +3,7 @@ defmodule Cinder.CodeHealth.FenceFilesTest do
   # `test/code_health_test.exs` at the same spot and named it in that module's doc, so the second
   # to merge conflicted and needed a `main` merge, a full `mix test` and a second CI run. A new
   # fence goes in its own file under `test/code_health/`, which no other PR edits.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @path "test/code_health_test.exs"
   @tests 16

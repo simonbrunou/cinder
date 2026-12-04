@@ -8,7 +8,7 @@ defmodule Cinder.CodeHealth.RawSpawnTest do
   # caller with `spawn_monitor/1`, and the review sent it back for a fix round. The files in
   # `@allowed` started processes these ways before this fence: each keeps exactly that many, and
   # every other file under test/ starts none.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @allowed %{
     "test/cinder/download/intent_test.exs" => 9,

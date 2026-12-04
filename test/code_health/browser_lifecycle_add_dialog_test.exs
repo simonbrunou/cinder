@@ -10,7 +10,7 @@ defmodule Cinder.CodeHealth.BrowserLifecycleAddDialogTest do
   # before it loads the script, as `browser_lifecycle_rpc_test.exs` does. The page-read tests run
   # the script's JavaScript under `node` against a fake `document`, and check it returns the
   # shape the function's tests feed it.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @script Path.expand(".github/scripts/browser_lifecycle.py")
 

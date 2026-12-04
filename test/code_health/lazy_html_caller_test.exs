@@ -17,7 +17,7 @@ defmodule Cinder.CodeHealth.LazyHtmlCallerTest do
   # compile time in the module body. A fixture shows each.
   #
   # Not async: `compile/1` sets global compiler options (`compiler_options_test.exs`).
-  use ExUnit.Case, async: false
+  use Cinder.CodeHealthCase, async: false
 
   alias Cinder.Indexers.ParserWorker
 

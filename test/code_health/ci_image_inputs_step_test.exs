@@ -7,7 +7,7 @@ defmodule Cinder.CodeHealth.CiImageInputsStepTest do
   #
   # The runner's name for that output file is built from parts, so this file holds no runner
   # variable name and Cinder.PushRepeatsPr's scan passes it.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @moduletag :tmp_dir
 

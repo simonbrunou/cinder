@@ -24,7 +24,7 @@ defmodule Cinder.CodeHealth.AgentDocListJoinTest do
   # after a paragraph line, which continues the paragraph; a line indented less than the item's
   # text after a blank line, which ends the list; and an unindented line right after a block
   # inside an item, such as a ``` block, a heading or an HTML block, which starts a paragraph.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   test "no two lists of the same kind in docs/agents, docs/adr, changelog.d or AGENTS.md join" do
     dirs = ["docs/agents", "docs/adr", "changelog.d"]

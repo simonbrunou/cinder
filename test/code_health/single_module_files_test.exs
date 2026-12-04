@@ -20,7 +20,7 @@ defmodule Cinder.CodeHealth.SingleModuleFilesTest do
   # built by `Code.eval_string/1` or `Code.compile_string/1`; and the implementations that
   # `@derive` and `Protocol.derive/3` define. A string, a sigil, a heredoc and a comment hold no
   # module form. "the walk skips each form it does not follow" shows each of these.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @kernel_forms [:defmodule, :defprotocol, :defimpl]
   @kernel [[:Kernel], [:"Elixir", :Kernel]]

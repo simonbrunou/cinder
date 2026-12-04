@@ -26,7 +26,7 @@ defmodule Cinder.CodeHealth.SeriesIdentitySyncCallsTest do
   # Not async: `compile/1` sets global compiler options, and its restore, run while
   # `RemoteTypesTest` compiled a fixture, left that fixture without debug info (#830,
   # `test/code_health/compiler_options_test.exs`).
-  use ExUnit.Case, async: false
+  use Cinder.CodeHealthCase, async: false
 
   alias Cinder.Catalog.{MetadataRefresh, SceneNumbering, SeriesCatalog, SeriesIdentitySync}
 

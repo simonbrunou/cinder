@@ -6,7 +6,7 @@ defmodule Cinder.CodeHealth.GuardedWriteAdaptersTest do
   # catches each form an AST walk of aliases and calls would, plus three that walk misses: the
   # `:"Elixir.<module>"` atom, a comment and a string. Forms the scan does not catch include a
   # name built at runtime, such as `Module.concat/2` on the name's parts.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   # adapter => {its own file, its owner}
   @adapters %{

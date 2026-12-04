@@ -5,7 +5,7 @@ defmodule Cinder.CodeHealth.CiMvExchangeCheckTest do
   # text under bash, as `shell: bash` runs it, with a stub `docker` first on PATH that records
   # its arguments, prints DOCKER_STUB_OUTPUT on stdout, then DOCKER_STUB_STDERR on stderr, and
   # exits with DOCKER_STUB_STATUS.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @ci ".forgejo/workflows/ci.yml"
   @check ".github/scripts/mv_exchange_check.exs"

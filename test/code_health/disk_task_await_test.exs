@@ -5,7 +5,7 @@ defmodule Cinder.CodeHealth.DiskTaskAwaitTest do
   # through it. DiskTask's moduledoc says why (#1012). The walk skips an await inside
   # `catch_exit/1`, which those files keep for a task the test already killed: the await returns
   # as soon as its monitor reports that exit.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   alias Cinder.Test.DiskTask
 

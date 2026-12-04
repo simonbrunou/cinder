@@ -7,7 +7,7 @@ defmodule Cinder.CodeHealth.BrowserLifecycleRpcTest do
   # Each test runs the script's `rpc()` under `python3` with a fake `docker` first on PATH, so no
   # container or Playwright install is needed: the driver stubs `playwright.sync_api` before it
   # loads the script.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @moduletag :tmp_dir
 

@@ -16,7 +16,7 @@ defmodule Cinder.CodeHealth.RangeBoundStepTest do
   # Forms the walk does not follow include: `Kernel.in/2` called by name; a range bound to a
   # variable first (`r = a..b`, then `x in r`); `Range.new/2`; `Enum.member?/2` and other
   # functions that take a range.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   test "no in or not in reads a two-argument range with a computed endpoint" do
     offenders =

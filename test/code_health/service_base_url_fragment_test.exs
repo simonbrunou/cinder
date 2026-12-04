@@ -38,7 +38,7 @@ defmodule Cinder.CodeHealth.ServiceBaseUrlFragmentTest do
   # cannot read them:
   # `HTTPPolicy.without_fragment/1` under another alias, and a function of another module that
   # returns the URL.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @http_policy [[:HTTPPolicy], [:Cinder, :HTTPPolicy], [:"Elixir", :Cinder, :HTTPPolicy]]
   # The calls whose argument after `:base_url` is the value they set or default to.

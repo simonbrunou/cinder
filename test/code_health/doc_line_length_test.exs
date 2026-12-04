@@ -10,7 +10,7 @@ defmodule Cinder.CodeHealth.DocLineLengthTest do
   # follow include: a doc written as a one-line string, a `'''` charlist heredoc, an `@shortdoc`
   # or other attribute, a doc set through `Module.put_attribute/3`, and the lines after an
   # interpolation that holds a heredoc of its own, whose closing `"""` ends the walk.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @max 105
 

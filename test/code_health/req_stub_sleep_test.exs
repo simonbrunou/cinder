@@ -38,7 +38,7 @@ defmodule Cinder.CodeHealth.ReqStubSleepTest do
   # test "no test file renames Req.Test or the fixtures". A `test/support` function or macro
   # that installs a stub, other than those that test lists, fails "each test/support function
   # that installs a Req.Test stub is one the walk follows".
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @req_test [[:Req, :Test], [:"Elixir", :Req, :Test]]
   @stub_calls [:stub, :expect]

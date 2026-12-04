@@ -5,7 +5,7 @@ defmodule Cinder.CodeHealth.FetcherWaitTest do
   # failed `Cinder.Library.KeptFileSidecarsTest` while a fetch was still writing its manifest
   # through a Disk subprocess (#1028). The walk sees a `:sys` wait whose target is the Fetcher's
   # alias, its atom or `Process.whereis/1` of it, called or piped into.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @helper "test/support/library_stubs.ex"
   @waits [:get_state, :get_status]

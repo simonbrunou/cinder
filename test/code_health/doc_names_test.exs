@@ -32,7 +32,7 @@ defmodule Cinder.CodeHealth.DocNamesTest do
   # start with a capital (`__MODULE__.run/1`), a name wrapped right before its `/`, a path outside
   # lib/ or one written from a subdirectory (`settings/registry.ex`), a function of a test `.exs`
   # file, and a ~~~ fence or an indented code block, read as prose.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @marker "skip-name-check"
 

@@ -9,7 +9,7 @@ defmodule Cinder.CodeHealth.CiContainerBootTest do
   # stub records its arguments, one call per line. The stub `curl` fails until call
   # CURL_STUB_OK_ON (never when unset), and `docker` and `sleep` exit with DOCKER_STUB_STATUS and
   # SLEEP_STUB_STATUS.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @ci ".forgejo/workflows/ci.yml"
   @boot "Boot a fresh instance"

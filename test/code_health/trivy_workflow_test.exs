@@ -4,7 +4,7 @@ defmodule Cinder.CodeHealth.TrivyWorkflowTest do
   # container job's in ci.yml, which still scans the image of a pull request that changes an
   # image input, and keep it off the push and pull_request events and out of ci.yml's
   # concurrency group.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @trivy ".forgejo/workflows/trivy.yml"
   @ci ".forgejo/workflows/ci.yml"

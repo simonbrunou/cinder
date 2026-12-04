@@ -12,7 +12,7 @@ defmodule Cinder.CodeHealth.CommentLineLengthTest do
   # scripts/, plus mix.exs and .formatter.exs, from the parser's own comment list, and skips a
   # comment holding a URL, as Credo means to. Forms the walk does not follow include: a comment
   # in a shell script under scripts/, a Python helper under priv/ or a HEEx template.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @max 105
 

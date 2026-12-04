@@ -32,7 +32,7 @@ defmodule Cinder.CodeHealth.ManifestWritersTest do
   # a module calls (`series_identity_sync_calls_test.exs`): that fence bans whole modules, while
   # this one bans a few functions of a module that `lib/` calls elsewhere (`Manifest.read/1`), and
   # #1481 asked for the source walk the `put` half already used.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @transaction "lib/cinder/subtitles/sidecar_transaction"
   @kernel [[:Kernel], [:"Elixir", :Kernel]]

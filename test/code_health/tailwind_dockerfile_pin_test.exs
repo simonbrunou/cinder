@@ -14,7 +14,7 @@ defmodule Cinder.CodeHealth.TailwindDockerfilePinTest do
   # escapes and expansions are dropped. It also fails on a heredoc or a continued line above the
   # pin, either of which can make the pin part of another instruction. A name a RUN builds from
   # an expansion's value, such as `export TAILWIND_${X:-V}ERSION=1`, is past any text check.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @version "4.1.12"
 

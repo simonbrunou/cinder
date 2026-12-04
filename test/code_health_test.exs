@@ -5,7 +5,7 @@ defmodule Cinder.CodeHealthTest do
   fences have a comment that names the issue behind them. A new fence goes in its own file under
   `test/code_health/`, and `Cinder.CodeHealth.FenceFilesTest` fails when this file gains a test.
   """
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @max_lines 1500
 

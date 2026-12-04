@@ -6,7 +6,7 @@ defmodule Cinder.CodeHealth.CiParserWorkerCheckTest do
   # stub `docker` first on PATH that records its arguments, prints DOCKER_STUB_OUTPUT on stdout,
   # then DOCKER_STUB_STDERR on stderr, and exits with DOCKER_STUB_STATUS. The step follows
   # ci_mv_exchange_check_test.exs's step, which #1665 keeps unchanged.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @ci ".forgejo/workflows/ci.yml"
   @check ".github/scripts/parser_worker_check.exs"

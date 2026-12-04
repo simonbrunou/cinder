@@ -21,7 +21,7 @@ defmodule Cinder.CodeHealth.ForPatternAssertTest do
   # pattern; a filter argument, which states its skip; an assertion in a function the body calls
   # whose name does not start with `assert` or `refute`; an assertion on the loop's value outside
   # its body (`assert Enum.all?(for {:ok, x} <- results, do: x > 0)`); a bitstring generator.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   test "no for loop in a test skips an assertion on an element its :ok or :error tag refuses" do
     offenders =

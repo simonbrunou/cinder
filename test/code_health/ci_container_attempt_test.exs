@@ -11,7 +11,7 @@ defmodule Cinder.CodeHealth.CiContainerAttemptTest do
   # missing name, `image rm` printing an error for it, the `name` filter is an unanchored regex
   # matched against the name with and without its leading slash, and two tags of one image share
   # its ID.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @ci ".forgejo/workflows/ci.yml"
   @removal "Remove earlier attempts' container and image"

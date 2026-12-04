@@ -29,7 +29,7 @@ defmodule Cinder.CodeHealth.LiveViewRawHtmlTest do
   # still applies after that body ends, and a name that a clause head or a `for` generator binds
   # keeps its earlier state. So it can miss an assert there, or count one that reads other HTML.
   # It also counts a `render` given a `form/2,3` call or a variable that holds an element.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @allowed %{
     "test/cinder_web/live/activity_beacon_live_test.exs" => 6,

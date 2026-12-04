@@ -5,7 +5,7 @@ defmodule Cinder.CodeHealth.ClaudeSessionHookTest do
   # .claude/hooks/nix-devshell.sh through $CLAUDE_PROJECT_DIR, so every checkout and worktree runs
   # the committed copy. The hook tests run the settings command itself under a PATH the test
   # builds, so they hold on CI and on a dev host, inside `nix develop` or outside it.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @settings ".claude/settings.json"
   @hook ".claude/hooks/nix-devshell.sh"

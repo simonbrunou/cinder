@@ -8,7 +8,7 @@ defmodule Cinder.CodeHealth.ScriptCallsTest do
   # a variable or `__MODULE__`, `apply/3`, a call written inside a string, a function brought in
   # by `import`, an `alias` with an option beside `as:`, `require ..., as:`, and an alias's
   # lexical scope, since the walk applies each alias to the whole file.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @globs ["scripts/**/*.exs", ".github/scripts/**/*.exs"]
 

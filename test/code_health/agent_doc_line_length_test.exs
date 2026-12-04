@@ -13,7 +13,7 @@ defmodule Cinder.CodeHealth.AgentDocLineLengthTest do
   # length on the line. It fails on the forms it does not read: a ~~~ fence and a backtick run
   # with no partner on its line, such as a code span split across two lines. It reads an
   # indented code block as prose, so a long line there fails too; the docs use none today.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @max 100
 

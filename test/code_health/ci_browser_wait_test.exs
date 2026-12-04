@@ -3,7 +3,7 @@ defmodule Cinder.CodeHealth.CiBrowserWaitTest do
   # loaded runner, and a connected long-poll client keeps a poll request open. A Playwright wait
   # on "networkidle" in a CI browser script then does not end, and the `container` job fails after
   # 30 s. The scripts wait for the default "load" event, then for `wait_for_liveview(page)`.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   # One Python token per match, scanned left to right: a comment, a string (triple-quoted first,
   # each with its optional prefix), a name, or one punctuation character. Whitespace is skipped,

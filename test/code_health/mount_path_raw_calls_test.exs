@@ -11,7 +11,7 @@ defmodule Cinder.CodeHealth.MountPathRawCallsTest do
   # It does not flag `System.find_executable/1`: the lookups left in these modules read `PATH` on
   # local disk, and `Cinder.BoundedCommandLookupTest` covers the one before each subprocess `Disk`
   # starts.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @modules [
     "lib/cinder/bounded_command.ex",

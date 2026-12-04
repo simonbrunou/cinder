@@ -5,7 +5,7 @@ defmodule Cinder.CodeHealth.DiskBarrierWaitTest do
   # through DiskTask. DiskTask's moduledoc says why (#1034). The rule covers every barrier wait in
   # such a file, including one whose task reaches no subprocess before its pause, so the fence
   # needs no per-site judgment.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @reaches_disk ["BarrierFilesystem", "Filesystem.Disk"]
   @disk_task [[:DiskTask], [:Cinder, :Test, :DiskTask]]

@@ -6,7 +6,7 @@ defmodule Cinder.CodeHealth.AssertMatchMessageTest do
   # `assert match?({:ok, _}, call()), "message"`, or drop the message: `assert {:ok, _} = call()`
   # prints the pattern and the value. A bare variable always matches, so `assert value = call(),
   # "message"` still prints its message when the value is falsy, and the fence allows it.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   test "no assert or refute takes a message after a pattern match" do
     offenders =

@@ -16,7 +16,7 @@ defmodule Cinder.CodeHealth.NestedCaseTest do
   # source before expansion, and a `case` in a HEEx template (a `~H` sigil, which the walk reads
   # as a string, or a `.heex` file, which it does not read). The first two and the last occur
   # nowhere under lib/ today.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @allowed %{
     "lib/cinder/acquisition/anime_parser.ex" => 1,

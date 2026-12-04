@@ -3,7 +3,7 @@ defmodule Cinder.CodeHealth.ImageInputsTest do
   # The first test fails `mix test` when the list misses a path the build or the job reads, as
   # `Cinder.ImageInputs` (test/support/image_inputs.ex) finds them; the rest run that reader on
   # fixtures, one per form it reads or fails on. Its moduledoc lists them.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   alias Cinder.ImageInputs
 

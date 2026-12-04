@@ -17,7 +17,7 @@ defmodule Cinder.CodeHealth.RemoteTypesTest do
   # Not async: `compile/1` sets global compiler options, and an async module that restored them
   # while another compiled a fixture left that fixture without debug info (#830,
   # `test/code_health/compiler_options_test.exs`).
-  use ExUnit.Case, async: false
+  use Cinder.CodeHealthCase, async: false
 
   test "every remote type in the app's typespecs is a public type of its module" do
     modules = Application.spec(:cinder, :modules)

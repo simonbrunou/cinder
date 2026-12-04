@@ -5,7 +5,7 @@ defmodule Cinder.CodeHealth.InvisibleCharactersTest do
   # This fence fails on a character that renders as nothing or as a plain space anywhere in the
   # Elixir sources, comments and strings included, since in any of them a reviewer cannot see it.
   # It scans characters, not syntax: no context makes such a character visible.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   # A control character other than tab, line feed and a carriage return that ends its line; a
   # format character such as a zero-width space, a joiner or a byte order mark; a space other

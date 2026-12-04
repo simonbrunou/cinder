@@ -8,7 +8,7 @@ defmodule Cinder.CodeHealth.BeamVersionPinsTest do
   # This fence fails when a setup-beam step, renovate.json and the Dockerfile disagree, and fails
   # rather than skips a pin it cannot read. It cannot see the flake, so its failure message says
   # how to check the dev shell.
-  use ExUnit.Case, async: true
+  use Cinder.CodeHealthCase, async: true
 
   @inputs %{"otp-version" => "OTP_VERSION", "elixir-version" => "ELIXIR_VERSION"}
 
