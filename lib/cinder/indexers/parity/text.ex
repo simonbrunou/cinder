@@ -16,6 +16,13 @@ defmodule Cinder.Indexers.Parity.Text do
   other lacks, one entry per title and size with its row count: at most #{@max_entries} entries,
   sorted by title and size, then how many more entries and how many such rows in all.
 
+  In a try whose two sides' calls pair up, each covered indexer's line (#1949) prints each side's
+  rows of it, summed over the try's calls where both sides returned rows and counted as a row
+  difference counts them: as recorded, with no known difference applied, whether or not the rows
+  differ. So a try where neither side has a row of an indexer left to compare reads apart from one
+  where both have the same rows. An indexer with another status, and a try whose calls do not
+  pair up, print no count.
+
   A link check that did not run and carries a reason (#1954) prints it after `not_run`, in fixed
   words and closed tags: no Native row of the indexer in any search's first try, the pick over
   its own first-try rows in each search that held one, by the search's index (`#0 no_match`),
@@ -195,7 +202,7 @@ defmodule Cinder.Indexers.Parity.Text do
     statuses =
       for {cid, st} <- Enum.sort(try.statuses),
           st != :not_asked,
-          do: "      #{name(ctx, cid)}: #{tag(st)}"
+          do: "      #{name(ctx, cid)}: #{tag(st)}#{row_counts(try.row_counts, cid)}"
 
     gaps = for gap <- try.gaps, do: "      difference: #{gap(gap, ctx)}"
 
@@ -210,6 +217,16 @@ defmodule Cinder.Indexers.Parity.Text do
       end
 
     [status | history ++ statuses ++ gaps ++ explained]
+  end
+
+  defp row_counts(counts, cid) do
+    case Map.fetch(counts, cid) do
+      {:ok, {rows_p, rows_n}} ->
+        ", Prowlarr #{count(rows_p, "row")}, Native #{count(rows_n, "row")}"
+
+      :error ->
+        ""
+    end
   end
 
   defp gap({:rows, i, callback, cid, {rows_p, rows_n}, p_only, n_only}, ctx),

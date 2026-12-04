@@ -776,6 +776,260 @@ defmodule Cinder.Indexers.ParityTest do
     end
   end
 
+  # #1949: a covered indexer's line in a try whose calls pair up prints each side's rows of it,
+  # summed over the try's calls, as a row difference line counts them.
+  describe "the row counts on a try's indexer line" do
+    # One indexer's line in each try of the report.
+    defp indexer_lines(report, name),
+      do:
+        for(
+          line <- lines(report),
+          String.starts_with?(line, "        #{name}: "),
+          do: String.trim(line)
+        )
+
+    # Prowlarr and Native tag each `search_movie_query/2` row `[:free_text]` (testing.md).
+    defp text_row(title, side, indexer, attrs \\ []),
+      do: row(title, side, indexer, [query_origins: [:free_text]] ++ attrs)
+
+    defp text_matching_try do
+      movie_try(
+        [
+          text_row("Dune.2021.1080p.WEB-DL-AAA", :prowlarr, @alpha),
+          text_row("Dune.2021.720p.WEB-DL-BBB", :prowlarr, @bravo)
+        ],
+        [
+          text_row("Dune.2021.1080p.WEB-DL-AAA", :native, @alpha),
+          text_row("Dune.2021.720p.WEB-DL-BBB", :native, @bravo)
+        ]
+      )
+    end
+
+    test "both sides with no row of an indexer print 0 rows each, apart from one matching row each" do
+      aaa = "Dune.2021.1080p.WEB-DL-AAA"
+      try = movie_try([text_row(aaa, :prowlarr, @alpha)], [text_row(aaa, :native, @alpha)])
+      result = Parity.compare(run([movie_search("Dune", [try])]))
+
+      assert indexer_lines(result.report, "Bravo (#2)") == [
+               "Bravo (#2): covered, Prowlarr 0 rows, Native 0 rows"
+             ]
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 1 row, Native 1 row"
+             ]
+
+      result = Parity.compare(run([movie_search("Dune", [text_matching_try()])]))
+
+      assert indexer_lines(result.report, "Bravo (#2)") == [
+               "Bravo (#2): covered, Prowlarr 1 row, Native 1 row"
+             ]
+    end
+
+    test "a row difference's counts print on the indexer's line too, each side in its place" do
+      aaa = "Dune.2021.1080p.WEB-DL-AAA"
+      bbb = "Dune.2021.720p.WEB-DL-BBB"
+
+      try =
+        movie_try(
+          [
+            text_row(aaa, :prowlarr, @alpha),
+            text_row(aaa, :prowlarr, @alpha, download_url: "https://prowlarr.example/copy2"),
+            text_row(bbb, :prowlarr, @bravo)
+          ],
+          [text_row(aaa, :native, @alpha), text_row(bbb, :native, @bravo)]
+        )
+
+      result = Parity.compare(run([movie_search("Dune", [try])]))
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 2 rows, Native 1 row"
+             ]
+
+      assert_line(
+        result.report,
+        "difference: rows of Alpha (#1) in call 1 (search_movie_query): Prowlarr 2 rows, Native 1 row;"
+      )
+    end
+
+    test "a row published after the timing cut stays out of the count; one with no publication time stays in" do
+      try =
+        movie_try(
+          [
+            text_row("Dune.2021.1080p.WEB-DL-AAA", :prowlarr, @alpha),
+            text_row("Dune.2021.720p.WEB-DL-BBB", :prowlarr, @bravo)
+          ],
+          [
+            text_row("Dune.2021.1080p.WEB-DL-AAA", :native, @alpha),
+            text_row("Dune.2021.480p.WEB-DL-OLD", :native, @alpha, published_at: nil),
+            text_row("Dune.2021.2160p.WEB-DL-NEW", :native, @alpha,
+              published_at: DateTime.add(@t0, 5)
+            ),
+            text_row("Dune.2021.720p.WEB-DL-BBB", :native, @bravo)
+          ]
+        )
+
+      result = Parity.compare(run([movie_search("Dune", [try])]))
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 1 row, Native 2 rows"
+             ]
+
+      assert_line(result.report, "(search_movie_query): Prowlarr 1 row, Native 2 rows;")
+    end
+
+    test "an indexer with another status, and a try whose calls do not pair up, print no count" do
+      try =
+        movie_try(
+          [
+            text_row("Dune.2021.1080p.WEB-DL-AAA", :prowlarr, @alpha),
+            text_row("Dune.2021.720p.WEB-DL-BBB", :prowlarr, @bravo)
+          ],
+          [text_row("Dune.2021.720p.WEB-DL-BBB", :native, @bravo)],
+          native_outcomes: [{@alpha, {:skipped, :deadline}}, {@bravo, :asked}]
+        )
+
+      result = Parity.compare(run([movie_search("Dune", [try])]))
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): uncovered native_skipped deadline"
+             ]
+
+      assert indexer_lines(result.report, "Bravo (#2)") == [
+               "Bravo (#2): covered, Prowlarr 1 row, Native 1 row"
+             ]
+
+      stopped = %{
+        text_matching_try()
+        | native: %{text_matching_try().native | stops: [%{indexer_id: @alpha, reason: :budget}]}
+      }
+
+      result = Parity.compare(run([movie_search("Dune", [stopped])]))
+      assert indexer_lines(result.report, "Alpha (#1)") == ["Alpha (#1): inconclusive budget"]
+
+      assert indexer_lines(result.report, "Bravo (#2)") == [
+               "Bravo (#2): covered, Prowlarr 1 row, Native 1 row"
+             ]
+
+      # Native asked one more call than Prowlarr: calls_differ, with both indexers covered.
+      try = text_matching_try()
+      extra = call(:search_movie_query, ["Dune", []], {:ok, []})
+      try = %{try | native: %{try.native | calls: try.native.calls ++ [extra]}}
+      result = Parity.compare(run([movie_search("Dune", [try])]))
+      assert {:search_inconclusive, 0, :calls_differ} in result.reasons
+      assert indexer_lines(result.report, "Alpha (#1)") == ["Alpha (#1): covered"]
+      assert indexer_lines(result.report, "Bravo (#2)") == ["Bravo (#2): covered"]
+    end
+
+    test "a try whose replay differs from its record prints its counts, since its calls pair up" do
+      s = movie_search("Dune", [text_matching_try()])
+      s = %{s | tries: [%{hd(s.tries) | prowlarr: %{hd(s.tries).prowlarr | result: :no_match}}]}
+      result = Parity.compare(run([s]))
+      assert {:search_inconclusive, 0, :replay_differs_from_record} in result.reasons
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 1 row, Native 1 row"
+             ]
+    end
+
+    test "a try whose gaps a known difference explains prints its counts as recorded" do
+      try =
+        movie_try(
+          [
+            text_row("Dune.2021.1080p.WEB-DL-AAA", :prowlarr, @alpha),
+            text_row("Dune.2021.720p.WEB-DL-BBB", :prowlarr, @bravo)
+          ],
+          [
+            text_row("Dune.2021.1080p.WEB-DL-AAA", :native, @alpha),
+            text_row("Dune.2021.2160p.WEB-DL-TVC", :native, @alpha, category_ids: [5040]),
+            text_row("Dune.2021.720p.WEB-DL-BBB", :native, @bravo)
+          ]
+        )
+
+      result = Parity.compare(run([movie_search("Dune", [try])]))
+      assert_line(result.report, "explained by category_filter: rows of Alpha (#1)")
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 1 row, Native 2 rows"
+             ]
+    end
+
+    test "a Prowlarr row with both query origins makes Native's copies of one link of its title and size count once" do
+      p_rows = [office_row(:prowlarr, query_origins: [:id_scoped, :free_text])]
+
+      n_rows = [
+        office_row(:native, query_origins: [:id_scoped]),
+        office_row(:native, query_origins: [:free_text])
+      ]
+
+      {s, indexers, history} = office_season(p_rows, n_rows)
+      result = Parity.compare(run([s], indexers: indexers, history: history))
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 1 row, Native 1 row"
+             ]
+    end
+
+    # The ebook search's structured call, where Native did not ask Alpha, then its free-text call.
+    test "the counts sum the try's calls, without the rows of an indexer Native did not ask in a call" do
+      [{structured, s_args}, {free_text, f_args}] = kind_case(:ebook).calls
+      {a, b} = kind_case(:ebook).titles
+      skipped = native_report([{@alpha, {:not_asked, :caps}}, {@bravo, :asked}])
+      asked = native_report([{@alpha, :asked}, {@bravo, :asked}])
+      later = DateTime.add(@t0, 30)
+      structured_rows = &kind_rows(:ebook, &1, [{a, @alpha}, {b, @bravo}])
+
+      free_text_rows =
+        &kind_rows(:ebook, &1, [{a, @alpha}, {b, @alpha}, {a, @bravo}],
+          query_origins: [:free_text]
+        )
+
+      try = %{
+        prowlarr:
+          side(
+            [
+              call(structured, s_args, {:ok, structured_rows.(:prowlarr)}),
+              call(free_text, f_args, {:ok, free_text_rows.(:prowlarr)})
+            ],
+            []
+          ),
+        native:
+          side(
+            [
+              call(
+                structured,
+                s_args,
+                {:ok, kind_rows(:ebook, :native, [{b, @bravo}]), skipped},
+                later
+              ),
+              call(free_text, f_args, {:ok, free_text_rows.(:native), asked}, later)
+            ],
+            []
+          )
+      }
+
+      indexers =
+        for {id, name} <- [{@alpha, "Alpha"}, {@bravo, "Bravo"}],
+            do: %{id: id, name: name, kinds: [:ebook], link_check: :passed}
+
+      history =
+        try.prowlarr.calls
+        |> prowlarr_entries([11, 12])
+        |> Enum.reject(&(&1.indexer_id == 11 and &1.query_type == "book"))
+
+      s = search("ebook", :ebook, kind_case(:ebook).target, [try])
+      result = Parity.compare(run([s], indexers: indexers, history: history))
+      refute_line(result.report, "difference:")
+
+      assert indexer_lines(result.report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 2 rows, Native 2 rows"
+             ]
+
+      assert indexer_lines(result.report, "Bravo (#2)") == [
+               "Bravo (#2): covered, Prowlarr 2 rows, Native 2 rows"
+             ]
+    end
+  end
+
   describe "coverage" do
     test "both sides {:ok, []} is covered and matching, but gives no evidence" do
       try = movie_try([], [])

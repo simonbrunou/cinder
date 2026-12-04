@@ -248,16 +248,26 @@ defmodule Cinder.Indexers.Parity do
       statuses: statuses,
       native_report: native_report,
       history_counts: history_counts,
+      row_counts: %{},
       gaps: [],
       explained: nil,
       evidence: MapSet.new(),
       status: :ok
     }
 
-    with {:ok, pairs} <- aligned(p_calls, n_calls),
-         :ok <- faithful(search, try) do
-      compare_try(base, search, pairs, cut, ctx)
-    else
+    case aligned(p_calls, n_calls) do
+      {:ok, pairs} ->
+        base = %{base | row_counts: row_counts(search, pairs, cut, statuses, ctx)}
+        compare_faithful(base, search, try, pairs, cut, ctx)
+
+      {:inconclusive, reason} ->
+        %{base | status: {:inconclusive, reason}}
+    end
+  end
+
+  defp compare_faithful(base, search, try, pairs, cut, ctx) do
+    case faithful(search, try) do
+      :ok -> compare_try(base, search, pairs, cut, ctx)
       {:inconclusive, reason} -> %{base | status: {:inconclusive, reason}}
     end
   end
@@ -545,14 +555,8 @@ defmodule Cinder.Indexers.Parity do
 
     row_gaps =
       for {{p, n}, i} <- Enum.with_index(Enum.zip(p_calls, n_calls)),
-          rows_p = Rows.rows(p.outcome),
-          rows_n = Rows.rows(n.outcome),
-          rows_p != nil and rows_n != nil,
           cid <- covered,
-          cid_rows_p = Rows.only_cid(rows_p, :prowlarr, cid, ctx.map),
-          count_p = Rows.count_keys(cid_rows_p),
-          count_n =
-            Rows.native_count_keys(Rows.only_cid(rows_n, :native, cid, ctx.map), cid_rows_p),
+          {count_p, count_n} <- call_counts(p, n, cid, ctx),
           count_p != count_n,
           do:
             {:rows, i, p.callback, cid, {total(count_p), total(count_n)},
@@ -567,6 +571,34 @@ defmodule Cinder.Indexers.Parity do
 
     {pooled, inconclusive} = pooled_gap(search, p_calls, n_calls, statuses, ctx)
     {row_gaps ++ pick_gaps ++ pooled, inconclusive}
+  end
+
+  # One indexer's rows in one paired call as the row check compares them: `[{prowlarr, native}]`
+  # counts per `{title, size}`, or `[]` when either side's call returned no rows (an error).
+  defp call_counts(p, n, cid, ctx) do
+    with rows_p when rows_p != nil <- Rows.rows(p.outcome),
+         rows_n when rows_n != nil <- Rows.rows(n.outcome) do
+      cid_rows_p = Rows.only_cid(rows_p, :prowlarr, cid, ctx.map)
+      cid_rows_n = Rows.only_cid(rows_n, :native, cid, ctx.map)
+      [{Rows.count_keys(cid_rows_p), Rows.native_count_keys(cid_rows_n, cid_rows_p)}]
+    else
+      nil -> []
+    end
+  end
+
+  # #1949: each covered indexer's rows on each side, summed over the try's paired calls as the
+  # row check counts them, with no known difference applied.
+  defp row_counts(search, pairs, cut, statuses, ctx) do
+    {p_calls, n_calls} = prepared(search, pairs, [], cut, ctx)
+
+    for {cid, :covered} <- statuses, into: %{} do
+      counts =
+        for {p, n} <- Enum.zip(p_calls, n_calls),
+            {count_p, count_n} <- call_counts(p, n, cid, ctx),
+            do: {total(count_p), total(count_n)}
+
+      {cid, {Enum.sum_by(counts, &elem(&1, 0)), Enum.sum_by(counts, &elem(&1, 1))}}
+    end
   end
 
   defp pooled_gap(search, p_calls, n_calls, statuses, ctx) do
