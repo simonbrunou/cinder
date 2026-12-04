@@ -71,7 +71,30 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   whose template or filter fails leaves `.Result.<name>` nil and takes no default, and the row
   goes on. A regex limit or the filter-chain cap in a field's template, filters or default drops
   the row and marks the page partial with that kind, unless an earlier row marked it already.
-  `.Result.<name>` holds the field's text after its filters, or its default.
+
+  `.Result.<name>` holds the field's text after its filters, or its default. Six names hold
+  what Prowlarr's `ParseFields` makes of that text instead, but nil where #1838's decisions say
+  so (`Cinder.Acquisition.Indexer.Cardigann.ResultValue`); a nil text stays nil:
+
+  - `files`, `year`: the text's `.`, `,` and decimal digits up to U+FFFF kept; none reads `0`,
+    ASCII digits alone read as that integer (`1 file` reads `1`, `007` reads `7`), and anything
+    else (a `.`, a `,`, a digit outside ASCII, a number past 2147483647) reads nil;
+  - `imdbid`: the first run of ASCII digits as an integer (`tt0123456` reads `123456`); none
+    reads `0`, past 2147483647 nil;
+  - `genre`: the text split on each of `, /)(.;[]"|:`, each part trimmed, blank parts and
+    repeats dropped, then each `_` turned into a space, joined with `, `;
+  - `details`: the trimmed text resolved against the page's URL by `URI.merge/2`, RFC 3986's
+    strict rule; `download` the same, but a blank text reads nil and a `magnet:` text stays as
+    it is, trimmed. A text `URI.new/1` refuses, such as one holding a space or raw UTF-8, reads
+    nil, where .NET escapes it, and so does a result that holds a secret the text does not, as
+    an empty or fragment-only text that keeps the page's query can. A result with an http or
+    https scheme and no host stays as `URI.merge/2` writes it (on an https page: `https:x`,
+    `http:foo`, `https://`, `//` as `https://`, `///x` as `https:///x`). .NET refuses such a
+    link, but reads a text that names the page's own scheme with no `//` after it as relative
+    (`https:x` on an https page, `http:foo` on an http one).
+
+  Every other name, `size` and `date` among them, holds its text. The row's link reads the
+  `download` field's text, not its `.Result` value.
 
   ## Row filter and row
 
@@ -110,6 +133,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     JsonRows,
     Magnet,
     Query,
+    ResultValue,
     Size,
     Template,
     XmlRows
@@ -164,7 +188,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     charset = Charset.of_definition(definition)
     text = Charset.decode(body, charset)
 
-    case values(text, definition, variables, deadline_at, request, response) do
+    case values(text, definition, variables, uri, deadline_at, request, response) do
       {:ok, values} ->
         header = if html?(response), do: definition.search.rows.dateheaders
         read_rows(values, definition, variables, uri, query_text, request, charset, header)
@@ -181,15 +205,23 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   defp html?(%{type: type}) when type in ["json", "xml"], do: false
   defp html?(_response), do: true
 
-  defp values(text, definition, variables, _deadline_at, request, %{type: "json"} = response),
-    do: JsonRows.values(text, definition, variables, request.now, response)
+  defp values(
+         text,
+         definition,
+         variables,
+         _uri,
+         _deadline_at,
+         request,
+         %{type: "json"} = response
+       ),
+       do: JsonRows.values(text, definition, variables, request.now, response)
 
-  defp values(text, definition, variables, _deadline_at, request, %{type: "xml"}) do
+  defp values(text, definition, variables, _uri, _deadline_at, request, %{type: "xml"}) do
     with {:ok, xml} <- preprocess(text, definition, variables, request),
          do: XmlRows.values(xml, definition, variables, request.now)
   end
 
-  defp values(text, definition, variables, deadline_at, request, _html_response) do
+  defp values(text, definition, variables, uri, deadline_at, request, _html_response) do
     # One parse budget for every worker the page takes, `.Result` rounds included.
     deadlines = {deadline_at, min(System.monotonic_time(:millisecond) + @worker_ms, deadline_at)}
 
@@ -197,7 +229,14 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
          {:ok, plan} <- plan(definition, variables, request.now),
          :ok <- worker_input(text, [html, plan], request),
          {:ok, rows} <- run(html, plan, deadlines) do
-      page = %{html: html, plan: plan, deadlines: deadlines, site: text, request: request}
+      page = %{
+        html: html,
+        plan: plan,
+        deadlines: deadlines,
+        site: text,
+        request: request,
+        uri: uri
+      }
 
       result_rounds(
         rows,
@@ -409,12 +448,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
         by_name = Map.new(fields)
         names = Enum.filter(pending, &MapSet.member?(planned, &1))
         prefix = Enum.take_while(fields, fn {name, _field} -> name != first end)
-        charset = Charset.of_definition(definition)
+        context = context(request, Charset.of_definition(definition), page.uri)
         seeded = seeded(variables, fields)
 
         rendered =
           Enum.map(rows, fn row ->
-            vars = row_vars(prefix, row, seeded, request.now, charset)
+            vars = row_vars(prefix, row, seeded, context)
             Map.new(names, &{&1, rendered_selector(by_name[&1].selector, vars, request.now)})
           end)
 
@@ -433,9 +472,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     end
   end
 
-  defp row_vars(prefix, row, seeded, now, charset) do
-    case fields(prefix, Map.new(row), seeded, now, charset) do
-      {:ok, vars} -> vars
+  defp row_vars(prefix, row, seeded, context) do
+    case fields(prefix, Map.new(row), seeded, context) do
+      {:ok, vars, _download_text} -> vars
       {:dropped, _kind} -> nil
     end
   end
@@ -511,9 +550,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     mappings = Query.mappings(definition)
     private? = definition.type == "private"
 
-    one_row = fn results, worker_values ->
+    context = context(request, charset, uri)
+
+    one_row = fn results, download_text, worker_values ->
       with true <- keep?(results, andmatch?, query_text),
-           %{} = release <- row(results, uri, mappings, private?, request) do
+           %{} = release <- row(results, download_text, uri, mappings, private?, request) do
         dated(release, header, worker_values[:dateheader], results, now, charset)
       end
     end
@@ -522,9 +563,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
       Enum.reduce(values, {[], [], nil}, fn row_values, {rows, missing, partial} ->
         worker_values = Map.new(row_values)
 
-        case fields(fields, worker_values, seeded, now, charset) do
-          {:ok, results} -> {rows, missing, partial} |> add_row(one_row.(results, worker_values))
-          {:dropped, kind} -> {rows, missing, partial || kind}
+        case fields(fields, worker_values, seeded, context) do
+          {:ok, results, download_text} ->
+            add_row({rows, missing, partial}, one_row.(results, download_text, worker_values))
+
+          {:dropped, kind} ->
+            {rows, missing, partial || kind}
         end
       end)
 
@@ -578,11 +622,21 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   defp add_row({rows, missing, partial}, row), do: {[row | rows], missing, partial}
 
-  defp fields(fields, worker_values, variables, now, charset) do
-    Enum.reduce_while(fields, {:ok, variables}, fn {name, field}, {:ok, vars} ->
-      case field_value(field, Map.get(worker_values, name), vars, now, charset) do
-        {:ok, value} -> {:cont, {:ok, Map.put(vars, ".Result." <> name, value)}}
-        {:dropped, kind} -> {:halt, {:dropped, kind}}
+  defp context(request, charset, uri), do: %{request: request, charset: charset, uri: uri}
+
+  # `{:ok, vars, download_text}`: each field's `.Result` value (`ResultValue.of/4`), and the
+  # `download` field's text, which the row's link reads as it did before #1838.
+  defp fields(fields, worker_values, variables, context) do
+    %{request: request, charset: charset, uri: uri} = context
+
+    Enum.reduce_while(fields, {:ok, variables, nil}, fn {name, field}, {:ok, vars, download} ->
+      case field_value(field, Map.get(worker_values, name), vars, request.now, charset) do
+        {:ok, value} ->
+          vars = Map.put(vars, ".Result." <> name, ResultValue.of(name, value, uri, request))
+          {:cont, {:ok, vars, if(name == "download", do: value, else: download)}}
+
+        {:dropped, kind} ->
+          {:halt, {:dropped, kind}}
       end
     end)
   end
@@ -677,9 +731,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   defp keep?(results, true, query_text),
     do: Filters.andmatch?(query_text, results[".Result.title"], results[".Result.description"])
 
-  defp row(results, uri, mappings, private?, request) do
+  defp row(results, download_text, uri, mappings, private?, request) do
     title = Items.row_title(results[".Result.title"])
-    link = link(results, uri, title, private?)
+    link = link(results, download_text, uri, title, private?)
 
     cond do
       title == nil -> {:missing, :title}
@@ -701,8 +755,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     }
   end
 
-  defp link(results, uri, title, private?) do
-    download_link(results[".Result.download"], uri) || magnet(results[".Result.magnet"]) ||
+  defp link(results, download_text, uri, title, private?) do
+    download_link(download_text, uri) || magnet(results[".Result.magnet"]) ||
       infohash_magnet(results[".Result.infohash"], title, private?)
   end
 
