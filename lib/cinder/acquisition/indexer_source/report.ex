@@ -15,7 +15,8 @@ defmodule Cinder.Acquisition.IndexerSource.Report do
   - `{:skipped, reason}`: the search could have asked it and did not.
     - `{:backoff, until}`: a failure or limit backoff runs until the `DateTime` `until`.
     - `:deadline`: the search deadline cut it, or its query never left the spacing queue.
-  - `{:failed, reason}`: the search asked it and got no usable answer.
+  - `{:failed, reason}`: the search got no usable answer from it, whether or not it sent a
+    request.
     - `:timeout`.
     - `:dns` and `:connection_refused`, kept apart from `:connection_failed` (TLS and any other
       connection error).
@@ -30,7 +31,10 @@ defmodule Cinder.Acquisition.IndexerSource.Report do
     - `:rejected_credentials`: a failure, not a skip.
     - `:challenge`: a challenge page. No search emits it since #1682 gave Cardigann's
       challenge the kinds below.
-    - `:crashed`: the indexer's search raised, threw or exited, or its process died.
+    - `:crashed`: the indexer's search raised, threw or exited, or its process died, except for
+      the raise below.
+    - `:database_unavailable`: the indexer's search raised `DBConnection.ConnectionError`, such
+      as the database connection pool's error for a checkout it dropped (#2000).
     - Cardigann's (#1671): `:parser_failed`, a parser worker that crashed, ran out of memory or
       time, or refused a selector on the page; `:regex_limit` and `:filter_output_cap`, a regex
       limit or the filter-chain cap that failed one query (partial: no backoff);
@@ -83,6 +87,7 @@ defmodule Cinder.Acquisition.IndexerSource.Report do
           | :rejected_credentials
           | :challenge
           | :crashed
+          | :database_unavailable
           | :parser_failed
           | :regex_limit
           | :filter_output_cap
@@ -116,6 +121,7 @@ defmodule Cinder.Acquisition.IndexerSource.Report do
     :rejected_credentials,
     :challenge,
     :crashed,
+    :database_unavailable,
     :parser_failed,
     :regex_limit,
     :filter_output_cap,

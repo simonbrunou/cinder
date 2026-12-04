@@ -20,10 +20,14 @@ defmodule Cinder.Acquisition.IndexerSource.Native do
     until}}`. Neither gets a request, a caps fetch included.
   - Every other indexer is searched in its own process under
     `Cinder.Acquisition.IndexerSource.Native.TaskSupervisor`, all at once. Each such process runs
-    under a `max_heap_size` that kills it; a killed, crashed or raising search, or an answer
-    outside the adapter contract, reads as `{:failed, :crashed}`, which Native records in the
-    indexer's backoff state as a failure. The adapter records each other answer from the search
-    process (`Cinder.Acquisition.Indexer.Newznab`).
+    under a `max_heap_size` that kills it. A search that raises `DBConnection.ConnectionError`,
+    such as the pool's error for a checkout it dropped, reads as `{:failed,
+    :database_unavailable}`, for which Native records nothing (#2000). Any other crashed or
+    raising search, one killed before Native kills it one second past the deadline (below), or
+    an answer outside the adapter contract, reads as `{:failed, :crashed}`, which Native records
+    as a failure through `IndexerStatus.record/3`, whose own rules can drop the write. The
+    adapter records its other answers from the search process
+    (`Cinder.Acquisition.Indexer.Newznab`).
 
   ## The spacing
 
@@ -488,11 +492,20 @@ defmodule Cinder.Acquisition.IndexerSource.Native do
     |> Map.put(:budget, fn -> budget.(indexer.id) end)
   end
 
-  # An adapter that raises, exits or throws reads as crashed. The log names the indexer and the
-  # kind of failure only: an exception's message can hold a URL with its key.
+  # A raised `DBConnection.ConnectionError`, such as a checkout the pool dropped, reads as
+  # `:database_unavailable`, for which Native records nothing (#2000). An adapter that raises
+  # anything else, exits or throws reads as crashed. The log names the indexer and the kind of
+  # failure or the error's module only: an exception's message can hold a URL with its key.
   defp search_one(adapter, indexer, query, context) do
     adapter.search(indexer, query, context)
   catch
+    :error, %DBConnection.ConnectionError{} ->
+      Logger.warning(
+        "native search of indexer #{indexer.id} ended on #{inspect(DBConnection.ConnectionError)}"
+      )
+
+      {[], {:failed, :database_unavailable}}
+
     kind, _reason ->
       Logger.warning("native search of indexer #{indexer.id} ended on #{kind}")
       :crashed
@@ -534,7 +547,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native do
   end
 
   # A crashed search is a failure in the indexer's backoff state. The process that ran it may be
-  # dead, so the calling process records it; the adapter records every other answer itself.
+  # dead, so the calling process records it. Native records no other answer here: the adapter
+  # records its own, and nothing records `:database_unavailable`.
   defp recorded(indexer, {_rows, {:failed, :crashed}} = answer) do
     IndexerStatus.record(indexer, :crashed, now())
     answer

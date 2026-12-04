@@ -177,6 +177,7 @@ defmodule CinderWeb.IndexerStateText do
   def cause(:too_large), do: gettext("The answer was too large")
   def cause(:challenge), do: gettext("Blocked by a challenge page")
   def cause(:crashed), do: gettext("The search crashed")
+  def cause(:database_unavailable), do: gettext("Cinder's database was unavailable")
   def cause(:rejected_credentials), do: gettext("API key rejected")
   def cause(:login_rejected), do: gettext("Login rejected")
   def cause(:cookie_rejected), do: gettext("Cookie rejected")

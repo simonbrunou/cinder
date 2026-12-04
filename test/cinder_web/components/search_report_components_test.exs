@@ -59,6 +59,7 @@ defmodule CinderWeb.SearchReportComponentsTest do
         {{:failed, :rejected_credentials}, "credentials rejected"},
         {{:failed, :challenge}, "blocked by a challenge page"},
         {{:failed, :crashed}, "search crashed"},
+        {{:failed, :database_unavailable}, "Cinder's database unavailable"},
         {{:failed, :parser_failed}, "page parser failed"},
         {{:failed, :regex_limit}, "regular expression limit reached"},
         {{:failed, :filter_output_cap}, "filter output cap reached"},

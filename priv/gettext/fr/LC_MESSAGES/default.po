@@ -10334,3 +10334,13 @@ msgstr "trop de redirections"
 #, elixir-autogen, elixir-format
 msgid "%{name} saved: its Test starts once the running Test ends."
 msgstr "%{name} enregistré : son test démarre dès la fin du test en cours."
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format
+msgid "Cinder's database unavailable"
+msgstr "base de données de Cinder indisponible"
+
+#: lib/cinder_web/indexer_state_text.ex
+#, elixir-autogen, elixir-format
+msgid "Cinder's database was unavailable"
+msgstr "La base de données de Cinder était indisponible"

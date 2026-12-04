@@ -108,6 +108,8 @@ defmodule Cinder.Acquisition.IndexerSource.ReportTest do
       {:failed, :rejected_credentials},
       {:failed, :challenge},
       {:failed, :crashed},
+      # #2000's dropped pool checkout in a search process.
+      {:failed, :database_unavailable},
       # #1682's FlareSolverr step.
       {:failed, :cloudflare_challenge},
       {:failed, :flaresolverr_url_not_set},

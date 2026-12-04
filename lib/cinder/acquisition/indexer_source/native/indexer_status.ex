@@ -40,6 +40,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStatus do
     `:indexer_auth_failed` (#1659) reject them with no code. No backoff starts or ends; the
     level and the failure count stay; it is the last failure.
   - `:crashed`, a search process that died or raised (Native records it): a failure.
+    `:database_unavailable`, a search process that raised `DBConnection.ConnectionError`, is
+    one of the report's failure reasons, which Native never records (#2000).
   - Cardigann's failures (#1671), `:parser_failed`, `:forbidden_address`, `:secret_host`,
     `:too_many_redirects` and `:definition_error`, and those of its JSON and XML answers
     (#1678), `:invalid_json`, `:invalid_xml`, `:xml_dtd` and `:no_results_list`: a failure.

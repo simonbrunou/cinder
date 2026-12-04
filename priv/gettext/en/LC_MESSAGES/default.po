@@ -9988,3 +9988,13 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "%{name} saved: its Test starts once the running Test ends."
 msgstr ""
+
+#: lib/cinder_web/components/search_report_components.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "Cinder's database unavailable"
+msgstr ""
+
+#: lib/cinder_web/indexer_state_text.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "Cinder's database was unavailable"
+msgstr ""

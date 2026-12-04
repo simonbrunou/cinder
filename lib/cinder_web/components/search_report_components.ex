@@ -108,6 +108,7 @@ defmodule CinderWeb.SearchReportComponents do
   defp reason_text(:rejected_credentials, _now), do: gettext("credentials rejected")
   defp reason_text(:challenge, _now), do: gettext("blocked by a challenge page")
   defp reason_text(:crashed, _now), do: gettext("search crashed")
+  defp reason_text(:database_unavailable, _now), do: gettext("Cinder's database unavailable")
 
   # Cardigann's failure kinds (#1671), those of its JSON and XML answers (#1678) and those of its
   # FlareSolverr step (#1682).

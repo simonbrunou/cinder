@@ -45,6 +45,7 @@ defmodule CinderWeb.IndexerStateTextTest do
                :rejected_credentials => "API key rejected",
                :challenge => "Blocked by a challenge page",
                :crashed => "The search crashed",
+               :database_unavailable => "Cinder's database was unavailable",
                :limit => "Limit reached",
                :invalid_json => "The answer is not valid JSON",
                :invalid_xml => "The answer is not valid XML",
