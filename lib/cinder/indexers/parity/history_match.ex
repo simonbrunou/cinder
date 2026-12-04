@@ -5,8 +5,9 @@ defmodule Cinder.Indexers.Parity.HistoryMatch do
   and a live poller's alike (every entry on prod read so on 2026-11-26), so
   `Cinder.Indexers.Parity` reads an entry as the run's only when it matches a request of the
   run's calls (`Cinder.Acquisition.IndexerSource.Prowlarr.requests/2`): the same query term, the
-  same ids, the same categories, and the same search type or `search`. The entry must also read
-  `source` "Prowlarr" and hold no `limit` or `offset`, as each entry of a Cinder search does:
+  same ids, the same categories, and the same search type, or `search` when the request's fan-out
+  could have rewritten it (below). The entry must also read `source` "Prowlarr" and hold no
+  `limit` or `offset`, as each entry of a Cinder search does:
   `NewznabController` writes the client's name from its request headers instead, so a Sonarr or
   Radarr linked to Prowlarr matches none, and Cinder sends no `limit` or `offset`. A live poller's
   query or another application's through `/api/v1/search` matches none of the run's requests
@@ -32,16 +33,29 @@ defmodule Cinder.Indexers.Parity.HistoryMatch do
   `QueryType` is the one field Prowlarr rewrites: `NewznabRequestGenerator.GetSearchRequests` sets
   the criteria's `SearchType` to `search` when no id parameter of the request applies to the
   indexer, and `ReleaseSearchService.Dispatch` hands every indexer of one request the same
-  criteria. So any entry of a request can read `search`, whichever indexer wrote it: on prod a
-  `tvsearch` with categories 5070 and no token read `search` on Nyaa.si, a Cardigann indexer.
-  An entry whose type reads `search` matches a request of any type; the term, the ids and the
-  categories still tell another client's query apart.
+  criteria. So once one indexer of a request runs that generator, any entry of the request can
+  read `search`, whichever indexer wrote it: on prod a `tvsearch` with categories 5070 and no
+  token read `search` on Nyaa.si, a Cardigann indexer. Only the `Newznab` and `Torznab` classes
+  construct that generator (`HeadphonesRequestGenerator` rewrites only `music`, which Cinder
+  never sends). Prowlarr runs the class whose name is an indexer's `implementation`
+  (`IndexerFactory`), which `GET /api/v1/indexer` returns.
+
+  So `matches?/3` takes whether the fan-out could rewrite (`rewrites?/1`, #1963).
+  `Cinder.Indexers.Parity` reads that once per try, from the union of the Prowlarr ids the try's
+  requests carried, and passes it for every request of the try: a request the budget sent to
+  fewer indexers gets the try's answer. When it could, an entry whose type reads `search`
+  matches a request of any type; the term, the ids and the categories still tell another
+  client's query apart. When it could not, the entry's type must equal the request's. A request
+  typed `search` matches an entry typed `search` either way.
 
   An id compares as an integer, an IMDb id by its digits as `ParseUtil.GetImdbId` reads them,
   and every other value as text.
   """
 
   alias Cinder.Acquisition.IndexerSource.Prowlarr
+
+  # The Prowlarr implementations that construct `NewznabRequestGenerator` (`b0b5774`).
+  @rewriting ~w(Newznab Torznab)
 
   @tokens %{
     "tvsearch" => ~w(imdbid rid tvdbid tmdbid tvmazeid doubanid season episode year genre),
@@ -114,15 +128,29 @@ defmodule Cinder.Indexers.Parity.HistoryMatch do
 
   @doc """
   Whether a history entry (`Cinder.Indexers.Parity.ProwlarrReads.history/3`) is one `expected`
-  describes. See the moduledoc.
+  describes, `rewrites?` saying whether the request's fan-out could have rewritten its type to
+  `search` (`rewrites?/1`). See the moduledoc.
   """
-  @spec matches?(map(), expected()) :: boolean()
-  def matches?(entry, expected) do
+  @spec matches?(map(), expected(), boolean()) :: boolean()
+  def matches?(entry, expected, rewrites?) when is_boolean(rewrites?) do
     entry.source == "Prowlarr" and entry.paging == %{} and
-      entry.query_type in [expected.type, "search"] and entry.query == expected.term and
+      type_matches?(entry.query_type, expected.type, rewrites?) and
+      entry.query == expected.term and
       Enum.sort(Enum.uniq(entry.categories)) == expected.categories and
       normalized(entry.ids) == expected.ids
   end
+
+  defp type_matches?(type, type, _rewrites?), do: true
+  defp type_matches?("search", _type, rewrites?), do: rewrites?
+  defp type_matches?(_entry_type, _type, _rewrites?), do: false
+
+  @doc """
+  Whether a fan-out of Prowlarr indexers with these `implementations` (each one's
+  `implementation` from `GET /api/v1/indexer`, nil when unknown) could rewrite a request's type
+  to `search`: true when one is `Newznab` or `Torznab`. See the moduledoc.
+  """
+  @spec rewrites?([String.t() | nil]) :: boolean()
+  def rewrites?(implementations), do: Enum.any?(implementations, &(&1 in @rewriting))
 
   defp token_regex(names),
     do: Regex.compile!("\\{(#{Enum.join(names, "|")}):([^{]+)\\}", "iu")

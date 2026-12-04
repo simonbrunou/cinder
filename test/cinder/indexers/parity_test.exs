@@ -284,8 +284,9 @@ defmodule Cinder.Indexers.ParityTest do
     do: row(@office_title, side, indexer, Keyword.put(attrs, :category_ids, [5040]))
 
   # A season search of The Office: one search_tv/3 call with a TVDB id on each side, Native's
-  # report asked of both indexers, and Prowlarr's history of the two queries that call sends each.
-  defp office_season(p_rows, n_rows) do
+  # report asked of both indexers unless `outcomes` says otherwise, and Prowlarr's history of the
+  # two queries that call sends each.
+  defp office_season(p_rows, n_rows, outcomes \\ [{@alpha, :asked}, {@bravo, :asked}]) do
     series = struct(%Series{tvdb_id: 123, title: "The Office"}, [])
 
     context = %{
@@ -310,7 +311,7 @@ defmodule Cinder.Indexers.ParityTest do
             call(
               :search_tv,
               args,
-              {:ok, n_rows, native_report([{@alpha, :asked}, {@bravo, :asked}])}
+              {:ok, n_rows, native_report(outcomes)}
             )
           ],
           []
@@ -365,6 +366,40 @@ defmodule Cinder.Indexers.ParityTest do
     n_rows = [office_row(:native, query_origins: [:free_text])]
     {s, indexers, history} = office_season(p_rows, n_rows)
     {s, indexers, Enum.reject(history, &(&1.id in [1, 3]))}
+  end
+
+  # The Office season search found by both queries on both sides, each indexer's caps listing
+  # `tvdbid`, with the title query's entries written typed `search`, as Prowlarr's Newznab request
+  # generator rewrites them (#1859). `bravo:` sets Bravo's Native outcome.
+  defp office_rewritten(opts \\ []) do
+    p_rows = [office_row(:prowlarr, query_origins: [:id_scoped, :free_text])]
+    n_rows = [office_row(:native, query_origins: [:id_scoped, :free_text])]
+    outcomes = [{@alpha, :asked}, {@bravo, Keyword.get(opts, :bravo, :asked)}]
+    {s, indexers, history} = office_season(p_rows, n_rows, outcomes)
+    indexers = with_tvdb_search(indexers, %{@alpha => true, @bravo => true})
+
+    rewritten =
+      Enum.map(history, fn entry ->
+        if entry.query == "The Office", do: %{entry | query_type: "search"}, else: entry
+      end)
+
+    {s, indexers, rewritten}
+  end
+
+  # Each try's Prowlarr side as the run records it: the Prowlarr ids a request it tried to send
+  # carried.
+  defp with_asked_ids(search, ids),
+    do: %{search | tries: Enum.map(search.tries, &put_in(&1, [:prowlarr, :asked_ids], ids))}
+
+  # #1963: one search's run with each try's `asked_ids` and the run's Prowlarr implementations.
+  defp compare_rewritten(search, indexers, history, asked_ids, implementations) do
+    Parity.compare(
+      run([with_asked_ids(search, asked_ids)],
+        indexers: indexers,
+        history: history,
+        prowlarr_implementations: implementations
+      )
+    )
   end
 
   # A live poller's anime query on the same Prowlarr indexers, as Prowlarr writes it: it matches
@@ -489,19 +524,14 @@ defmodule Cinder.Indexers.ParityTest do
     end
 
     # #1859: Prowlarr's Newznab request generator sets the shared search type to `search` when no
-    # id parameter applies to an indexer, so any indexer's entry of the title query can read so.
-    test "an entry whose search type Prowlarr rewrote to search still matches, and other fields still count" do
-      p_rows = [office_row(:prowlarr, query_origins: [:id_scoped, :free_text])]
-      n_rows = [office_row(:native, query_origins: [:id_scoped, :free_text])]
-      {s, indexers, history} = office_season(p_rows, n_rows)
-      indexers = with_tvdb_search(indexers, %{@alpha => true, @bravo => true})
+    # id parameter applies to an indexer, so any indexer's entry of the title query can read so
+    # once one indexer of the request runs that generator (#1963).
+    test "an entry whose search type Prowlarr rewrote to search still matches under a fan-out with a Newznab indexer, and an entry of another season does not" do
+      {s, indexers, rewritten} = office_rewritten()
 
-      rewritten =
-        Enum.map(history, fn entry ->
-          if entry.query == "The Office", do: %{entry | query_type: "search"}, else: entry
-        end)
+      result =
+        compare_rewritten(s, indexers, rewritten, [11, 12], %{11 => "Newznab", 12 => "Newznab"})
 
-      result = Parity.compare(run([s], indexers: indexers, history: rewritten))
       assert_line(result.report, "Alpha (#1) season: covered")
       assert_line(result.report, "Bravo (#2) season: covered")
 
@@ -509,9 +539,139 @@ defmodule Cinder.Indexers.ParityTest do
       other_season =
         Enum.map(rewritten, &%{&1 | ids: Map.put(&1.ids, "season", "2")})
 
-      result = Parity.compare(run([s], indexers: indexers, history: other_season))
+      result =
+        compare_rewritten(s, indexers, other_season, [11, 12], %{11 => "Newznab", 12 => "Newznab"})
+
       assert {:cell_uncovered, @alpha, :season, :prowlarr_not_asked} in result.reasons
       assert {:cell_uncovered, @bravo, :season, :prowlarr_not_asked} in result.reasons
+    end
+
+    # #1963: with no Newznab or Torznab indexer in the try's fan-out, nothing rewrites the type,
+    # so an entry typed `search` is another client's, not the run's `tvsearch`.
+    test "an entry typed search covers no tvsearch request when every asked Prowlarr indexer is Cardigann" do
+      {s, indexers, rewritten} = office_rewritten()
+
+      result =
+        compare_rewritten(s, indexers, rewritten, [11, 12], %{
+          11 => "Cardigann",
+          12 => "Cardigann"
+        })
+
+      assert {:cell_uncovered, @alpha, :season, :prowlarr_not_asked} in result.reasons
+      assert {:cell_uncovered, @bravo, :season, :prowlarr_not_asked} in result.reasons
+      # The history counts read the id query's entry alone.
+      assert_line(result.report, "history: Alpha (#1) 1 queries, 1 row parsed")
+      assert_line(result.report, "history: Bravo (#2) 1 queries, 1 row parsed")
+    end
+
+    test "a Cardigann indexer's entry typed search covers its cell when a Newznab or Torznab co-indexer was asked" do
+      {s, indexers, rewritten} = office_rewritten()
+
+      for bravo <- ["Newznab", "Torznab"] do
+        result =
+          compare_rewritten(s, indexers, rewritten, [11, 12], %{11 => "Cardigann", 12 => bravo})
+
+        assert_line(result.report, "Alpha (#1) season: covered")
+        assert_line(result.report, "history: Alpha (#1) 2 queries, 2 rows parsed")
+      end
+    end
+
+    # The budget kept Bravo out of every request of the try: it rewrote nothing.
+    test "a Newznab indexer in the map that no request of the try carried rewrites nothing" do
+      {s, indexers, rewritten} = office_rewritten()
+
+      result =
+        compare_rewritten(s, indexers, rewritten, [11], %{11 => "Cardigann", 12 => "Newznab"})
+
+      assert {:cell_uncovered, @alpha, :season, :prowlarr_not_asked} in result.reasons
+    end
+
+    test "a run without implementations, a try without asked ids, and an asked id the list does not name cannot rewrite" do
+      {s, indexers, rewritten} = office_rewritten()
+      newznab = %{11 => "Newznab", 12 => "Newznab"}
+
+      no_implementations =
+        Parity.compare(run([with_asked_ids(s, [11, 12])], indexers: indexers, history: rewritten))
+
+      no_asked_ids =
+        Parity.compare(
+          run([s], indexers: indexers, history: rewritten, prowlarr_implementations: newznab)
+        )
+
+      unnamed = compare_rewritten(s, indexers, rewritten, [11, 12], %{13 => "Newznab"})
+
+      for result <- [no_implementations, no_asked_ids, unnamed] do
+        assert {:cell_uncovered, @alpha, :season, :prowlarr_not_asked} in result.reasons,
+               result.report
+
+        assert {:cell_uncovered, @bravo, :season, :prowlarr_not_asked} in result.reasons,
+               result.report
+      end
+    end
+
+    # The evidence that an indexer was asked: Bravo's caps exclude TV, so only one of the run's
+    # history entries opens its cell (#1859).
+    test "an entry typed search is evidence an indexer was asked only under a fan-out that could rewrite" do
+      {s, indexers, rewritten} = office_rewritten(bravo: {:not_asked, :caps})
+      indexers = Enum.map(indexers, &if(&1.id == @bravo, do: %{&1 | kinds: []}, else: &1))
+      # Bravo's entry of the title query alone.
+      rewritten = Enum.reject(rewritten, &(&1.id == 3))
+
+      cardigann =
+        compare_rewritten(s, indexers, rewritten, [11, 12], %{
+          11 => "Cardigann",
+          12 => "Cardigann"
+        })
+
+      assert_line(cardigann.report, "Bravo (#2) season: not_asked")
+      refute Enum.any?(cardigann.reasons, &match?({:cell_uncovered, @bravo, _, _}, &1))
+
+      newznab =
+        compare_rewritten(s, indexers, rewritten, [11, 12], %{11 => "Cardigann", 12 => "Newznab"})
+
+      assert {:cell_uncovered, @bravo, :season, {:native_not_asked, :caps}} in newznab.reasons,
+             newznab.report
+    end
+
+    # The requests a cell expects are Native's calls' (`expected_requests/3`). Here the two sides'
+    # calls differ: Prowlarr's sent a `search` of the same term and categories as Native's
+    # `tvsearch`, so the Prowlarr side's own entry is one of the run's, and only the rewrite rule
+    # decides whether it answers Native's `tvsearch` request.
+    test "an entry typed search answers a tvsearch request a cell expects only under a fan-out that could rewrite" do
+      args = ["Cowboy Bebop", [categories: [5070]]]
+      native_report = native_report([{@alpha, :asked}, {@bravo, {:not_asked, :caps}}])
+
+      try = %{
+        prowlarr: %{side([call(:search_movie_query, args, {:ok, []})], []) | result: :none},
+        native: %{
+          side([call(:search_tv_query, args, {:ok, [], native_report})], [])
+          | result: :none
+        }
+      }
+
+      s = search("Bebop", :season, %{}, [try])
+
+      indexers = [
+        %{id: @alpha, name: "Alpha", kinds: [:season], link_check: :passed},
+        %{id: @bravo, name: "Bravo", kinds: [], link_check: :passed}
+      ]
+
+      history =
+        history([11],
+          query: %{query: "Cowboy Bebop", query_type: "search", categories: [5070], ids: %{}}
+        )
+
+      compare = fn implementation ->
+        compare_rewritten(s, indexers, history, [11], %{11 => implementation})
+      end
+
+      cardigann = compare.("Cardigann")
+      assert {:cell_uncovered, @alpha, :season, :prowlarr_not_asked} in cardigann.reasons
+      # The entry is the run's own: it matched the Prowlarr side's `search` request.
+      assert_line(cardigann.report, "history: Alpha (#1) 1 queries")
+
+      newznab = compare.("Newznab")
+      assert_line(newznab.report, "Alpha (#1) season: covered")
     end
   end
 

@@ -1,9 +1,10 @@
 defmodule Cinder.Indexers.Parity.ProwlarrReads do
   @moduledoc """
-  The two Prowlarr reads the parity check (`Cinder.Indexers.Parity`) takes as evidence for
-  Prowlarr's side of coverage (#1624 amendment change 2): the query history and the indexer
-  status. Both go through `Cinder.Indexers.ProwlarrApi.get/3`, so they keep its redirect, retry,
-  byte cap and closed error tags. The shapes below are read from Prowlarr `develop` at `b0b5774`.
+  The Prowlarr reads the parity check (`Cinder.Indexers.Parity`) takes as evidence for
+  Prowlarr's side of coverage (#1624 amendment change 2): the query history, the indexer status,
+  and each indexer's implementation (#1963). Each goes through
+  `Cinder.Indexers.ProwlarrApi.get/3`, so it keeps its redirect, retry, byte cap and closed error
+  tags. The shapes below are read from Prowlarr `develop` at `b0b5774`.
 
   ## Query history
 
@@ -43,6 +44,15 @@ defmodule Cinder.Indexers.Parity.ProwlarrReads do
   a `disabledTill` (`IsDisabled()` in `ProviderStatusBase.cs`), so a record without one as a
   date fails the read with `{:error, :unexpected_response}`: read as no backoff, it would let a
   cell read as covered.
+
+  ## Indexer implementations
+
+  `indexers/1` reads `GET /api/v1/indexer`, the list of Prowlarr's indexers, and keeps each
+  one's `id` and `implementation`, the name of the class Prowlarr runs it with (`Newznab`,
+  `Torznab`, `Cardigann`, ...), as `%{id => implementation}`. It reads no other field, so no value
+  it returns carries an indexer's settings, whose `fields` hold its key. An answer that is not a
+  list, or an entry that is not an object with an integer `id` and a string `implementation`,
+  fails the read with `{:error, :unexpected_response}`; an entry's other fields never do.
 
   Errors are `Cinder.Indexers.ProwlarrApi`'s closed tags, plus `:unexpected_response` and
   `:too_many_pages`. `history/3` with no indexer id answers `{:ok, []}` with no request, since a
@@ -268,6 +278,27 @@ defmodule Cinder.Indexers.Parity.ProwlarrReads do
   end
 
   defp parse_status(_record), do: :error
+
+  @doc "Each Prowlarr indexer's implementation, `%{id => implementation}`. See the moduledoc."
+  @spec indexers(Connection.t()) :: {:ok, %{integer() => String.t()}} | {:error, error()}
+  def indexers(%Connection{} = connection) do
+    with {:ok, body} <- ProwlarrApi.get(connection, "/api/v1/indexer", []) do
+      parse_indexers(body)
+    end
+  end
+
+  defp parse_indexers(records) when is_list(records) do
+    Enum.reduce_while(records, {:ok, %{}}, fn
+      %{"id" => id, "implementation" => implementation}, {:ok, acc}
+      when is_integer(id) and is_binary(implementation) ->
+        {:cont, {:ok, Map.put(acc, id, implementation)}}
+
+      _record, _acc ->
+        {:halt, {:error, :unexpected_response}}
+    end)
+  end
+
+  defp parse_indexers(_body), do: {:error, :unexpected_response}
 
   defp optional_date(record, field) do
     case Map.get(record, field) do

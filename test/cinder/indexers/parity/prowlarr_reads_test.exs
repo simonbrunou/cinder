@@ -407,4 +407,81 @@ defmodule Cinder.Indexers.Parity.ProwlarrReadsTest do
       assert {:error, {:http_status, 500}} = ProwlarrReads.status(@connection)
     end
   end
+
+  # An indexer as `GET /api/v1/indexer` lists it (`IndexerResource` at `b0b5774`), with settings
+  # whose `fields` hold its key.
+  defp indexer(id, implementation, extra \\ %{}) do
+    Map.merge(
+      %{
+        "id" => id,
+        "name" => "idx #{id}",
+        "implementation" => implementation,
+        "implementationName" => implementation,
+        "configContract" => "#{implementation}Settings",
+        "protocol" => "usenet",
+        "enable" => true,
+        "fields" => [
+          %{"name" => "baseUrl", "value" => "https://indexer.example"},
+          %{"name" => "apiKey", "value" => @key}
+        ]
+      },
+      extra
+    )
+  end
+
+  describe "indexers/1" do
+    test "keeps each indexer's id and implementation alone, whatever its other fields hold" do
+      stub(
+        &json(&1, 200, [
+          indexer(4, "Newznab"),
+          indexer(5, "Torznab"),
+          # The fields `ProwlarrImport.Answer.indexers/1` refuses do not fail this read.
+          indexer(6, "Cardigann", %{"fields" => "odd", "definitionName" => nil}),
+          %{"id" => 7, "implementation" => "Nyaa"}
+        ])
+      )
+
+      assert {:ok, implementations} = ProwlarrReads.indexers(@connection)
+
+      assert implementations == %{
+               4 => "Newznab",
+               5 => "Torznab",
+               6 => "Cardigann",
+               7 => "Nyaa"
+             }
+
+      refute inspect(implementations) =~ @key
+      assert_received {:request, "/prowlarr/api/v1/indexer", ""}
+
+      stub(&json(&1, 200, []))
+      assert {:ok, %{}} == ProwlarrReads.indexers(@connection)
+    end
+
+    test "an answer that is not a list of objects each with an integer id and a string implementation is :unexpected_response" do
+      for body <- [
+            %{},
+            "x",
+            ["x"],
+            [indexer(4, "Newznab"), %{"id" => 5}],
+            [%{"implementation" => "Newznab"}],
+            [%{"id" => "4", "implementation" => "Newznab"}],
+            [%{"id" => 4, "implementation" => nil}],
+            [%{"id" => 4, "implementation" => 1}],
+            [%{"Id" => 4, "implementation" => "Newznab"}],
+            [indexer(4, "Newznab"), %{"Id" => 5, "implementation" => "Newznab"}],
+            [%{"id" => 4, "Implementation" => "Newznab"}],
+            [indexer(4, "Newznab"), %{"id" => 5, "Implementation" => "Newznab"}]
+          ] do
+        stub(&json(&1, 200, body))
+
+        assert {body, {:error, :unexpected_response}} ==
+                 {body, ProwlarrReads.indexers(@connection)}
+      end
+    end
+
+    test "an error status is its closed tag" do
+      stub(&json(&1, 500, %{"message" => @key}))
+      assert {:error, {:http_status, 500}} = ProwlarrReads.indexers(@connection)
+    end
+  end
 end

@@ -24,6 +24,9 @@ defmodule Cinder.Indexers.Parity do
     `tvdb_search` says whether its TV search caps list `tvdbid`: `true`, `false`, or `nil` when
     the run could not read them.
   - `prowlarr_map`: `%{prowlarr_id => configured_id}` (`configured_indexers.prowlarr_indexer_id`).
+  - `prowlarr_implementations`, optional, `%{}` by default: `%{prowlarr_id => implementation}`,
+    each mapped Prowlarr indexer's `implementation` as `ProwlarrReads.indexers/1` reads it
+    (#1963), such as `"Newznab"` or `"Cardigann"`.
   - `history` and `statuses`: `ProwlarrReads.history/3` and `status/1` answers for the window;
     `statuses` may hold several reads (before and after the run).
   - `planned`, optional, `[]` by default: the corpus kinds the run planned a search of. A
@@ -38,7 +41,9 @@ defmodule Cinder.Indexers.Parity do
     each seam call in order as `%{callback, args, started_at, outcome}`, the time the side's
     caller returned, its pick's key (`Picks.run/4` through the recording source), and each
     `%{indexer_id, reason}` that stopped a configured indexer in this search, `reason` `:budget`
-    or `:rate_limited`.
+    or `:rate_limited`. The Prowlarr side may also hold `asked_ids`, `[]` by default: the
+    Prowlarr ids that at least one of the `/api/v1/search` requests it tried to send carried in
+    `indexerIds` (#1963), whether or not it reached Prowlarr.
 
   ## Rules
 
@@ -60,9 +65,15 @@ defmodule Cinder.Indexers.Parity do
     of a try's Prowlarr window, from the Prowlarr side's first call to 5 s after it finished,
     that match a request one of that side's calls lists
     (`Cinder.Indexers.Parity.HistoryMatch`: the same term, ids and categories, and the same
-    search type or `search`). The match does not check which indexers a call was restricted to.
-    An entry another client wrote, such as a live poller's, opens no cell and counts toward none,
-    unless it holds the same request as one of those calls, on an indexer of the run.
+    search type). An entry typed `search` matches a request of another type only when the try's
+    fan-out could have rewritten it (#1963): one of the side's `asked_ids` is a `Newznab` or
+    `Torznab` indexer in `prowlarr_implementations`. A side without `asked_ids`, a run without
+    `prowlarr_implementations`, and an id it does not name read as unable to. The rule holds for
+    each read of these entries: the coverage of each request a cell expects, the history counts,
+    and the evidence that an indexer was asked. The match does not check which indexers a call
+    was restricted to. An entry another client wrote, such as a live poller's, opens no cell and
+    counts toward none, unless it holds the same request as one of those calls, on an indexer of
+    the run.
   - **Coverage** (point 13, amendment change 2), per search and indexer: covered when Native's
     report says `:asked` and the run's history entries hold a successful one for each request
     that search sent the indexer (those of each call Native asked it in,
@@ -184,7 +195,8 @@ defmodule Cinder.Indexers.Parity do
       pids_by_cid: Map.new(pids_by_cid, fn {cid, pids} -> {cid, Enum.sort(pids)} end),
       stops: first_stops(run.searches),
       history: run.history,
-      statuses: run.statuses
+      statuses: run.statuses,
+      implementations: Map.get(run, :prowlarr_implementations, %{})
     }
   end
 
@@ -366,7 +378,7 @@ defmodule Cinder.Indexers.Parity do
       Enum.any?(entries, &Map.get(&1, :cached, false)) ->
         {:uncovered, :prowlarr_cached}
 
-      unanswered?(expected_requests(cid, ctx, try), entries) ->
+      unanswered?(expected_requests(cid, ctx, try), entries, fan_out_rewrites?(ctx, try)) ->
         {:uncovered, :prowlarr_not_asked}
 
       backoff?(ctx.statuses, pid, window) ->
@@ -382,10 +394,22 @@ defmodule Cinder.Indexers.Parity do
   # window, a live poller's included, is left out.
   defp run_entries(ctx, pids, try) do
     sent = Enum.flat_map(try.prowlarr.calls, &HistoryMatch.expected_of_call/1)
+    rewrites? = fan_out_rewrites?(ctx, try)
 
     ctx.history
     |> entries_in(pids, prowlarr_window(try.prowlarr))
-    |> Enum.filter(fn entry -> Enum.any?(sent, &HistoryMatch.matches?(entry, &1)) end)
+    |> Enum.filter(fn entry -> Enum.any?(sent, &HistoryMatch.matches?(entry, &1, rewrites?)) end)
+  end
+
+  # Whether the try's Prowlarr fan-out could rewrite a request's type to `search` (#1963): one of
+  # the Prowlarr ids its requests carried (`asked_ids`) is a Newznab or Torznab indexer in the
+  # run's `prowlarr_implementations`. A side without `asked_ids`, a run without the map, and an
+  # id the map does not name read as unable to. One answer for every request of the try.
+  defp fan_out_rewrites?(ctx, try) do
+    try.prowlarr
+    |> Map.get(:asked_ids, [])
+    |> Enum.map(&Map.get(ctx.implementations, &1))
+    |> HistoryMatch.rewrites?()
   end
 
   defp entries_in(_history, _pids, nil), do: []
@@ -414,8 +438,11 @@ defmodule Cinder.Indexers.Parity do
 
   # A request with no matching entry. One request can write several entries, one per page
   # Prowlarr fetches, so the entries are matched per request, never counted.
-  defp unanswered?(requests, entries),
-    do: not Enum.all?(requests, fn r -> Enum.any?(entries, &HistoryMatch.matches?(&1, r)) end)
+  defp unanswered?(requests, entries, rewrites?),
+    do:
+      not Enum.all?(requests, fn r ->
+        Enum.any?(entries, &HistoryMatch.matches?(&1, r, rewrites?))
+      end)
 
   defp backoff?(_statuses, _pid, nil), do: false
 

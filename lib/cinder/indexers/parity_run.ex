@@ -34,6 +34,8 @@ defmodule Cinder.Indexers.ParityRun do
   - `fetch_opts:`, extra fetch options for the link check (a test's `plug:` and `resolver:`).
   - `picks:`, the function each side's search runs through, `Cinder.Indexers.Parity.Picks.run/4`
     by default (a test's wrapper that sees each side's opts).
+  - `compare:`, the function each compare runs the engine's input through,
+    `Cinder.Indexers.Parity.compare/1` by default (a test's wrapper that sees that input).
 
   ## What it does
 
@@ -42,12 +44,15 @@ defmodule Cinder.Indexers.ParityRun do
      (`:inspect_shows_download_url`, #1624 point 16), when another run is in progress on the node
      (`:already_running`), when Prowlarr's URL or key is unset (`:prowlarr_not_configured`),
      when the set names an unknown indexer (`:unknown_indexer`), when an indexer of the set has
-     secrets that do not decrypt (`:undecryptable_indexer`), or when Prowlarr's indexer status
-     cannot be read (`:prowlarr_status`).
-  2. Reads Prowlarr's indexer status, draws the corpus and prints the seed, the set, the run's
-     limits and the planned counts. The kinds with a planned count above 0 go to the engine as
-     `planned` (#1915): one whose draw gave no search, since the library holds no candidate,
-     has its cells read not asked. A kind planned at 0 keeps its cells uncovered.
+     secrets that do not decrypt (`:undecryptable_indexer`), when Prowlarr's indexer status
+     cannot be read (`:prowlarr_status`), or when its indexer list cannot be read as each
+     indexer's `id` and `implementation` (`:prowlarr_indexers`, `ProwlarrReads.indexers/1`).
+  2. Reads Prowlarr's indexer status and the implementation of each mapped Prowlarr indexer the
+     list names, which the engine reads to tell whether a search's fan-out could rewrite a
+     request's type to `search` (#1963), draws the corpus and prints the seed, the set,
+     the run's limits and the planned counts. The kinds with a planned count above 0 go to
+     the engine as `planned` (#1915): one whose draw gave no search, since the library holds
+     no candidate, has its cells read not asked. A kind planned at 0 keeps its cells uncovered.
   3. Runs each search once through both sides (`Cinder.Indexers.ParityRun.Recorder`), the side
      that goes first alternating per search from a first side the seed picks. Both sides get the
      same opts: the household policy (`HouseholdPolicy.for_target/2`, or the book panel's opts),
@@ -227,7 +232,8 @@ defmodule Cinder.Indexers.ParityRun do
   defp start(opts, print) do
     with {:ok, connection} <- connection(),
          {:ok, indexers, map} <- IndexerSet.resolve(Keyword.get(opts, :indexers)),
-         {:ok, before} <- read(ProwlarrReads.status(connection), :prowlarr_status) do
+         {:ok, before} <- read(ProwlarrReads.status(connection), :prowlarr_status),
+         {:ok, implementations} <- read(ProwlarrReads.indexers(connection), :prowlarr_indexers) do
       seed = Keyword.get_lazy(opts, :seed, fn -> :rand.uniform(1_000_000_000) end)
       limits = limits(opts)
       counts = Keyword.get_lazy(opts, :counts, fn -> Corpus.planned_counts(limits.budget) end)
@@ -238,6 +244,7 @@ defmodule Cinder.Indexers.ParityRun do
         connection: connection,
         indexers: indexers,
         map: map,
+        implementations: Map.take(implementations, Map.keys(map)),
         budget: Budget.new(Enum.map(indexers, & &1.id), limits.budget),
         deadline_at: mono() + limits.deadline_s * 1000,
         free_at: %{},
@@ -311,7 +318,7 @@ defmodule Cinder.Indexers.ParityRun do
     {engine_indexers, ctx} = engine_indexers(searches, ctx)
 
     with {:ok, run} <- engine_run(ctx, seed, searches, engine_indexers),
-         {:ok, result} <- retried(Parity.compare(run), searches, ctx, seed, engine_indexers) do
+         {:ok, result} <- retried(compare(run, ctx), searches, ctx, seed, engine_indexers) do
       ctx.print.(result.report)
       print_spent(result.ctx)
       :ok
@@ -325,9 +332,11 @@ defmodule Cinder.Indexers.ParityRun do
     {searches, ctx} = retries(searches, retry, ctx)
 
     with {:ok, run} <- engine_run(ctx, seed, searches, engine_indexers) do
-      {:ok, run |> Parity.compare() |> Map.put(:ctx, ctx)}
+      {:ok, run |> compare(ctx) |> Map.put(:ctx, ctx)}
     end
   end
+
+  defp compare(run, ctx), do: Keyword.get(ctx.opts, :compare, &Parity.compare/1).(run)
 
   defp other(:prowlarr), do: :native
   defp other(:native), do: :prowlarr
@@ -449,7 +458,7 @@ defmodule Cinder.Indexers.ParityRun do
     source = side_source(side, left, ctx)
     picks = Keyword.get(ctx.opts, :picks, &Picks.run/4)
 
-    {result, calls} =
+    {result, calls, asked_ids} =
       Recorder.record(source, fn ->
         picks.(search.kind, search.target, search.opts, Recorder)
       end)
@@ -478,7 +487,10 @@ defmodule Cinder.Indexers.ParityRun do
 
     stops = Enum.uniq_by(budget_stops ++ limit_stops, & &1.indexer_id)
     ctx = stop(ctx, stops)
-    {%{calls: calls, finished_at: finished_at, result: result, stops: stops}, ctx}
+    record = %{calls: calls, finished_at: finished_at, result: result, stops: stops}
+    # The Prowlarr ids its requests carried, which the engine reads for a rewrite (#1963).
+    record = if side == :prowlarr, do: Map.put(record, :asked_ids, asked_ids), else: record
+    {record, ctx}
   end
 
   defp side_source(:native, left, ctx), do: %{side: :native, only: left, budget: ctx.budget}
@@ -658,6 +670,7 @@ defmodule Cinder.Indexers.ParityRun do
          window: window,
          indexers: engine_indexers,
          prowlarr_map: ctx.map,
+         prowlarr_implementations: ctx.implementations,
          planned: ctx.planned,
          history: history,
          statuses: ctx.statuses,

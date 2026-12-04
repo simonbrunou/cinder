@@ -16,7 +16,9 @@ defmodule Cinder.Indexers.ParityRun.Recorder do
   - `%{side: :prowlarr, pids: [{prowlarr_id, cid}], budget: budget}`: each call goes to
     `Cinder.Acquisition.IndexerSource.Prowlarr` inside `Prowlarr.restricted/2`. Before each HTTP
     search request, each Prowlarr id whose configured indexer still has a request left spends one
-    and is asked; the others are dropped from the request's `indexerIds`.
+    and is asked; the others are dropped from the request's `indexerIds`. A request with no id
+    left is never sent (`Prowlarr.restricted/2`). The side records the ids that at least one
+    request it tried to send carried, whether or not the request reached Prowlarr (#1963).
 
   A callback outside `record/2` raises. `health/0` and `fetch_download/3` answer
   `{:error, :not_supported}`: the run checks no health, and its link check goes to Native
@@ -32,16 +34,18 @@ defmodule Cinder.Indexers.ParityRun.Recorder do
 
   @doc """
   Runs `fun` with `side` as the source of every callback it reaches, and answers
-  `{fun's value, calls}`, the recorded calls in the order they were made. The state is the
-  calling process's own and is gone once `fun` returns or raises.
+  `{fun's value, calls, asked_ids}`: the recorded calls in the order they were made, and the
+  sorted Prowlarr ids that at least one Prowlarr search request it tried to send carried. The
+  state is the calling process's own and is gone once `fun` returns or raises.
   """
-  @spec record(map(), (-> value)) :: {value, [map()]} when value: term()
+  @spec record(map(), (-> value)) :: {value, [map()], [integer()]} when value: term()
   def record(side, fun) when is_map(side) and is_function(fun, 0) do
-    previous = Process.put(@key, %{side: side, calls: []})
+    previous = Process.put(@key, %{side: side, calls: [], asked_ids: MapSet.new()})
 
     try do
       value = fun.()
-      {value, Enum.reverse(Process.get(@key).calls)}
+      state = Process.get(@key)
+      {value, Enum.reverse(state.calls), Enum.sort(state.asked_ids)}
     after
       if previous, do: Process.put(@key, previous), else: Process.delete(@key)
     end
@@ -90,7 +94,8 @@ defmodule Cinder.Indexers.ParityRun.Recorder do
     started_at = DateTime.truncate(DateTime.utc_now(), :second)
     outcome = send_call(state.side, callback, args)
     call = %{callback: callback, args: args, started_at: started_at, outcome: outcome}
-    Process.put(@key, %{state | calls: [call | Process.get(@key).calls]})
+    # Read again: the call recorded its asked ids in the state while it ran.
+    Process.put(@key, Map.update!(Process.get(@key), :calls, &[call | &1]))
     outcome
   end
 
@@ -101,8 +106,17 @@ defmodule Cinder.Indexers.ParityRun.Recorder do
         budget: &Budget.take(budget, &1)
       })
 
+  # `Prowlarr.restricted/2` calls `allowed` from this process right before each request, and
+  # tries to send the request only when it answers at least one id, so the ids it answers are
+  # those of a request it tries to send.
   defp send_call(%{side: :prowlarr, pids: pids, budget: budget}, callback, args) do
-    allowed = fn -> for {pid, cid} <- pids, Budget.take(budget, cid) == :ok, do: pid end
+    allowed = fn ->
+      ids = for {pid, cid} <- pids, Budget.take(budget, cid) == :ok, do: pid
+      state = Process.get(@key)
+      Process.put(@key, %{state | asked_ids: MapSet.union(state.asked_ids, MapSet.new(ids))})
+      ids
+    end
+
     Prowlarr.restricted(allowed, fn -> apply(Prowlarr, callback, args) end)
   end
 end

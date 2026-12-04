@@ -21,6 +21,7 @@ defmodule Cinder.Indexers.ParityRunTest do
   alias Cinder.Acquisition.IndexerSource.{Native, Prowlarr, Report}
   alias Cinder.Catalog.BlockedRelease
   alias Cinder.Indexers.ConfiguredIndexer
+  alias Cinder.Indexers.Parity
   alias Cinder.Indexers.Parity.Picks
   alias Cinder.Indexers.ParityRun
   alias Cinder.Indexers.ParityRun.{Budget, Corpus, IndexerSet, LinkCheck}
@@ -209,13 +210,18 @@ defmodule Cinder.Indexers.ParityRunTest do
     })
   end
 
-  # Prowlarr's history and status reads: the entries the search stub wrote, and the statuses
-  # agent's list, which `statuses.(n)` can replace per read (from 1).
-  defp prowlarr_api(history, statuses) do
+  # Prowlarr's history, status and indexer list reads: the entries the search stub wrote, the
+  # statuses agent's list, and `indexers:`, the list `/api/v1/indexer` answers (`[]` by
+  # default, which names no implementation) or `{status, body}` to answer instead.
+  defp prowlarr_api(history, statuses, opts \\ []) do
     test_pid = self()
 
     Req.Test.stub(Cinder.ProwlarrApiStub, fn conn ->
       case conn.request_path do
+        "/api/v1/indexer" ->
+          send(test_pid, :prowlarr_indexers)
+          indexer_list(conn, Keyword.get(opts, :indexers, []))
+
         "/api/v1/history" ->
           records = Agent.get(history, & &1)
 
@@ -232,6 +238,9 @@ defmodule Cinder.Indexers.ParityRunTest do
       end
     end)
   end
+
+  defp indexer_list(conn, {status, body}), do: Plug.Conn.send_resp(conn, status, body)
+  defp indexer_list(conn, indexers), do: json(conn, indexers)
 
   defp json(conn, body) do
     conn
@@ -333,6 +342,75 @@ defmodule Cinder.Indexers.ParityRunTest do
     assert_received {:result, :ok}
     assert report =~ "Verdict: pass"
     assert prowlarr_ids() == [[7, 8, 9]]
+  end
+
+  # #1963: the engine reads whether a try's Prowlarr fan-out held a Newznab or Torznab indexer,
+  # which could rewrite a request's type to `search`, from these two.
+  test "the engine gets each mapped Prowlarr indexer's implementation and the Prowlarr ids its one try's requests carried",
+       %{history: history, statuses: statuses} do
+    a = :newznab |> indexer!("a.example") |> link!(7)
+    b = :newznab |> indexer!("b.example") |> link!(8)
+    inception()
+
+    world(
+      %{
+        "a.example" => nzb(7, same("Inception.2010.1080p.WEB-DL-A", @size)),
+        "b.example" => nzb(8, same("Inception.2010.720p.WEB-DL-B", 4_000_000_000))
+      },
+      history
+    )
+
+    # Prowlarr's 9 is mapped to no indexer of the set.
+    prowlarr_api(history, statuses,
+      indexers: [
+        %{"id" => 7, "implementation" => "Newznab", "fields" => [%{"value" => @key}]},
+        %{"id" => 8, "implementation" => "Cardigann"},
+        %{"id" => 9, "implementation" => "Torznab"}
+      ]
+    )
+
+    test_pid = self()
+
+    compare = fn run ->
+      send(test_pid, {:engine_input, run})
+      Parity.compare(run)
+    end
+
+    report = run!(counts: %{movie_imdb: 1}, indexers: [a.id, b.id], compare: compare)
+
+    assert_received {:result, :ok}
+    assert report =~ "Verdict: pass"
+    assert_received :prowlarr_indexers
+    assert_received {:engine_input, run}
+    assert run.prowlarr_implementations == %{7 => "Newznab", 8 => "Cardigann"}
+    assert [%{tries: [%{prowlarr: prowlarr, native: native}]}] = run.searches
+    assert prowlarr.asked_ids == [7, 8]
+    refute Map.has_key?(native, :asked_ids)
+  end
+
+  test "an indexer list Prowlarr fails to send, or sends without each indexer's id and implementation, refuses the run before any search",
+       %{history: history, statuses: statuses} do
+    indexer = :newznab |> indexer!("nzb.example") |> link!(7)
+    inception()
+    world(%{"nzb.example" => nzb(7, same(@title, @size))}, history)
+
+    for answer <- [
+          {500, "Internal Server Error"},
+          %{"id" => 7, "implementation" => "Newznab"},
+          [%{"id" => 7}],
+          [%{"id" => "7", "implementation" => "Newznab"}],
+          [%{"id" => 7, "implementation" => "Newznab"}, "x"]
+        ] do
+      prowlarr_api(history, statuses, indexers: answer)
+
+      report = run!(counts: %{movie_imdb: 1}, indexers: [indexer.id])
+
+      assert_received {:result, {:error, :prowlarr_indexers}}
+      assert report == "Parity run failed: prowlarr_indexers\n", inspect(answer)
+      assert_received :prowlarr_indexers
+      assert prowlarr_ids() == []
+      assert search_count("nzb.example") == 0
+    end
   end
 
   test "a magnet row passes its link check with no fetch", %{history: history, statuses: statuses} do
