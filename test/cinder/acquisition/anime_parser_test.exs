@@ -758,6 +758,234 @@ defmodule Cinder.Acquisition.AnimeParserTest do
       assert AnimeParser.parse("[Judas] Cowboy Bebop S01 01-26 [BD 1080p]", context) ==
                %{group: "Judas", role: :unknown, coordinates: [], invalid_coordinate: true}
     end
+
+    # Nyaa.si's rewrite can turn `[X] Cowboy Bebop (1998) - 01 ~ 26` into
+    # `[X] Cowboy Bebop S01 (1998) - 01 ~ 26` and `[X] Cowboy Bebop 1998 - 01 ~ 26` into
+    # `[X] Cowboy Bebop 1998 S01  - 01 ~ 26`. An uploader can write `S01` after a bracketed year.
+    # The range reads past the series' own year in those places (#1959).
+    for title <- [
+          "[X] Cowboy Bebop (1998) S01 - 01 ~ 26 [1080p]",
+          "[X] Cowboy Bebop [1998] S01 - 01 ~ 26 [1080p]",
+          "[X] Cowboy Bebop 1998 S01  - 01 ~ 26 [1080p]",
+          "[X] Cowboy Bebop S01 (1998) - 01 ~ 26 [1080p]",
+          "[X] Cowboy Bebop S01 [1998] - 01 ~ 26 [1080p]",
+          "[X] Cowboy Bebop S01 (1998) 01-26 [BD 1080p]"
+        ] do
+      test "reads past the series' own year in `#{title}`", %{bebop: context} do
+        assert_season_one_range(unquote(title), context)
+      end
+    end
+
+    # The raw names read past `( 1998 )` before a bare absolute number (#1138), so the range reads
+    # past it too.
+    test "reads past the series' own year with blanks inside its brackets", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop ( 1998 ) S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 [ 1998 ] - 01 ~ 26 [1080p]"
+          ] do
+        assert_season_one_range(title, context)
+      end
+    end
+
+    # The raw names read past `(1998)` glued to the number or followed by a dot (#1138), and
+    # Nyaa.si's rewrite turns `[X] Cowboy Bebop (1998)01-26` into
+    # `[X] Cowboy Bebop S01 (1998)01-26` and `[X] Cowboy Bebop (1998).01-26` into
+    # `[X] Cowboy Bebop S01 (1998).01-26`.
+    test "reads past the series' own year with no blank beside its brackets", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop (1998)S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop (1998).S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 (1998)01-26 [1080p]",
+            "[X] Cowboy Bebop S01 (1998).01-26 [1080p]",
+            "[X] Cowboy Bebop S01 [1998].01-26 [1080p]"
+          ] do
+        assert_season_one_range(title, context)
+      end
+    end
+
+    # The raw names read past separators around the year too, such as
+    # `Cowboy Bebop - (1998) - 01 ~ 26` and `Cowboy Bebop (1998)_01-26` (#1138).
+    test "reads past the series' own year between separators", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop - 1998 S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop - (1998) S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop (1998) - S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop (1998)_S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop 1998.S01 01-26 [1080p]"
+          ] do
+        assert_season_one_range(title, context)
+      end
+    end
+
+    # #1951 read these separators around `S01` and the range; a year in the pattern keeps them.
+    test "keeps reading the separators #1951 read", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop.S01 01-26 [1080p]",
+            "[X] Cowboy Bebop_S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop - S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 — 01〜26 [1080p]",
+            "[X] Cowboy Bebop S01 01–26 [1080p]",
+            "[X] Cowboy Bebop S01 – 01 ～ 26 [1080p]"
+          ] do
+        assert_season_one_range(title, context)
+      end
+    end
+
+    # An uploader's `Cowboy Bebop (1998) S01 (1998) - 01 ~ 26` has a year on each side of S01. The
+    # raw `Cowboy Bebop (1998) (1998) - 01 ~ 26` reads nothing, so the range reads nothing here.
+    test "keeps a range unread past a year on each side of S01", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop (1998) S01 (1998) - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop 1998 S01 [1998] - 01 ~ 26 [1080p]"
+          ] do
+        assert AnimeParser.parse(title, context) ==
+                 %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true},
+               title
+      end
+    end
+
+    test "keeps a range unread past a bare year glued to S01", %{bebop: context} do
+      assert AnimeParser.parse("[X] Cowboy Bebop 1998S01 - 01 ~ 26 [1080p]", context) ==
+               %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true}
+    end
+
+    test "keeps a range unread past another year", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop (2001) S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop [2001] S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop 2001 S01  - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 (2001) - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 [2001] - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 (2001) 01-26 [BD 1080p]"
+          ] do
+        assert AnimeParser.parse(title, context) ==
+                 %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true},
+               title
+      end
+    end
+
+    test "keeps a range unread past a year when the series has no year", %{bebop: context} do
+      context = %{context | year: nil}
+
+      for title <- [
+            "[X] Cowboy Bebop (1998) S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop [1998] S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop 1998 S01  - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 (1998) - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 [1998] - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop S01 (1998) 01-26 [BD 1080p]"
+          ] do
+        assert AnimeParser.parse(title, context) ==
+                 %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true},
+               title
+      end
+    end
+
+    test "keeps a range unread past a bare year after S01", %{bebop: context} do
+      assert AnimeParser.parse("[X] Cowboy Bebop S01 1998 - 01 ~ 26 [1080p]", context) ==
+               %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true}
+    end
+
+    test "keeps a range unread when a word sits beside the year", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop S01 Foo (1998) - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop (1998) Foo S01 - 01 ~ 26 [1080p]"
+          ] do
+        assert AnimeParser.parse(title, context) ==
+                 %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true},
+               title
+      end
+    end
+
+    # A year in digits `String.to_integer/1` cannot read is no year here, and no bound either. Under
+    # a blocked title the parser reads no other path for these names, so they come back unread.
+    test "keeps a range in other digits unread without raising", %{bebop: context} do
+      blocked = Map.put(context, :blocked_titles, ["Cowboy Bebop"])
+
+      for {title, context} <- [
+            {"[X] Cowboy Bebop S01 (١٩٩٨) 01-26 [1080p]", blocked},
+            {"[X] Cowboy Bebop (١٩٩٨) S01 01-26 [1080p]", blocked},
+            {"[X] Cowboy Bebop S01 ٠١-٢٦ [1080p]", context}
+          ] do
+        parsed = AnimeParser.parse(title, context)
+        assert {parsed.role, parsed.coordinates} == {:unknown, []}, title
+      end
+    end
+
+    # A blocked title is a prefix of a longer alias the search omitted. As before `S01E01`
+    # (`strip_year_before_standard/3`), only separators and the year's brackets may follow it, so
+    # the omitted alias's words keep the range unread.
+    test "reads past the series' own year after a blocked title, but past no word", %{
+      bebop: context
+    } do
+      context = Map.put(context, :blocked_titles, ["Cowboy Bebop"])
+
+      assert_season_one_range("[X] Cowboy Bebop (1998) S01 - 01 ~ 26 [1080p]", context)
+
+      for title <- [
+            "[X] Cowboy Bebop - The Arc (1998) S01 - 01 ~ 26 [1080p]",
+            "[X] Cowboy Bebop - The Arc S01 (1998) - 01 ~ 26 [1080p]"
+          ] do
+        assert %{role: :unknown, coordinates: []} = AnimeParser.parse(title, context)
+      end
+    end
+
+    test "keeps a range unread past the year after a scene title scoped to a later season" do
+      context = %{
+        kind: :series,
+        titles: ["Cowboy Bebop", "Bebop Arc"],
+        year: 1998,
+        allow_unscoped_standard: true,
+        read_season_one_range: true,
+        scene_titles: [%{title: "Bebop Arc", season: 2, source: "tvdb", namespace: "default"}]
+      }
+
+      for title <- [
+            "[X] Bebop Arc S01 (1998) - 01 ~ 12 [1080p]",
+            "[X] Bebop Arc (1998) S01 - 01 ~ 12 [1080p]"
+          ] do
+        assert AnimeParser.parse(title, context) ==
+                 %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true},
+               title
+      end
+    end
+
+    test "keeps each limit of the range past the series' own year", %{bebop: context} do
+      for prefix <- ["(1998) S01", "[1998] S01", "1998 S01 ", "S01 (1998)", "S01 [1998]"],
+          {range, expected} <- [
+            {"- 01 ~ 26 [1080p]", :read},
+            {"- 0001 ~ 26 [1080p]", :invalid},
+            {"- 01 ~ 0026 [1080p]", :invalid},
+            {"- 26 ~ 01 [1080p]", :invalid},
+            {"- 001 ~ 150 [1080p]", :invalid},
+            {"- 01 ~ 13 - 14 ~ 26 [1080p]", :invalid},
+            {"01-26 + S02 [1080p]", :invalid},
+            {"01-26 Recap [1080p]", :invalid}
+          ] do
+        title = "[X] Cowboy Bebop #{prefix} #{range}"
+        parsed = AnimeParser.parse(title, context)
+
+        case expected do
+          :read ->
+            assert match?(%{role: :story, coordinates: [%{scheme: "standard"}]}, parsed),
+                   "#{title}: #{inspect(parsed)}"
+
+          :invalid ->
+            assert parsed ==
+                     %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true},
+                   title
+        end
+      end
+
+      for title <- [
+            "[X] Cowboy Bebop (1998) S02 - 13 ~ 24 [1080p]",
+            "[X] Cowboy Bebop S02 (1998) - 13 ~ 24 [1080p]"
+          ] do
+        assert AnimeParser.parse(title, context) ==
+                 %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true},
+               title
+      end
+    end
   end
 
   test "expands a fully qualified ascending same-season range" do
@@ -886,6 +1114,17 @@ defmodule Cinder.Acquisition.AnimeParserTest do
 
     assert base == suffixed
     assert base == suffixed_with_extension
+  end
+
+  defp assert_season_one_range(title, context) do
+    expected = Enum.map(1..26, &"S01E#{String.pad_leading(Integer.to_string(&1), 2, "0")}")
+    parsed = AnimeParser.parse(title, context)
+
+    assert match?(
+             %{role: :story, group: "X", coordinates: [%{scheme: "standard", values: ^expected}]},
+             parsed
+           ),
+           "#{title}: #{inspect(parsed)}"
   end
 
   defp atomize_kind(%{"kind" => kind} = context) do

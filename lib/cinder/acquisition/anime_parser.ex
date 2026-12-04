@@ -319,27 +319,37 @@ defmodule Cinder.Acquisition.AnimeParser do
   # Nyaa.si's definition can insert ` S01 ` after the title of a batch name, so
   # "Show - 01 ~ 26" can arrive as "Show S01  - 01 ~ 26" (#1951). This fallback reads such a
   # range as season 1's standard episodes, as #1951's triage decided: "Show S01 - 01 ~ 26" and
-  # "Show S01 01-26" give S01E01 to S01E26. It reads only a range right after the `S01` that
-  # follows a title which is no scene title, with bounds of one to three digits, ascending and
-  # at most 100 wide, and with no later coordinate, season token or typed special after it
-  # ("+ S02", "Recap"). It reads no `S02` or later range, which can continue season 1's
-  # numbering. Only a context with `read_season_one_range: true` reads it: the search's release
-  # titles do, and the import preflight's frozen context does not, since it can keep an alias
-  # whose scene scope it dropped.
+  # "Show S01 01-26" give S01E01 to S01E26. It reads only a range right after the `S01`, or
+  # after the year the next paragraph allows, that follows a title which is no scene title, with
+  # bounds of one to three digits, ascending and at most 100 wide, and with no later coordinate,
+  # season token or typed special after it ("+ S02", "Recap"). It reads no `S02` or later
+  # range, which can continue season 1's numbering. Only a context with
+  # `read_season_one_range: true` reads it: the search's release titles do, and the import
+  # preflight's frozen context does not, since it can keep an alias whose scene scope it dropped.
+  #
+  # The range reads past the series' own year (`own_year?/2`, as before a bare absolute number,
+  # #1138) and past no other year, between the title and `S01` written `(1998)`, `[1998]` or bare
+  # `1998`, or between `S01` and the range written `(1998)` or `[1998]` only (#1959). Nyaa.si's
+  # rewrite can turn "[X] Show (1998) - 01 ~ 26" into "[X] Show S01 (1998) - 01 ~ 26" and
+  # "[X] Show 1998 - 01 ~ 26" into "[X] Show 1998 S01  - 01 ~ 26", and each name of a pair reads
+  # episodes 1 to 26. It reads past one year only, since "Show (1998) (1998) - 01 ~ 26" reads
+  # nothing. A series with no year reads past no year, and a bare year after `S01` sits where a
+  # range bound goes ("S01 2019-2020"). The year and the bounds are ASCII digits, which
+  # `String.to_integer/1` reads. Only separators and the year's brackets may sit between the
+  # title and `S01`, so no word of an omitted longer alias does under a blocked title, as
+  # `strip_year_before_standard/3` keeps before `S01E01`.
   defp season_one_range_coordinates(
          remainder,
          false = _scene_title_won?,
          %{read_season_one_range: true} = context
        )
        when is_binary(remainder) do
-    case Regex.run(
-           ~r/^[\s._\-–—]*S01\s+(?:[-–—]\s+)?(\d{1,3})\s*[-–—~〜～]\s*(\d{1,3})(?![\p{L}\p{N}])/iu,
-           remainder
-         ) do
-      [matched, first, last] ->
-        unless malformed_coordinate_tail?(remainder, matched, context) or
-                 season_one_range_tail_refused?(remainder, matched),
-               do: same_season_coordinates("1", first, last)
+    case Regex.run(season_one_range_pattern(), remainder) do
+      [matched, year_before, year_after, first, last] ->
+        if season_one_range_years?(year_before, year_after, context) and
+             not malformed_coordinate_tail?(remainder, matched, context) and
+             not season_one_range_tail_refused?(remainder, matched),
+           do: same_season_coordinates("1", first, last)
 
       nil ->
         nil
@@ -347,6 +357,15 @@ defmodule Cinder.Acquisition.AnimeParser do
   end
 
   defp season_one_range_coordinates(_remainder, _scene_title_won?, _context), do: nil
+
+  defp season_one_range_pattern,
+    do:
+      ~r/^[\s._\-–—]*(?:(?|\(\s*([0-9]{4})\s*\)[\s._\-–—]*|\[\s*([0-9]{4})\s*\][\s._\-–—]*|([0-9]{4})[\s._\-–—]+))?S01\s+(?:(?|\(\s*([0-9]{4})\s*\)|\[\s*([0-9]{4})\s*\])[\s._\-–—]*)?(?:[-–—]\s+)?([0-9]{1,3})\s*[-–—~〜～]\s*([0-9]{1,3})(?![\p{L}\p{N}])/iu
+
+  defp season_one_range_years?("", "", _context), do: true
+  defp season_one_range_years?(year, "", context), do: own_year?(year, context)
+  defp season_one_range_years?("", year, context), do: own_year?(year, context)
+  defp season_one_range_years?(_year_before, _year_after, _context), do: false
 
   defp season_one_range_tail_refused?(remainder, matched) do
     tail_start = byte_size(matched)

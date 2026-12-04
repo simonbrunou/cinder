@@ -688,44 +688,7 @@ defmodule Cinder.Library.AnimePreflightTest do
   # The frozen context can keep an arc alias whose scene scope it dropped, so a file named
   # `<alias> S01 01-02` must not read as season 1's episodes there (#1951).
   test "frozen replay leaves a range after an S01 token unread" do
-    fixture = %{
-      "snapshot_version" => 3,
-      "parser_context" => %{
-        "title" => "Show",
-        "aliases" => [],
-        "blocked_titles" => [],
-        "allow_unscoped_standard" => false,
-        "year" => 2020
-      },
-      "mappings" =>
-        for {code, id} <- [{"S01E01", 11}, {"S01E02", 12}] do
-          %{
-            "identity" => %{
-              "source" => "cinder",
-              "scheme" => "standard",
-              "namespace" => "canonical",
-              "canonical_value" => code
-            },
-            "precedence" => "curated",
-            "episode_ids" => [id],
-            "evidence" => nil
-          }
-        end,
-      "reserved_episode_ids" => [11, 12],
-      "inventory" => [
-        %{
-          "relative_path" => "Show S01 01-02.mkv",
-          "size" => 1000,
-          "major_device" => 1,
-          "inode" => 201,
-          "mtime" => 100
-        }
-      ],
-      "episodes" => [
-        %{"id" => 11, "season_number" => 1, "episode_number" => 1},
-        %{"id" => 12, "season_number" => 1, "episode_number" => 2}
-      ]
-    }
+    fixture = s01_range_fixture("Show S01 01-02.mkv")
 
     assert {:needs_mapping, result} = run_fixture(fixture)
     assert result.issue["reason"] == "unresolved_file"
@@ -737,6 +700,15 @@ defmodule Cinder.Library.AnimePreflightTest do
     assert control_result.assignments == [
              %{relative_path: "Show S01E01-E02.mkv", episode_ids: [11, 12]}
            ]
+  end
+
+  # The search reads such a range past the series' own year (#1959); the frozen replay still
+  # reads none.
+  test "frozen replay leaves a range after an S01 token unread past the series' own year" do
+    for relative_path <- ["Show (2020) S01 01-02.mkv", "Show S01 (2020) 01-02.mkv"] do
+      assert {:needs_mapping, result} = run_fixture(s01_range_fixture(relative_path))
+      assert result.issue["reason"] == "unresolved_file", relative_path
+    end
   end
 
   test "frozen replay applies longer blocked titles before standard coordinates" do
@@ -1676,6 +1648,47 @@ defmodule Cinder.Library.AnimePreflightTest do
   end
 
   defp maybe_put_selected_scope(value, _source), do: value
+
+  defp s01_range_fixture(relative_path) do
+    %{
+      "snapshot_version" => 3,
+      "parser_context" => %{
+        "title" => "Show",
+        "aliases" => [],
+        "blocked_titles" => [],
+        "allow_unscoped_standard" => false,
+        "year" => 2020
+      },
+      "mappings" =>
+        for {code, id} <- [{"S01E01", 11}, {"S01E02", 12}] do
+          %{
+            "identity" => %{
+              "source" => "cinder",
+              "scheme" => "standard",
+              "namespace" => "canonical",
+              "canonical_value" => code
+            },
+            "precedence" => "curated",
+            "episode_ids" => [id],
+            "evidence" => nil
+          }
+        end,
+      "reserved_episode_ids" => [11, 12],
+      "inventory" => [
+        %{
+          "relative_path" => relative_path,
+          "size" => 1000,
+          "major_device" => 1,
+          "inode" => 201,
+          "mtime" => 100
+        }
+      ],
+      "episodes" => [
+        %{"id" => 11, "season_number" => 1, "episode_number" => 1},
+        %{"id" => 12, "season_number" => 1, "episode_number" => 2}
+      ]
+    }
+  end
 
   defp run_fixture(fixture) do
     snapshot = snapshot_from_fixture(fixture)

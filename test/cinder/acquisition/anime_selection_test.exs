@@ -207,6 +207,38 @@ defmodule Cinder.Acquisition.AnimeSelectionTest do
              Anime.episode_candidates([release], context, [11, 12])
   end
 
+  test "a batch with Nyaa.si's inserted S01 beside the series' own year resolves to season 1 (#1959)" do
+    context = %{
+      simple_standard_context()
+      | episodes: [episode(11, 1, 1), episode(12, 1, 2)],
+        mappings: [
+          mapping("cinder", "standard", "canonical", "S01E01", [11]),
+          mapping("cinder", "standard", "canonical", "S01E02", [12])
+        ]
+    }
+
+    for title <- ["[X] Show S01 (2020) - 01 ~ 02 [1080p]", "[X] Show 2020 S01  - 01 ~ 02 [1080p]"] do
+      release = Release.new(raw(title, "batch"))
+
+      candidates = Anime.episode_candidates([release], context, [11, 12])
+
+      assert match?([%Release{role: :story, resolved_episode_ids: [11, 12]}], candidates),
+             "#{title}: #{inspect(candidates)}"
+    end
+
+    for title <- ["[X] Show S01 (2021) - 01 ~ 02 [1080p]", "[X] Show 2021 S01  - 01 ~ 02 [1080p]"] do
+      release = Release.new(raw(title, "batch"))
+
+      candidates = Anime.episode_candidates([release], context, [11, 12])
+
+      assert match?(
+               [%Release{role: :unknown, coordinates: [], resolved_episode_ids: nil}],
+               candidates
+             ),
+             "#{title}: #{inspect(candidates)}"
+    end
+  end
+
   test "automatic and manual selection reject malformed coordinates before typed specials" do
     context = %{
       kind: :series,
