@@ -2,8 +2,8 @@ defmodule CinderWeb.CardigannComponents do
   @moduledoc """
   The Cardigann parts of `CinderWeb.IndexersComponent` (#1676, #1625 points 3, 4, 5 and 8): the
   definitions line under the indexers table, the Cardigann sites of the add list, the Cardigann
-  form of `CinderWeb.CardigannDialog`, and the Accept update confirm. Each event names
-  `myself`, the indexers component.
+  form of `CinderWeb.CardigannDialog`, the Accept update confirm, and a waiting row's definition
+  line. Each event names `myself`, the indexers component.
 
   Definition text (a site's name, description, language, links, setting labels, option labels
   and `info` text) is shown as written, never through gettext, and always escaped: an `info`
@@ -11,7 +11,25 @@ defmodule CinderWeb.CardigannComponents do
   """
   use CinderWeb, :html
 
-  alias CinderWeb.{CardigannDialog, DefinitionText, IndexerCaptcha, LiveHelpers}
+  alias CinderWeb.{CardigannDialog, DefinitionText, IndexerCaptcha, IndexerStateText, LiveHelpers}
+
+  @doc """
+  The second detail line of an indexers-table row whose state waits itself out
+  (`Cinder.Acquisition.IndexerSource.Native.IndexerState.waiting?/1`) while its entry carries a
+  `definition_code` (#1791), in the words `IndexerStateText.definition_beside/2` gives it, such
+  as "Definition update held: it would send credentials to new hosts". Nothing for any other row.
+  """
+  attr :row, :map, required: true, doc: "an indexers-table row: `id`, `state`, `definition_code`"
+
+  def definition_beside(%{row: %{state: state, definition_code: code}} = assigns) do
+    assigns = assign(assigns, :text, IndexerStateText.definition_beside(state, code))
+
+    ~H"""
+    <p :if={@text} id={"indexer-#{@row.id}-definition"} class="mt-1 text-xs break-words">
+      {@text}
+    </p>
+    """
+  end
 
   @doc """
   The words of a time on the definitions line: "14:07", or "Nov 27 at 14:07" on another

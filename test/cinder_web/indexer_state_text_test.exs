@@ -197,6 +197,58 @@ defmodule CinderWeb.IndexerStateTextTest do
     end
   end
 
+  # #1791: a definition code worded beside each wait, as `detail/2` words it on a usable row,
+  # and nowhere else.
+  describe "definition_beside/2" do
+    @held {:held, :hosts}
+    @held_text "Definition update held: it would send credentials to new hosts"
+
+    test "words each code beside each wait state, as detail/2 words it on a usable state" do
+      waits = [
+        :never_checked,
+        {:tested_without_answer, {:query_error, 201}, @now},
+        {:limit_backoff, at(600)},
+        {:failure_backoff, at(60), :timeout, 1},
+        {:retry_due, at(-60), :timeout, 1},
+        {:retry_due, at(-60), :limit, 0}
+      ]
+
+      codes = [
+        {@held, {:definition_update_held, :hosts, @now}, @held_text},
+        {:removed_upstream, {:removed_upstream, @now}, "Removed upstream"},
+        {{:replaced_by, "newer.yml"}, {:replaced_by, "newer.yml", @now}, "Replaced by newer.yml"}
+      ]
+
+      for wait <- waits, {code, usable, text} <- codes do
+        assert {wait, code, IndexerStateText.definition_beside(wait, code)} ==
+                 {wait, code, text}
+
+        assert IndexerStateText.detail(usable, @now) == text
+      end
+    end
+
+    test "gives nil for a nil code, and beside a usable, red, disabled or undecryptable state" do
+      assert IndexerStateText.definition_beside(:never_checked, nil) == nil
+
+      for state <- [
+            {:usable, @now},
+            {:definition_update_held, :hosts, @now},
+            {:removed_upstream, @now},
+            {:replaced_by, "newer.yml", @now},
+            {:credentials_rejected, nil},
+            {:not_supported, :html_search},
+            {:definition_no_longer_loads, :not_utf8},
+            :disabled,
+            :undecryptable
+          ] do
+        assert {state, IndexerStateText.definition_beside(state, @held)} == {state, nil}
+      end
+
+      # The control: the same code beside a wait is worded.
+      assert IndexerStateText.definition_beside(:never_checked, @held) == @held_text
+    end
+  end
+
   describe "last_test/2" do
     test "words each outcome, a failure by its cause" do
       lines =

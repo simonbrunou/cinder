@@ -1173,4 +1173,99 @@ defmodule CinderWeb.SettingsCardigannTest do
       refute has_element?(lv, "#indexer-#{row.id}-test[disabled]")
     end
   end
+
+  # #1791: a row that waits itself out shows its definition code on a line of its own under the
+  # wait's detail, and the controls #1676 gives a held or replaced row.
+  describe "a definition code beside a wait" do
+    @hosted definition("tracker", %{"description" => "https://new.invalid/"})
+    @held_text "Definition update held: it would send credentials to new hosts"
+
+    # Without a Cardigann adapter an enabled Cardigann row with readable secrets reads not
+    # supported.
+    setup do
+      ConfigCase.put_env(:indexer_adapters, %{cardigann: Cinder.Acquisition.Indexer.Cardigann})
+      :ok
+    end
+
+    test "a held row in a failure backoff shows the backoff, the hold and a working Accept",
+         %{conn: conn} do
+      mirror!(@base)
+      row = cardigann!(@base, %{"password" => @password})
+      :written = IndexerStatus.record(row, :success, @now)
+      :written = IndexerStatus.record(row, :timeout, @now)
+      mirror!(@hosted)
+
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      assert has_element?(
+               lv,
+               "#indexer-#{row.id}-detail",
+               "Backing off until 12:01 (in 1 min): Timed out, 1 failure in a row"
+             )
+
+      assert has_element?(lv, "#indexer-#{row.id}-definition", @held_text)
+      assert has_element?(lv, "#indexer-#{row.id}-badge.badge-warning")
+
+      lv |> element("#indexer-#{row.id}-accept") |> render_click()
+      lv |> target() |> render_click("accept_update", %{})
+      assert pin(row) == %{running: blob_sha(@hosted), held: nil, hold: nil}
+      assert has_element?(lv, "#indexers-notice", "definition update accepted")
+    end
+
+    test "a replaced row never checked shows Not checked yet, Replaced by and Switch to",
+         %{conn: conn} do
+      mirror!(@base)
+      row = cardigann!(@base)
+      newer = definition("newer", %{"replaces" => ["tracker"]})
+      assert {:ok, {:loaded, _}} = apply_files([{"v11", "newer.yml", newer}])
+
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      assert has_element?(
+               lv,
+               "#indexer-#{row.id}-detail",
+               "Not checked yet: press Test in Settings"
+             )
+
+      assert has_element?(lv, "#indexer-#{row.id}-definition", "Replaced by newer.yml")
+      assert has_element?(lv, "#indexer-#{row.id}-switch", "Switch to newer.yml")
+    end
+
+    # A usable held row words the hold in its own detail line, once. A row whose credentials
+    # were rejected, a disabled row and an undecryptable one show no definition line, since
+    # none of their states is a wait (`IndexerState.waiting?/1`). Accept update stays where
+    # #1676 puts it.
+    test "a usable, rejected, disabled or undecryptable held row shows no definition line",
+         %{conn: conn} do
+      mirror!(@base)
+      usable = cardigann!(@base, %{"password" => @password})
+      :written = IndexerStatus.record(usable, :success, @now)
+      rejected = cardigann!(@base, %{"password" => @password})
+      :written = IndexerStatus.record(rejected, :rejected_credentials, @now)
+      off = cardigann!(@base, %{"password" => @password}, %{enabled: false})
+      locked = cardigann!(@base, %{"password" => @password})
+      :ok = undecryptable!(locked)
+      fresh = cardigann!(@base, %{"password" => @password})
+      mirror!(@hosted)
+
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      # The control: a held row that waits shows the line.
+      assert has_element?(lv, "#indexer-#{fresh.id}-definition", @held_text)
+      assert has_element?(lv, "#indexer-#{usable.id}-detail", @held_text)
+
+      assert has_element?(
+               lv,
+               "#indexer-#{rejected.id}-detail",
+               "API key rejected: update it in Settings"
+             )
+
+      assert has_element?(lv, "#indexer-#{rejected.id}-accept")
+
+      for row <- [usable, rejected, off, locked],
+          do: refute(has_element?(lv, "#indexer-#{row.id}-definition"), row.name)
+
+      refute has_element?(lv, "#indexer-#{rejected.id}-detail", "Definition update held")
+    end
+  end
 end

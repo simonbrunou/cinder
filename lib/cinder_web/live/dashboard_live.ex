@@ -265,6 +265,12 @@ defmodule CinderWeb.DashboardLive do
   # a msgid, and it shows its detail line for every colour, green included.
   defp indexer_row?(row), do: Map.has_key?(row, :indexer_state)
 
+  # A per-indexer row that waits itself out names its definition code under the wait (#1791).
+  defp definition_line(%{indexer_state: state, definition_code: code}),
+    do: IndexerStateText.definition_beside(state, code)
+
+  defp definition_line(_row), do: nil
+
   defp health_label(row) do
     if indexer_row?(row), do: row.label, else: DomainLabels.t(row.label)
   end
@@ -681,6 +687,13 @@ defmodule CinderWeb.DashboardLive do
                     class="text-xs text-warning break-words"
                   >
                     {health_reason(elem(h.status, 1))}
+                  </p>
+                  <p
+                    :if={definition_line(h)}
+                    id={"dash-health-definition-#{h.id}"}
+                    class="text-xs text-warning break-words"
+                  >
+                    {definition_line(h)}
                   </p>
                 </div>
                 <.status_badge

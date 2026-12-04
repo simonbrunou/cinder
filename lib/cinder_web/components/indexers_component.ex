@@ -35,7 +35,8 @@ defmodule CinderWeb.IndexersComponent do
   to %{name}, the form on the replacing copy (#1907). Both read `Definitions.indexer_actions/0`,
   not the row's code, so a disabled row or one whose running copy reads red offers them too, and
   both give focus back to the row's Edit. Test is disabled for a row whose running copy reads not
-  supported or no longer loads. The parts render through `CinderWeb.CardigannComponents`.
+  supported or no longer loads. The parts, and a waiting row's definition line (#1791), render
+  through `CinderWeb.CardigannComponents`.
 
   A Cardigann Edit whose `form` login shows an image captcha (#1681) holds the `captcha` assign,
   a `CinderWeb.IndexerCaptcha`. Show captcha runs `Native.load_captcha/1` in `start_async`, and
@@ -212,9 +213,9 @@ defmodule CinderWeb.IndexersComponent do
   # states: a write between the two reads leaves a row's version older than its state, and its
   # next save is refused as stale. `:disabled` wins over `:undecryptable` in the state, so the
   # Test button and the detail read `secrets_readable` themselves.
-  # A Cardigann row's definition code (`Definitions.indexer_codes/0`) and its held update and
-  # replacement (`Definitions.indexer_actions/0`) come apart from the state, so a disabled row,
-  # whose state is `:disabled`, still offers Accept update or Switch.
+  # A Cardigann row's held update and replacement (`Definitions.indexer_actions/0`) and whether its
+  # running copy reads red (`Definitions.indexer_codes/0`) come apart from the state: a disabled
+  # row offers what its pin calls for, and a red copy turns Test off whatever the state.
   defp load_rows(socket) do
     stored = Map.new(Indexers.list(), &{&1.id, &1})
     codes = Definitions.indexer_codes()
@@ -228,7 +229,7 @@ defmodule CinderWeb.IndexersComponent do
         Map.merge(entry, %{
           lock_version: row && row.lock_version,
           secrets_readable: entry.state != :undecryptable and row != nil and row.secrets_readable,
-          definition_code: Map.get(codes, entry.id),
+          red_copy?: red_code?(Map.get(codes, entry.id)),
           definition_actions: Map.get(actions, entry.id, %{held: nil, replaced_by: nil})
         })
       end
@@ -976,9 +977,7 @@ defmodule CinderWeb.IndexersComponent do
   # A Cardigann row whose running copy reads not supported or no longer loads has nothing a Test
   # could run (#1625 point 3), as a row whose secrets do not decrypt.
   defp testable?(row, testing),
-    do:
-      row.secrets_readable and not MapSet.member?(testing, row.id) and
-        not red_code?(row.definition_code)
+    do: row.secrets_readable and not MapSet.member?(testing, row.id) and not row.red_copy?
 
   defp red_code?({:not_supported, _feature}), do: true
   defp red_code?({:no_longer_loads, _reason}), do: true
@@ -1095,6 +1094,7 @@ defmodule CinderWeb.IndexersComponent do
                 <p :if={row.detail} id={"indexer-#{row.id}-detail"} class="mt-1 text-xs break-words">
                   {row.detail}
                 </p>
+                <CinderWeb.CardigannComponents.definition_beside row={row} />
                 <p
                   :if={row.last_test_line}
                   id={"indexer-#{row.id}-last-test"}

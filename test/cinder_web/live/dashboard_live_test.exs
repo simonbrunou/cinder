@@ -1283,5 +1283,42 @@ defmodule CinderWeb.DashboardLiveTest do
       refute has_element?(lv, indexer_row(movies), "Films")
       assert has_element?(lv, indexer_row(movies), "Dernière réponse à 11:00")
     end
+
+    # #1791: a held indexer that backs off names the backoff, then the hold, on its own line.
+    test "a held indexer in a failure backoff shows the backoff and the hold", %{conn: conn} do
+      alias Cinder.DefinitionFixtures
+
+      put_env(:indexer_adapters, %{
+        newznab: Cinder.Acquisition.Indexer.Newznab,
+        cardigann: Cinder.Acquisition.Indexer.Cardigann
+      })
+
+      base = DefinitionFixtures.definition()
+      DefinitionFixtures.mirror!(base)
+      held = DefinitionFixtures.cardigann!(base, %{"password" => "x"})
+      :written = IndexerStatus.record(held, :success, @now)
+      :written = IndexerStatus.record(held, :timeout, @now)
+      usable = DefinitionFixtures.cardigann!(base, %{"password" => "x"})
+      :written = IndexerStatus.record(usable, :success, @now)
+
+      DefinitionFixtures.mirror!(
+        DefinitionFixtures.definition("tracker", %{"description" => "https://new.invalid/"})
+      )
+
+      lv = rows(conn)
+      hold = "Definition update held: it would send credentials to new hosts"
+
+      assert has_element?(
+               lv,
+               indexer_row(held) <> " p.text-warning",
+               "Backing off until 12:01 (in 1 min): Timed out, 1 failure in a row"
+             )
+
+      assert has_element?(lv, "#dash-health-definition-indexer-#{held.id}.text-warning", hold)
+
+      # A usable held indexer words the hold in its one reason line, with no second line.
+      assert has_element?(lv, indexer_row(usable) <> " p.text-warning", hold)
+      refute has_element?(lv, "#dash-health-definition-indexer-#{usable.id}")
+    end
   end
 end

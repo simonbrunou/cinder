@@ -33,8 +33,9 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
     indexer
   end
 
-  defp state(indexer, now \\ @now),
-    do: Enum.find(IndexerState.list(now), &(&1.id == indexer.id)).state
+  defp state(indexer, now \\ @now), do: entry(indexer, now).state
+
+  defp entry(indexer, now \\ @now), do: Enum.find(IndexerState.list(now), &(&1.id == indexer.id))
 
   defp disable!(indexer) do
     {:ok, row} = Indexers.set_enabled(nil, indexer.id, indexer.lock_version, false)
@@ -109,6 +110,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
                  protocol: :usenet,
                  enabled: true,
                  state: :never_checked,
+                 definition_code: nil,
                  last_test: nil
                },
                %{
@@ -118,6 +120,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
                  protocol: :torrent,
                  enabled: true,
                  state: :never_checked,
+                 definition_code: nil,
                  last_test: nil
                },
                %{
@@ -127,6 +130,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
                  protocol: :usenet,
                  enabled: false,
                  state: :disabled,
+                 definition_code: nil,
                  last_test: nil
                },
                %{
@@ -136,6 +140,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
                  protocol: :usenet,
                  enabled: true,
                  state: :undecryptable,
+                 definition_code: nil,
                  last_test: nil
                }
              ]
@@ -595,6 +600,136 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerStateTest do
 
       assert state(fresh) == :never_checked
       assert {:failure_backoff, _until, :timeout, 1} = state(failing)
+
+      # #1791: the hold rides beside each wait, and neither counts as usable or opens the gate.
+      assert entry(fresh).definition_code == {:held, :fails}
+      assert entry(failing).definition_code == {:held, :fails}
+      refute IndexerState.usable?(entry(fresh))
+      refute IndexerState.usable?(entry(failing))
+      refute IndexerState.passes_gate?(@now)
+    end
+
+    # #1791: the code rides beside each wait in `definition_code`, and the wait keeps judging.
+    # `retry_due` is read two hours on, where the timeout's backoff has ended.
+    test "a held update beside each wait state: the code in definition_code, the wait in state" do
+      fresh = cardigann!()
+      failing = cardigann!() |> record!([{:success, 0}, {:timeout, 0}])
+      limited = cardigann!() |> record!([{:success, 0}, {{:limit, at(5_400)}, 0}])
+      tested = cardigann!()
+      {:written, _} = IndexerStatus.record_test(tested, {:query_error, 201}, at(-60))
+
+      hosted =
+        DefinitionFixtures.definition("tracker", %{"description" => "https://new.invalid/"})
+
+      DefinitionFixtures.mirror!(hosted)
+
+      assert Definitions.indexer_codes() == %{
+               fresh.id => {:held, :hosts},
+               failing.id => {:held, :hosts},
+               limited.id => {:held, :hosts},
+               tested.id => {:held, :hosts}
+             }
+
+      for {row, now, state, usable?, passes?} <- [
+            {fresh, @now, :never_checked, false, false},
+            {failing, @now, {:failure_backoff, ~U[2026-11-26 12:01:00Z], :timeout, 1}, false,
+             false},
+            {limited, @now, {:limit_backoff, ~U[2026-11-26 13:30:00Z]}, false, true},
+            {failing, at(7_200), {:retry_due, ~U[2026-11-26 12:01:00Z], :timeout, 1}, false,
+             false},
+            {tested, @now,
+             {:tested_without_answer, {:query_error, 201}, ~U[2026-11-26 11:59:00Z]}, false,
+             false}
+          ] do
+        entry = entry(row, now)
+
+        assert {state, entry.state, entry.definition_code} ==
+                 {state, state, {:held, :hosts}}
+
+        assert {state, IndexerState.usable?(entry), IndexerState.passes?(entry)} ==
+                 {state, usable?, passes?}
+      end
+    end
+
+    test "removed upstream and replaced by ride beside never checked and a failure backoff" do
+      fresh = cardigann!()
+      failing = cardigann!() |> record!([{:success, 0}, {:timeout, 0}])
+      backoff = {:failure_backoff, ~U[2026-11-26 12:01:00Z], :timeout, 1}
+
+      {:ok, _} = DefinitionFixtures.apply_files([])
+
+      assert {entry(fresh).state, entry(fresh).definition_code} ==
+               {:never_checked, :removed_upstream}
+
+      assert {entry(failing).state, entry(failing).definition_code} ==
+               {backoff, :removed_upstream}
+
+      successor = DefinitionFixtures.definition("successor", %{"replaces" => ["tracker"]})
+      {:ok, _} = DefinitionFixtures.apply_files([{"v11", "successor.yml", successor}])
+
+      assert {entry(fresh).state, entry(fresh).definition_code} ==
+               {:never_checked, {:replaced_by, "successor.yml"}}
+
+      assert {entry(failing).state, entry(failing).definition_code} ==
+               {backoff, {:replaced_by, "successor.yml"}}
+
+      refute IndexerState.usable?(entry(fresh))
+      refute IndexerState.usable?(entry(failing))
+    end
+
+    # Each held indexer alone: a code beside a wait never opens the gate.
+    test "a lone held indexer never checked, or in a failure backoff, fails the gate" do
+      hosted =
+        DefinitionFixtures.definition("tracker", %{"description" => "https://new.invalid/"})
+
+      for answers <- [[], [{:success, 0}, {:timeout, 0}]] do
+        DefinitionFixtures.mirror!(DefinitionFixtures.definition())
+        row = cardigann!() |> record!(answers)
+        DefinitionFixtures.mirror!(hosted)
+
+        assert {answers, entry(row).definition_code} == {answers, {:held, :hosts}}
+        refute IndexerState.passes_gate?(@now), inspect(answers)
+        assert {:error, _reason} = IndexerState.health(IndexerState.list(@now), @now)
+        :ok = Indexers.delete(nil, row.id, row.lock_version)
+      end
+    end
+
+    test "a usable held indexer carries the code twice; a red code and a Newznab row carry none" do
+      newznab = indexer!(:newznab, "nzb.example")
+      held = cardigann!() |> record!([{:success, 0}])
+
+      DefinitionFixtures.mirror!(
+        DefinitionFixtures.definition("tracker", %{"description" => "https://new.invalid/"})
+      )
+
+      assert {entry(held).state, entry(held).definition_code} ==
+               {{:definition_update_held, :hosts, @now}, {:held, :hosts}}
+
+      assert entry(newznab).definition_code == nil
+
+      :ok =
+        Definitions.store_results([
+          {DefinitionFixtures.blob_sha(DefinitionFixtures.definition()), {:error, :not_utf8}}
+        ])
+
+      assert {entry(held).state, entry(held).definition_code} ==
+               {{:definition_no_longer_loads, :not_utf8}, nil}
+    end
+
+    test "a code that is not red rides beside a red, disabled or undecryptable state too" do
+      rejected = cardigann!() |> record!([{:rejected_credentials, 0}])
+      off = cardigann!() |> disable!()
+      locked = cardigann!()
+      :ok = DefinitionFixtures.undecryptable!(locked)
+      DefinitionFixtures.mirror!(DefinitionFixtures.failing("held"))
+
+      assert {entry(rejected).state, entry(rejected).definition_code} ==
+               {{:credentials_rejected, nil}, {:held, :fails}}
+
+      assert {entry(off).state, entry(off).definition_code} == {:disabled, {:held, :fails}}
+
+      assert {entry(locked).state, entry(locked).definition_code} ==
+               {:undecryptable, {:held, :undecryptable}}
     end
 
     test "removed upstream and replaced by keep the last success and stay usable" do

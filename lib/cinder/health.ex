@@ -217,10 +217,11 @@ defmodule Cinder.Health do
 
   While the indexer source is `Cinder.Acquisition.IndexerSource.Native`, the indexer row is
   followed by one row per enabled configured indexer, `%{id: "indexer-<id>", label: name,
-  adapter: nil, help: nil, status: status, indexer_state: state, checked_at: at}`: `label` is
-  the indexer's own name, not a msgid, `state` is its `IndexerState` state and `at` the instant
-  every state was judged at. `status` is `:ok` for `{:usable, _}`,
-  `{:error, {:native_indexer, state, at}}` for a state the admin must act on
+  adapter: nil, help: nil, status: status, indexer_state: state, definition_code: code,
+  checked_at: at}`: `label` is the indexer's own name, not a msgid, `state` is its
+  `IndexerState` state, `code` its entry's `definition_code` (#1791) and `at` the instant every
+  state was judged at. `status` reads the state alone, never the code: `:ok` for
+  `{:usable, _}`, `{:error, {:native_indexer, state, at}}` for a state the admin must act on
   (`IndexerState.needs_admin?/1`: undecryptable, not supported, a definition that no longer
   loads, credentials rejected), else `{:warning, {:native_indexer, state, at}}`, the usable
   states that carry a definition code included. `native_indexer_level/1` gives that colour. The
@@ -357,11 +358,17 @@ defmodule Cinder.Health do
 
   # A per-indexer row: its label is the indexer's name, never a msgid, and `indexer_state` and
   # `checked_at` hold the state its detail line reads and the instant it was judged at, green
-  # rows included. Red when `IndexerState.needs_admin?/1` holds, green for `{:usable, _}`, and
-  # yellow for every other state, the usable states that carry a definition code included.
-  defp native_row(%{id: id, name: name, state: state}, now) do
+  # rows included; `definition_code` is the entry's, which the dashboard words beside a wait.
+  # Red when `IndexerState.needs_admin?/1` holds, green for `{:usable, _}`, and yellow for every
+  # other state, the usable states that carry a definition code included.
+  defp native_row(%{id: id, name: name, state: state, definition_code: code}, now) do
     row("indexer-#{id}", name, nil, nil)
-    |> Map.merge(%{status: native_status(state, now), indexer_state: state, checked_at: now})
+    |> Map.merge(%{
+      status: native_status(state, now),
+      indexer_state: state,
+      definition_code: code,
+      checked_at: now
+    })
   end
 
   defp native_status(state, now) do

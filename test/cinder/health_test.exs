@@ -828,6 +828,7 @@ defmodule Cinder.HealthTest do
                help: nil,
                status: :ok,
                indexer_state: {:usable, @now},
+               definition_code: nil,
                checked_at: @now
              }
 
@@ -888,6 +889,29 @@ defmodule Cinder.HealthTest do
 
       assert row(Health.check_all(), "indexer-#{held.id}").status ==
                {:warning, {:native_indexer, {:definition_update_held, :fails, @now}, @now}}
+    end
+
+    # #1791: the row carries the entry's code beside the wait, and the status reads the wait.
+    test "a held, never-checked indexer's row reads never checked and carries the held code" do
+      put_env(:indexer_source, Native)
+
+      put_env(:indexer_adapters, %{
+        newznab: Cinder.Acquisition.Indexer.Newznab,
+        cardigann: Cinder.Acquisition.Indexer.Cardigann
+      })
+
+      DefinitionFixtures.mirror!(DefinitionFixtures.definition())
+      held = DefinitionFixtures.cardigann!(DefinitionFixtures.definition(), %{"password" => "x"})
+
+      DefinitionFixtures.mirror!(
+        DefinitionFixtures.definition("tracker", %{"description" => "https://new.invalid/"})
+      )
+
+      row = row(Health.check_all(), "indexer-#{held.id}")
+
+      assert {row.status, row.indexer_state, row.definition_code} ==
+               {{:warning, {:native_indexer, :never_checked, @now}}, :never_checked,
+                {:held, :hosts}}
     end
 
     test "under Prowlarr or the mock, no per-indexer row" do

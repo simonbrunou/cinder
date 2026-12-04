@@ -49,6 +49,16 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
   `{:http_status, 410}`, `:timeout` or `:limit`.
 
   A running backoff is one whose until-time is after `now`, as `IndexerStatus.gate/2` reads it.
+
+  ## The definition code
+
+  Each entry also carries `definition_code`, the Cardigann indexer's code from
+  `Definitions.indexer_codes/0` when that code is not red, whatever the state (#1791):
+  `{:held, reason}`, `:removed_upstream` or `{:replaced_by, name}`. It is nil for a red code,
+  for an indexer with no code, and for a Newznab or Torznab indexer. It never changes `state`:
+  rule 9 still folds it into a usable state, and under a wait (`waiting?/1`) the state stays the
+  wait, so `usable?/1`, `passes?/1`, the gate and `health/2` judge a held indexer that backs off
+  as backing off. The pages show the code beside the wait's detail line.
   """
 
   alias Cinder.Acquisition.IndexerSource.Native
@@ -84,8 +94,11 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
           protocol: :usenet | :torrent,
           enabled: boolean(),
           state: state(),
+          definition_code: definition_code(),
           last_test: IndexerStatus.last_test() | nil
         }
+
+  @type definition_code :: {:held, term()} | :removed_upstream | {:replaced_by, String.t()} | nil
 
   @doc """
   Every configured indexer by priority, then id, with its state at `now` (Native's clock by
@@ -109,6 +122,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
         protocol: protocol(indexer.type),
         enabled: indexer.enabled,
         state: state(indexer, status, adapters, now, code),
+        definition_code: shown_code(code),
         last_test: IndexerStatus.last_test(status)
       }
     end)
@@ -135,6 +149,20 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
       do: true
 
   def needs_admin?(_state), do: false
+
+  @doc """
+  Whether `state` waits itself out with no success to show for it: never checked, a Test that
+  got no usable answer, a running limit or failure backoff, or a backoff that ended with the
+  next search due (rules 6 to 8, 10 and 11 of the moduledoc). Such a state does not word a
+  definition code, so the pages show the entry's `definition_code` beside it.
+  """
+  @spec waiting?(state()) :: boolean()
+  def waiting?(:never_checked), do: true
+  def waiting?({:tested_without_answer, _outcome, _at}), do: true
+  def waiting?({:limit_backoff, _until}), do: true
+  def waiting?({:failure_backoff, _until, _last_failure, _failures}), do: true
+  def waiting?({:retry_due, _ended_at, _last_failure, _failures}), do: true
+  def waiting?(_state), do: false
 
   defp usable_state?({:usable, _at}), do: true
   defp usable_state?({:definition_update_held, _reason, _at}), do: true
@@ -231,6 +259,12 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerState do
   end
 
   defp with_test(state, _status, _indexer), do: state
+
+  # The entry's `definition_code`: a code that is not red, whatever the state.
+  defp shown_code({:held, _reason} = code), do: code
+  defp shown_code(:removed_upstream), do: :removed_upstream
+  defp shown_code({:replaced_by, _name} = code), do: code
+  defp shown_code(_red_or_none), do: nil
 
   # A definition code that is not red stands in for a usable state only.
   defp with_code({:usable, at}, {:held, reason}), do: {:definition_update_held, reason, at}

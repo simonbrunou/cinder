@@ -9,9 +9,11 @@ defmodule CinderWeb.IndexerStateText do
   `detail/2` and `indexers/3` take `now`, the instant the state was judged at, which the health
   reasons and the dashboard's per-indexer rows carry (`Cinder.Health.check_all/0`), so the date
   and the wait count from the same instant as the state. `cause/1` words a failure reason alone.
+  `definition_beside/2` words a definition code on a second line under a wait (#1791).
   """
   use Gettext, backend: CinderWeb.Gettext
 
+  alias Cinder.Acquisition.IndexerSource.Native.IndexerState
   alias CinderWeb.{DefinitionText, LiveHelpers}
 
   @doc """
@@ -103,17 +105,34 @@ defmodule CinderWeb.IndexerStateText do
   def detail({:definition_no_longer_loads, _reason}, _now),
     do: gettext("Running copy no longer loads on this build")
 
-  def detail({:definition_update_held, reason, _at}, _now),
-    do: gettext("Definition update held: %{reason}", reason: DefinitionText.hold_reason(reason))
-
-  def detail({:removed_upstream, _at}, _now), do: gettext("Removed upstream")
+  def detail({:definition_update_held, reason, _at}, _now), do: definition({:held, reason})
+  def detail({:removed_upstream, _at}, _now), do: definition(:removed_upstream)
 
   def detail({:replaced_by, name, _at}, _now) when is_binary(name),
-    do: gettext("Replaced by %{name}", name: name)
+    do: definition({:replaced_by, name})
 
   def detail(:undecryptable, _now), do: gettext("Credentials can't be decrypted: re-enter them")
   def detail(:disabled, _now), do: gettext("Disabled")
   def detail(_state, _now), do: nil
+
+  @doc """
+  The second detail line of an indexer whose `state` waits itself out
+  (`IndexerState.waiting?/1`) while its entry carries a `definition_code` (#1791): the words
+  `detail/2` gives that code on a usable indexer, such as "Definition update held: the new copy
+  fails to load". Nil when `state` is not a wait or `code` is nil.
+  """
+  @spec definition_beside(term(), IndexerState.definition_code()) :: String.t() | nil
+  def definition_beside(state, code) do
+    if code != nil and IndexerState.waiting?(state), do: definition(code)
+  end
+
+  defp definition({:held, reason}),
+    do: gettext("Definition update held: %{reason}", reason: DefinitionText.hold_reason(reason))
+
+  defp definition(:removed_upstream), do: gettext("Removed upstream")
+
+  defp definition({:replaced_by, name}) when is_binary(name),
+    do: gettext("Replaced by %{name}", name: name)
 
   @doc """
   The last-Test line of the indexers table in `/settings` (#1660, #1619 point 11), for a
