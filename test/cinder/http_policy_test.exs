@@ -1193,6 +1193,30 @@ defmodule Cinder.HTTPPolicyTest do
 
       assert_receive {:DOWN, ^ref, :process, ^task_pid, :killed}, 5_000
     end
+
+    # #1982: Finch 0.23.0 put a connection whose request ended on its `receive_timeout` back in
+    # Req's pool open. The next request to that origin took it, read the timed-out request's late
+    # 500 first, and its request task crashed on Finch's `CaseClauseError`, so the call returned
+    # `{:error, {{:case_clause, {:status, _ref, 500}}, _stacktrace}}`. The server writes nothing
+    # until it has read the second request, so no sleep sets the order: the first call times out
+    # while the server holds its answer. Its match takes a Req timeout, such as the 200 ms
+    # receive_timeout. A first call that no Req timeout ends runs into ExUnit's 60 s test timeout,
+    # which starts before `bounded_request/2`'s own 60 s deadline. The server then tries to write
+    # the 500 to the first request's connection, which Finch 0.24.0 closes on the timeout, and
+    # writes the 200 to the second's. That is the same connection when the pool handed it on.
+    test "the request after one that timed out gets its own response" do
+      url = held_answer_server!()
+      first = [url: url <> "/slow", retry: false, receive_timeout: 200]
+      second = [url: url <> "/fast", retry: false, receive_timeout: 30_000]
+
+      capture_log(fn ->
+        assert {:error, %Req.TransportError{reason: :timeout}} =
+                 HTTPPolicy.bounded_request(first, 64)
+
+        assert {:ok, %Req.Response{status: 200, body: "fast"}} =
+                 HTTPPolicy.bounded_request(second, 64)
+      end)
+    end
   end
 
   describe "sanitize_log/1" do
@@ -1242,6 +1266,52 @@ defmodule Cinder.HTTPPolicyTest do
     after
       0 -> count
     end
+  end
+
+  # A TCP server on 127.0.0.1 that writes nothing until it has read a `GET /slow` and a
+  # `GET /fast`, on one connection or two. It then tries to write a 500 to the `/slow` request's
+  # connection, which the client may have closed, and writes a 200 to the `/fast` request's. It
+  # closes no connection itself: each one it still holds closes when the test ends and its
+  # process stops. Returns its URL.
+  defp held_answer_server! do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, packet: :http_bin, active: false, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+    server = start_supervised!({Task, fn -> collect_requests(%{}) end}, id: make_ref())
+    acceptor = start_supervised!({Task, fn -> hand_over(listen, server) end}, id: make_ref())
+    :ok = :gen_tcp.controlling_process(listen, acceptor)
+    "http://127.0.0.1:#{port}"
+  end
+
+  defp hand_over(listen, server) do
+    {:ok, socket} = :gen_tcp.accept(listen)
+    :ok = :gen_tcp.controlling_process(socket, server)
+    send(server, {:accepted, socket})
+    hand_over(listen, server)
+  end
+
+  # `sockets` maps each request path read so far to the socket it came on.
+  defp collect_requests(sockets) do
+    receive do
+      {:accepted, socket} ->
+        :ok = :inet.setopts(socket, active: true)
+        collect_requests(sockets)
+
+      {:http, socket, {:http_request, :GET, {:abs_path, path}, _version}} ->
+        sockets = Map.put(sockets, path, socket)
+        if Map.has_key?(sockets, "/slow") and Map.has_key?(sockets, "/fast"), do: answer(sockets)
+        collect_requests(sockets)
+
+      _header_end_or_close ->
+        collect_requests(sockets)
+    end
+  end
+
+  # The send to the `/slow` socket can fail: a client that drops a timed-out connection closes it.
+  defp answer(%{"/slow" => slow, "/fast" => fast}) do
+    _ = :gen_tcp.send(slow, "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 4\r\n\r\nslow")
+    :ok = :gen_tcp.send(fast, "HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nfast")
   end
 
   defp refuse_dns(host), do: flunk("an out-of-range port must not resolve #{host}")
