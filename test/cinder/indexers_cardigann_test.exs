@@ -143,6 +143,78 @@ defmodule Cinder.IndexersCardigannTest do
       assert Repo.aggregate(ConfiguredIndexer, :count) == 0
     end
 
+    defp tags(changeset),
+      do:
+        Enum.sort(
+          for {field, {_message, opts}} <- changeset.errors, do: {field, opts[:validation]}
+        )
+
+    # #1821: these creates return before the pinned copy checks the settings, so they hold none
+    # of the typed ones.
+    test "a create refused before the copy checks its settings holds none of them" do
+      for {label, overrides, tags} <- [
+            {"no definition", %{definition: nil}, [definition: :required]},
+            {"priority 0", %{priority: 0}, [priority: :number]},
+            {"no mirror copy", %{definition: "missing.yml"},
+             [definition: :definition_not_in_mirror]},
+            {"links", %{base_url: "https://elsewhere.invalid/"}, [base_url: :base_url_links]}
+          ] do
+        typed = Map.merge(%{settings: %{"password" => @credential}, name: "Typed"}, overrides)
+        assert {:error, changeset} = Indexers.create(nil, attrs(typed), %{})
+
+        assert {label, tags(changeset)} == {label, tags}
+        assert {label, changeset.params["settings"]} == {label, ""}
+        refute Map.has_key?(changeset.changes, :settings), label
+
+        for value <- [changeset.params, changeset.changes, changeset],
+            do:
+              refute(inspect(value, limit: :infinity, printable_limit: :infinity) =~ @credential)
+
+        # The control: the changes keep the create's other typed field.
+        assert {label, changeset.changes.name} == {label, "Typed"}
+      end
+
+      assert Repo.aggregate(ConfiguredIndexer, :count) == 0
+    end
+
+    # The amendment of #1821 keeps the base URL here, though the links check has not run: the
+    # userinfo, query and fragment checks every type runs have passed on it.
+    test "a create refused only on its priority keeps its typed base URL" do
+      assert {:error, changeset} = Indexers.create(nil, attrs(%{priority: 0}), %{})
+      assert tags(changeset) == [priority: :number]
+      assert changeset.params["base_url"] == link()
+      assert changeset.changes.base_url == link()
+    end
+
+    # #1821: a Cardigann row has no API path, so a write that sets one is refused.
+    test "a create or an edit that sets an API path is refused and holds no part of it" do
+      api_path = "/api?apikey=#{@credential}"
+
+      assert {:error, created} =
+               Indexers.create(nil, attrs(%{api_path: api_path}), %{"password" => "hunter2"})
+
+      assert tags(created) == [api_path: :api_path_type]
+      assert_dropped(created, :api_path, :api_path_type)
+      assert Repo.aggregate(ConfiguredIndexer, :count) == 0
+
+      row = create!()
+      assert {:error, edited} = edit(row, %{api_path: api_path, name: "Typed"})
+      assert tags(edited) == [api_path: :api_path_type]
+      assert_dropped(edited, :api_path, :api_path_type)
+      assert edited.changes.name == "Typed"
+      assert stored(row.id) == row
+    end
+
+    test "an edit of a row that stores an API path saves when it sends none" do
+      row = create!()
+      query = from(c in ConfiguredIndexer, where: c.id == ^row.id)
+      {1, _} = Repo.update_all(query, set: [api_path: "/stored"])
+      row = stored(row.id)
+
+      assert {:ok, _} = edit(row, %{name: "Renamed"})
+      assert {stored(row.id).name, stored(row.id).api_path} == {"Renamed", "/stored"}
+    end
+
     test "an edit refused on the running copy's links holds no part of it" do
       row = create!()
 

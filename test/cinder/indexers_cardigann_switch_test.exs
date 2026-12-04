@@ -312,6 +312,18 @@ defmodule Cinder.IndexersCardigannSwitchTest do
       unchanged!(row)
     end
 
+    # #1821: a Cardigann row has no API path.
+    test "with an API path, holding no part of it", %{row: row} do
+      newer = replace!()
+
+      assert {:error, changeset} = switch(row, newer, %{api_path: "/api?apikey=SYNTH-cred-5e"})
+      assert refusals(changeset, :api_path) == [:api_path_type]
+      assert changeset.params["api_path"] == ""
+      refute Map.has_key?(changeset.changes, :api_path)
+      refute inspect(changeset, limit: :infinity, printable_limit: :infinity) =~ "SYNTH-cred-5e"
+      unchanged!(row)
+    end
+
     test "with a hash the mirror does not hold", %{row: row} do
       replace!()
 

@@ -11,7 +11,9 @@ defmodule Cinder.Indexers do
   `lock_version` (tagged `stale: true`), and a save that changes nothing still runs that check.
   A save or delete of an id that no longer exists returns `{:error, :not_found}`. A refusal of the base URL, the API path or the settings,
   whether `ConfiguredIndexer`'s checks or a Cardigann copy's refused it, returns a changeset
-  without that field's typed value (`ConfiguredIndexer.drop_refused/1`).
+  without that field's typed value (`ConfiguredIndexer.drop_refused/1`). A refusal of the type
+  returns one without the typed API path and settings, and a Cardigann create returns one that
+  holds no typed setting the pinned copy has not checked (#1821).
 
   Secret inputs arrive apart from the plain attrs, as one map (`Cinder.Indexers.Secrets`). An
   edit that changes no secret leaves `secrets_ciphertext` byte for byte as it was. When the
@@ -195,8 +197,13 @@ defmodule Cinder.Indexers do
   defp create_typed(changeset, attrs, secrets),
     do: create_typed(changeset, Ecto.Changeset.get_field(changeset, :type), attrs, secrets)
 
-  defp create_typed(changeset, :cardigann, attrs, secrets),
-    do: Repo.transact(fn -> create_cardigann(changeset, blob_sha(attrs), secrets) end)
+  # The typed settings leave the changeset until the pinned copy has checked them, so a create
+  # refused before that check holds none of them (#1821); the checked ones go back in.
+  defp create_typed(changeset, :cardigann, attrs, secrets) do
+    input = Ecto.Changeset.get_field(changeset, :settings)
+    changeset = ConfiguredIndexer.drop_value(changeset, :settings)
+    Repo.transact(fn -> create_cardigann(changeset, input, blob_sha(attrs), secrets) end)
+  end
 
   defp create_typed(changeset, type, _attrs, secrets) do
     with {:ok, values} <- create_secrets(changeset, type, secrets) do
@@ -208,12 +215,11 @@ defmodule Cinder.Indexers do
 
   # A Cardigann create pins the copy the form rendered, then checks the base URL and the
   # settings against it, all inside one transaction.
-  defp create_cardigann(%Ecto.Changeset{valid?: false} = changeset, _blob_sha, _secrets),
+  defp create_cardigann(%Ecto.Changeset{valid?: false} = changeset, _input, _blob_sha, _secrets),
     do: {:error, %{changeset | action: :insert}}
 
-  defp create_cardigann(changeset, blob_sha, secrets) do
+  defp create_cardigann(changeset, input, blob_sha, secrets) do
     name = Ecto.Changeset.get_field(changeset, :definition)
-    input = Ecto.Changeset.get_field(changeset, :settings)
 
     with {:ok, pinned} <- pin(changeset, name, blob_sha, :insert),
          :ok <- check_link(changeset, pinned.definition, :insert),

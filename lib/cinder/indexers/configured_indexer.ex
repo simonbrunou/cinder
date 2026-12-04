@@ -7,7 +7,10 @@ defmodule Cinder.Indexers.ConfiguredIndexer do
   with a `validation:` tag naming the rule, such as `{"is invalid", [validation: :base_url_query]}`.
   A refused base URL, API path or settings value can carry a credential, such as
   `https://user:KEY@host` or `&apikey=KEY`, so `drop_refused/1` takes it out of the changeset
-  (#1697).
+  (#1697). A changeset refused on its type drops both its typed API path and settings too,
+  whatever they hold: a create with a missing or unknown type runs no check on them (#1821). A
+  Cardigann row has no API path: a change that sets one to a value is refused as
+  `:api_path_type`, unless the type is refused, and a stored one is never checked.
 
   `secrets_ciphertext` holds the row's secrets (`Cinder.Indexers.Secrets`). The virtual `secrets`
   carries their plaintext on a read that asks for it, and `secrets_readable` says whether they
@@ -142,20 +145,29 @@ defmodule Cinder.Indexers.ConfiguredIndexer do
 
   @doc """
   Takes the typed value of each of `base_url`, `api_path` and `settings` that carries an error,
-  whatever rule refused it, out of `changeset`: the field has no change, and its param reads
-  `""`, so a form of the changeset renders the input empty, never the stored value. The other
-  fields keep their typed values, and every error stays.
+  whatever rule refused it, out of `changeset`, as `drop_value/2` does. While `type` carries an
+  error, it takes out `api_path` and `settings` too, whatever they hold: a create with a missing
+  or unknown type runs no check on them (#1821).
+  The other fields keep their typed values, and every error stays.
   """
   @spec drop_refused(Ecto.Changeset.t()) :: Ecto.Changeset.t()
   def drop_refused(%Ecto.Changeset{} = changeset) do
     Enum.reduce(@dropped_fields, changeset, fn field, changeset ->
-      if Keyword.has_key?(changeset.errors, field),
+      if Keyword.has_key?(changeset.errors, field) or unchecked?(changeset, field),
         do: drop_value(changeset, field),
         else: changeset
     end)
   end
 
-  defp drop_value(changeset, field) do
+  defp unchecked?(changeset, field),
+    do: field in [:api_path, :settings] and Keyword.has_key?(changeset.errors, :type)
+
+  @doc """
+  Takes the typed value of `field` out of `changeset`: the field has no change, and its param
+  reads `""`, so a form of the changeset renders the input empty, never the stored value.
+  """
+  @spec drop_value(Ecto.Changeset.t(), atom()) :: Ecto.Changeset.t()
+  def drop_value(%Ecto.Changeset{} = changeset, field) do
     changeset = delete_change(changeset, field)
     %{changeset | params: Map.put(changeset.params || %{}, Atom.to_string(field), "")}
   end
@@ -170,11 +182,26 @@ defmodule Cinder.Indexers.ConfiguredIndexer do
         |> validate_settings(type)
 
       :cardigann ->
-        validate_required(changeset, :definition)
+        changeset
+        |> validate_required(:definition)
+        |> refuse_api_path()
 
       _other ->
         changeset
     end
+  end
+
+  # A Cardigann row has no API path (#1821). Only a change is refused:
+  # `Ecto.Changeset.validate_change/3` skips a nil change and the stored value. A changeset
+  # refused on its type, as a Newznab row's edit to `cardigann`, drops its API path through
+  # `drop_refused/1` instead, so it keeps its refusals.
+  defp refuse_api_path(changeset) do
+    if Keyword.has_key?(changeset.errors, :type),
+      do: changeset,
+      else:
+        validate_change(changeset, :api_path, fn field, _path ->
+          refusal(field, :api_path_type)
+        end)
   end
 
   defp refuse_definition(changeset) do

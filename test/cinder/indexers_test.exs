@@ -125,8 +125,8 @@ defmodule Cinder.IndexersTest do
 
     # Cardigann creates pin a definition copy: `Cinder.IndexersCardigannTest` covers them.
     test "a Cardigann create with no mirror copy is refused on its definition" do
-      assert {:error, changeset} =
-               Indexers.create(nil, attrs(%{type: :cardigann, definition: "nyaasi.yml"}), %{})
+      cardigann = %{type: :cardigann, definition: "nyaasi.yml", api_path: nil}
+      assert {:error, changeset} = Indexers.create(nil, attrs(cardigann), %{})
 
       assert refusals(changeset, :type) == []
       assert refusals(changeset, :definition) == [{"is invalid", :definition_not_in_mirror}]
@@ -921,6 +921,72 @@ defmodule Cinder.IndexersTest do
       end
 
       assert stored(row.id) == fresh
+      assert Repo.aggregate(ConfiguredIndexer, :count) == 1
+    end
+
+    # #1821: a write refused on its type holds neither its typed API path nor its settings,
+    # whatever they hold: a create with a missing or unknown type runs no check on them.
+    @unchecked %{
+      api_path: "/api?apikey=#{@credential}",
+      settings: %{"additional_parameters" => "&apikey=#{@credential}"}
+    }
+
+    defp tags(changeset),
+      do:
+        Enum.sort(
+          for {field, {_message, opts}} <- changeset.errors, do: {field, opts[:validation]}
+        )
+
+    test "a write refused on its type holds no part of its API path or settings" do
+      row = create!()
+      before = stored(row.id)
+      typed = Map.put(@unchecked, :name, "Typed")
+
+      edit = fn type ->
+        Indexers.update(nil, row.id, row.lock_version, Map.put(typed, :type, type))
+      end
+
+      for {label, write, tags} <- [
+            {"create, no type", fn -> Indexers.create(nil, Map.delete(attrs(typed), :type)) end,
+             [type: :required]},
+            {"create, nil", fn -> Indexers.create(nil, attrs(Map.put(typed, :type, nil))) end,
+             [type: :required]},
+            {"create, unknown",
+             fn -> Indexers.create(nil, attrs(Map.put(typed, :type, "nosuch"))) end,
+             [type: :inclusion]},
+            {"create_imported, nil",
+             fn -> Indexers.create_imported(nil, attrs(Map.put(typed, :type, nil)), %{}, 7) end,
+             [type: :required]},
+            {"update, nil", fn -> edit.(nil) end, [type: :fixed_at_create]},
+            {"update, cardigann", fn -> edit.("cardigann") end,
+             [definition: :required, type: :fixed_at_create]},
+            {"update, unknown", fn -> edit.("nosuch") end,
+             [api_path: :api_path_plain, settings: :credential_parameter, type: :inclusion]},
+            {"update, torznab", fn -> edit.("torznab") end,
+             [api_path: :api_path_plain, settings: :settings_keys, type: :fixed_at_create]}
+          ] do
+        assert {:error, changeset} = write.()
+        assert {label, tags(changeset)} == {label, tags}
+
+        assert {label, changeset.params["api_path"], changeset.params["settings"]} ==
+                 {label, "", ""}
+
+        refute Map.has_key?(changeset.changes, :api_path), label
+        refute Map.has_key?(changeset.changes, :settings), label
+
+        for {part, text} <- [
+              params: inspect(changeset.params, limit: :infinity, printable_limit: :infinity),
+              changes: inspect(changeset.changes, limit: :infinity, printable_limit: :infinity),
+              changeset: inspect(changeset, limit: :infinity, printable_limit: :infinity)
+            ] do
+          refute text =~ @credential, "#{label}: #{part}"
+        end
+
+        # The control: the changes keep the write's other typed field.
+        assert {label, changeset.changes.name} == {label, "Typed"}
+      end
+
+      assert stored(row.id) == before
       assert Repo.aggregate(ConfiguredIndexer, :count) == 1
     end
 
