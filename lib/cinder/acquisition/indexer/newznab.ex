@@ -162,8 +162,8 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
 
   # The names a stored additional parameter may not set: the request table's, the category
   # scope's, the answer format's, paging's and the credentials'. A value naming `apikey` or
-  # `passkey` themselves never reaches this drop: the write check's refusal sends none of its
-  # pairs. Their bracketed forms, such as `apikey[]`, pass that refusal and are dropped here.
+  # `passkey`, bracketed as `apikey[]` or not, never reaches this drop: the write check's refusal
+  # sends none of its pairs. They stay here in case that refusal changes.
   @reserved_parameters ~w(t o q cat imdbid tvdbid season ep title author extended limit offset
                           apikey passkey)
 

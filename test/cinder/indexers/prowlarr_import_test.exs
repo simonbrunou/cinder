@@ -286,7 +286,10 @@ defmodule Cinder.Indexers.ProwlarrImportTest do
         torznab(2, additional_parameters: "&apikey=x"),
         torznab(3, additional_parameters: "  "),
         newznab(4, additional_parameters: "&cat=2000"),
-        torznab(5, additional_parameters: "&cat=1#x")
+        torznab(5, additional_parameters: "&cat=1#x"),
+        torznab(6, additional_parameters: "&apikey[]=x"),
+        newznab(7, additional_parameters: "&apikey[]=x"),
+        newznab(8, additional_parameters: "&passkey[0]=x")
       ])
 
       preview = preview!()
@@ -297,7 +300,10 @@ defmodule Cinder.Indexers.ProwlarrImportTest do
                  {2, :refused, [{:settings, :credential_parameter}], false},
                  {3, :direct, [], true},
                  {4, :direct, [], true},
-                 {5, :refused, [{:settings, :parameter_format}], false}
+                 {5, :refused, [{:settings, :parameter_format}], false},
+                 {6, :refused, [{:settings, :credential_parameter}], false},
+                 {7, :refused, [{:settings, :credential_parameter}], false},
+                 {8, :refused, [{:settings, :credential_parameter}], false}
                ]
 
       assert row(preview, 1).default_ticked == false
@@ -305,7 +311,9 @@ defmodule Cinder.Indexers.ProwlarrImportTest do
 
       assert row(preview, 1).plan.attrs["settings"] == %{}
       assert row(preview, 3).plan.attrs["settings"] == %{}
-      refute shown(preview) =~ "apikey=x"
+
+      for value <- ["apikey=x", "apikey[]=x", "passkey[0]=x"],
+          do: refute(shown(preview) =~ value, "#{inspect(value)} in the preview")
 
       assert {:ok, _} =
                ProwlarrImport.commit(preview, Map.new([tick(1, "T", %{via_prowlarr: true})]))
@@ -333,7 +341,10 @@ defmodule Cinder.Indexers.ProwlarrImportTest do
             newznab(4, tags: @tags, additional_parameters: "&apikey=x"),
             torznab(5, tags: @tags, additional_parameters: "&apikey=x"),
             torznab(6, tags: @tags, base_url: "https://u:p@tz.example"),
-            newznab(7, tags: @tags, priority: 51, additional_parameters: "&apikey=x")
+            newznab(7, tags: @tags, priority: 51, additional_parameters: "&apikey=x"),
+            newznab(8, tags: @tags, additional_parameters: "&ApiKey[0]=x"),
+            torznab(9, tags: @tags, additional_parameters: "&%61pikey%5B%5D=x"),
+            newznab(10, tags: @tags, additional_parameters: "&passkey[x]=x")
           ],
           for({id, kind, proxy_tags} <- @proxies, do: proxy(id, kind, proxy_tags)),
           host(@global)
@@ -348,6 +359,9 @@ defmodule Cinder.Indexers.ProwlarrImportTest do
                  {4, :refused, [{:settings, :credential_parameter}], false},
                  {5, :refused, [{:settings, :credential_parameter}], false},
                  {6, :refused, [{:base_url, :base_url_userinfo}], false},
+                 {8, :refused, [{:settings, :credential_parameter}], false},
+                 {9, :refused, [{:settings, :credential_parameter}], false},
+                 {10, :refused, [{:settings, :credential_parameter}], false},
                  {7, :refused, [{:priority, :number}, {:settings, :credential_parameter}], false}
                ]
 
@@ -356,7 +370,15 @@ defmodule Cinder.Indexers.ProwlarrImportTest do
 
         text = shown(preview)
 
-        for value <- ["evil.example", "u:p@", "x=1", "apikey=x"],
+        for value <- [
+              "evil.example",
+              "u:p@",
+              "x=1",
+              "apikey=x",
+              "ApiKey[0]=x",
+              "%61pikey%5B%5D=x",
+              "passkey[x]=x"
+            ],
             do: refute(text =~ value, "#{inspect(value)} in the preview")
       end
     end

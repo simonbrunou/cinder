@@ -617,6 +617,9 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
           {"a credential in additional parameters", "additional-parameters",
            %{"indexer[additional_parameters]" => "&apikey=x"},
            "Put the API key in the API key field, not in additional parameters."},
+          {"a credential as a PHP array in additional parameters", "additional-parameters",
+           %{"indexer[additional_parameters]" => "&apikey[]=x"},
+           "Put the API key in the API key field, not in additional parameters."},
           {"a taken name", "name", %{"indexer[name]" => "Taken"},
            "Another indexer already has this name."},
           {"priority 0", "priority", %{"indexer[priority]" => "0"},
@@ -711,6 +714,8 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
           {"API path", "api_path", "/api?apikey=#{@credential}",
            "Enter a path that starts with a single /, such as /api."},
           {"additional parameters", "additional_parameters", "&apikey=#{@credential}",
+           "Put the API key in the API key field, not in additional parameters."},
+          {"PHP array additional parameters", "additional_parameters", "&apikey[]=#{@credential}",
            "Put the API key in the API key field, not in additional parameters."}
         ] do
       @mode mode

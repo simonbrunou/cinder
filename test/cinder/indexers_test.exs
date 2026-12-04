@@ -281,6 +281,51 @@ defmodule Cinder.IndexersTest do
                Indexers.create(nil, attrs(%{settings: %{"additional_parameters" => "&cat=2000"}}))
     end
 
+    # #1924: a PHP indexer reads `apikey[]=x` as its `apikey`, so a name whose part before its
+    # first `[`, trimmed, is a credential name is one too, as the request path's drop reads it.
+    test "additional parameters: refuses apikey and passkey as a PHP array name too" do
+      for value <- [
+            "&apikey[]=x",
+            "&ApiKey[0]=x",
+            "&%61pikey%5B%5D=x",
+            "&passkey[x]=x",
+            "&+apikey+[]=x",
+            "&apikey%20[]=x",
+            "&cat=2000;passkey[0]=x"
+          ] do
+        assert {value, ConfiguredIndexer.parameters_refusal(value)} ==
+                 {value, :credential_parameter}
+      end
+
+      # Another name, or one that only starts or ends with a credential name, passes.
+      for value <- ["&tags[]=a", "&apikeys[]=x", "&xapikey[]=x", "&passkeys[0]=x", "&api[key]=x"] do
+        assert {value, ConfiguredIndexer.parameters_refusal(value)} == {value, nil}
+      end
+    end
+
+    # A row stored before #1924 with such a value keeps it, and an edit or a toggle that leaves
+    # the field as stored is refused until the admin clears it.
+    test "additional parameters: a row stored with apikey[] refuses an edit and a toggle until cleared" do
+      row = create!(%{settings: %{"additional_parameters" => "&cat=2000"}})
+
+      Repo.update_all(from(c in ConfiguredIndexer, where: c.id == ^row.id),
+        set: [settings: %{"additional_parameters" => "&apikey[]=x&maxage=5"}]
+      )
+
+      assert {:error, edited} = Indexers.update(nil, row.id, 1, %{name: "Typed"})
+      assert {:error, toggled} = Indexers.set_enabled(nil, row.id, 1, false)
+
+      for changeset <- [edited, toggled],
+          do: assert(refusals(changeset, :settings) == [{"is invalid", :credential_parameter}])
+
+      assert %{lock_version: 1, enabled: true} = stored(row.id)
+
+      assert {:ok, %{settings: %{"additional_parameters" => ""}}} =
+               Indexers.update(nil, row.id, 1, %{settings: %{"additional_parameters" => ""}})
+
+      assert {:ok, %{enabled: false}} = Indexers.set_enabled(nil, row.id, 2, false)
+    end
+
     # The request path (#1742) reads the value as the write check does: each value listed below,
     # which the check refuses, sends no pair, and the names it passes are read alike.
     test "additional_parameters/2: no pair from a refused value or a type without the setting" do
@@ -827,6 +872,14 @@ defmodule Cinder.IndexersTest do
       {:settings, %{"additional_parameters" => "&apikey=#{@credential}"}, :credential_parameter},
       {:settings, %{"additional_parameters" => "&passkey=#{@credential}"}, :credential_parameter},
       {:settings, %{"additional_parameters" => "&ApiKey=#{@credential}"}, :credential_parameter},
+      {:settings, %{"additional_parameters" => "&apikey[]=#{@credential}"},
+       :credential_parameter},
+      {:settings, %{"additional_parameters" => "&ApiKey[0]=#{@credential}"},
+       :credential_parameter},
+      {:settings, %{"additional_parameters" => "&%61pikey%5B%5D=#{@credential}"},
+       :credential_parameter},
+      {:settings, %{"additional_parameters" => "&passkey[x]=#{@credential}"},
+       :credential_parameter},
       {:settings, %{"additional_parameters" => "&apikey=#{@credential}#x"}, :parameter_format},
       {:settings, %{"additional_parameters" => "&apikey=#{@credential}\r\n"}, :settings_values},
       {:settings, %{"additional_parameters" => "&apikey=#{@credential}", "other" => "x"},

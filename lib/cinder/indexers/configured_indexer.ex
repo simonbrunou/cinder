@@ -221,9 +221,11 @@ defmodule Cinder.Indexers.ConfiguredIndexer do
 
   @doc """
   The `:settings` validation that a Newznab row's additional parameters `value` fails, or nil
-  when it passes: `:settings_values`, `:parameter_format` or `:credential_parameter`. The
-  Prowlarr import (#1673) runs it on a Torznab indexer's additional parameters, which Prowlarr
-  adds to each search of that indexer.
+  when it passes: `:settings_values`, `:parameter_format` or `:credential_parameter`. The last
+  is for a name, decoded, trimmed and downcased, whose part before its first `[`, trimmed, is
+  `apikey` or `passkey`, so `ApiKey`, `%61pikey` and `apikey[]` are refused and `apikeys[]` is
+  not (#1924). The Prowlarr import (#1673) runs it on a Torznab indexer's additional
+  parameters, which Prowlarr adds to each search of that indexer.
   """
   @spec parameters_refusal(term()) :: atom() | nil
   def parameters_refusal(value),
@@ -252,12 +254,16 @@ defmodule Cinder.Indexers.ConfiguredIndexer do
        else: []
   end
 
-  # A PHP indexer reads `cat[]=5000` as its `cat`, replacing the planned one, so a name is
-  # compared by its part before any `[`.
   defp kept?(name, reserved) do
     normal = normal_name(name)
+    normal != "" and base_name(normal) not in reserved
+  end
+
+  # A PHP indexer reads `cat[]=5000` as its `cat`, replacing the planned one, and `apikey[]=x` as
+  # its `apikey` (#1924), so a normal name is compared by its part before its first `[`, trimmed.
+  defp base_name(normal) do
     [base | _index] = String.split(normal, "[", parts: 2)
-    normal != "" and String.trim(base) not in reserved
+    String.trim(base)
   end
 
   defp settings_refusal(settings, allowed) do
@@ -267,7 +273,7 @@ defmodule Cinder.Indexers.ConfiguredIndexer do
       Enum.any?(Map.keys(settings), &(&1 not in allowed)) -> :settings_keys
       not Enum.all?(Map.values(settings), &text?/1) -> :settings_values
       :undecodable in names -> :parameter_format
-      Enum.any?(names, &(&1 in @credential_parameters)) -> :credential_parameter
+      Enum.any?(names, &(base_name(&1) in @credential_parameters)) -> :credential_parameter
       true -> nil
     end
   end

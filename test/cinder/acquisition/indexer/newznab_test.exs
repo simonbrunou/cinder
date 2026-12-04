@@ -666,12 +666,12 @@ defmodule Cinder.Acquisition.Indexer.NewznabTest do
     end
 
     # PHP's `parse_str/2` reads `cat=2000&cat[]=5000` as `cat => ["5000"]`, so a bracketed name
-    # would replace the planned value on a PHP Newznab server. The write check passes these.
+    # would replace the planned value on a PHP Newznab server. The write check passes these; it
+    # refuses a bracketed `apikey` or `passkey`, whose value sends no pair (the test below).
     test "a stored pair may not set a name the request relies on as a PHP array either" do
       for value <- [
             "&cat[]=5000&T[0]=x&o[]=json&maxage=5",
-            "&%63at%5B%5D=5000&+cat+[]=1&maxage=5",
-            "&apikey[]=evil&passkey[x]=evil&maxage=5"
+            "&%63at%5B%5D=5000&+cat+[]=1&maxage=5"
           ] do
         indexer = %{indexer!(:newznab) | settings: %{"additional_parameters" => value}}
 
@@ -731,7 +731,13 @@ defmodule Cinder.Acquisition.Indexer.NewznabTest do
     end
 
     test "a value that names a credential sends none of its pairs, and the key only as stored" do
-      for value <- ["&ApiKey=evil", "&a=1;apikey=evil", "&passkey=evil", "&%61pikey=evil"] do
+      for value <- [
+            "&ApiKey=evil",
+            "&a=1;apikey=evil",
+            "&passkey=evil",
+            "&%61pikey=evil",
+            "&apikey[]=evil&passkey[x]=evil&maxage=5"
+          ] do
         keyed = %{indexer!(:newznab) | settings: %{"additional_parameters" => value}}
 
         assert query_strings(Newznab, keyed, {:search_movie_query, "Dune", []}) ==
