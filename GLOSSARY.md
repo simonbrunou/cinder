@@ -301,9 +301,11 @@ _Avoid_: remedy, resolution, correction (a subtitle timing change)
 
 **Waiting item**:
 An item Cinder skips until something changes that the operator does not have to change. It needs
-no attention. A movie or episode waits while every configured indexer that could take its search is
-in backoff, until the first of those backoffs ends. A title Cinder holds back because no indexer is
-enabled is not a waiting item, since the operator must enable one.
+no attention. A movie or episode waits while every configured indexer that could take its search was
+skipped: in backoff, or cut by the search deadline before it answered, which includes an indexer
+whose request still waited for its turn at the deadline. It waits until the earliest of these times:
+each backoff's set end, and 60 s after the end of each query the deadline cut. A title Cinder holds
+back because no indexer is enabled is not a waiting item, since the operator must enable one.
 _Avoid_: held item, paused item (a paused book target is idle)
 
 ### Requests
