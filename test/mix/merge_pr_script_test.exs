@@ -232,6 +232,27 @@ defmodule Cinder.MergePrScriptTest do
     assert lines(ctx, "fences.log") == []
   end
 
+  # Some Agent Briefs keep their issue open after the merge (#2024), so the hint names `Refs #n`
+  # beside `Closes #n` (#2044).
+  test "a title that ends in another (#n) stops before the POST, naming Refs for a kept issue",
+       ctx do
+    File.write!(Path.join(ctx.stub, "title"), "fix: x (#2024)")
+    File.write!(Path.join(ctx.stub, "posts"), "200\n")
+
+    {out, code} = run(ctx, ["7"])
+
+    assert code == 1, out
+    assert out =~ "FAIL: the title ends in (#2024), and the squash appends (#7)."
+    assert out =~ ~s(Retitle it with: fj pr -R origin edit 7 title "fix: x")
+
+    assert out =~
+             "Keep Closes #2024 in the squash body (the fix commit's body or --body-file), " <>
+               "or Refs #2024 with no close keyword when #2024's Agent Brief keeps it open " <>
+               "after the merge."
+
+    assert posts(ctx) == 0
+  end
+
   # The squash takes its subject from the PR title, so a body file that opens with the title
   # prints the subject twice on main. #2060's first body file held a whole commit message.
   for {title, first} <- [

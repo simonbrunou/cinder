@@ -32,11 +32,14 @@ Work too large for one session starts with `/wayfinder` instead. Incoming issues
 - Feature work goes on a branch and merges through a PR; `main` is PR-merged. Chores such as
   flake bumps may land directly, but a PR is the default.
 - A queue of issues worked one T3 thread each follows the `fan-out-issue-threads` skill.
-- Title the PR without a trailing `(#<n>)`, as the `ship-cinder-pr-on-forgejo` skill's "2. Open
-  the PR" says, also when you copy a commit subject, and name the issue in the body's
-  `Closes #<n>`. `scripts/merge-pr` stops on a title that ends in another `(#<n>)`, since the
-  squash appends the PR's own number. That stop hit five threads on 2026-11-19 (#1497, #1470,
-  #1488, #1456, #1476) and #1491's PR #1563 on 2026-11-20.
+- Title the PR without a trailing `(#<n>)`, as the `ship-cinder-pr-on-forgejo` skill's
+  "2. Open the PR" says, also when you copy a commit subject, and name the issue in the body's
+  `Closes #<n>`. When the issue's Agent Brief keeps the issue open after the merge, as #2024's
+  did for a diagnostics-only fix, the PR body, the squash body and every commit message write
+  `Refs #<n>` with no close keyword, and after the merge you relabel and comment on the issue
+  as that brief says. `scripts/merge-pr` stops a squash, its default style, on a title that
+  ends in another `(#<n>)`, since the squash appends the PR's own number. That stop hit five
+  threads on 2026-11-19 (#1497, #1470, #1488, #1456, #1476) and #1491's PR #1563 on 2026-11-20.
 
 ## Review
 
