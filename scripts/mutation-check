@@ -19,7 +19,10 @@ for each mutant, it writes
 <file> as the original text with `old` replaced by `new` and runs the same command. It restores
 <file> after the last mutant, or when a SIGINT or SIGTERM stops the run. It prints one line per
 mutant with its verdict, then each line the edit removed (`-`) and added (`+`): an edit that
-matches the wrong text proves nothing, so read them.
+matches the wrong text proves nothing, so read them. It reads each `.exs` file the test paths
+name, but <file>, before the control run and after each mutant's run, and stops when one changed,
+with no count of kills: an edit to a test file during the run voids each verdict from the run
+that read it on.
 
 Each run gets MUTATION_CHECK_TIMEOUT seconds, a whole number from 1 to 86400 (MAX_LIMIT), 600
 when unset or empty, which the control line prints. Past it, the script sends SIGKILL to the
@@ -68,13 +71,14 @@ earlier run left behind writes to that run's files only.
              rewrite the mutant or the test arguments;
   HUNG       the run passed the time limit, whatever it printed before.
 
-Exit 0: every mutant killed. 1: a mutant survived, warned, had no result or hung. 2: wrong
-arguments, a file or mutant list it cannot read, an `old` that does not occur exactly once, a
-`<file>:<line>` off a test's or describe's first line, a MUTATION_CHECK_TIMEOUT that is not a
-whole number from 1 to 86400, no `mix` on PATH (run it through `nix develop`), a record folder it
-cannot make, a control run that does not pass, runs past the limit or passes fewer tests than its
-`--only test:` names, a <file> it cannot write or restore, a failure record it cannot empty, or a
-stdout closed early (as by `| head`). 130: a signal stopped the run.
+Exit 0: every mutant killed. 1: a mutant survived, warned, had no result or hung. 2: a `.exs`
+file a test path names that changed during the run (a file under a directory argument goes
+unread), wrong arguments, a file or mutant list it cannot read, an `old` that does not occur
+exactly once, a `<file>:<line>` off a test's or describe's first line, a MUTATION_CHECK_TIMEOUT
+that is not a whole number from 1 to 86400, no `mix` on PATH (run it through `nix develop`), a
+record folder it cannot make, a control run that does not pass, runs past the limit or passes
+fewer tests than its `--only test:` names, a <file> it cannot write or restore, a failure record
+it cannot empty, or a stdout closed early (as by `| head`). 130: a signal stopped the run.
 """
 import difflib
 import json
@@ -161,6 +165,27 @@ def test_names(tests):
     values = [b for a, b in zip(tests, tests[1:]) if a == "--only"]
     values += [a.removeprefix("--only=") for a in tests if a.startswith("--only=")]
     return sum(value.startswith("test:") for value in values)
+
+
+def test_files(tests, target):
+    """The bytes of each `.exs` file the test paths name, by path, but for `target`, the file the
+    script mutates, and for one it cannot read."""
+    seen = {}
+    for arg in tests:
+        path = Path(arg.split(":", 1)[0])
+        if path.suffix == ".exs" and path.resolve() != target.resolve():
+            try:
+                seen[str(path)] = path.read_bytes()
+            except OSError:
+                pass
+    return seen
+
+
+def changed_test(tests, target, before):
+    """The first test file whose bytes differ from `before`, or None."""
+    now = test_files(tests, target)
+    return next((path for path in sorted(before.keys() | now.keys())
+                 if before.get(path) != now.get(path)), None)
 
 
 def occurrences(text, old):
@@ -385,6 +410,7 @@ def status(code, result, limit):
 
 def check(path, mutants, tests, text, original, record, limit):
     """The control run, then each mutant's run and its lines; returns the exit status."""
+    before = test_files(tests, path)
     try:
         code, result, control_output = run_tests(tests, record, limit)
     except OSError as error:
@@ -408,6 +434,11 @@ def check(path, mutants, tests, text, original, record, limit):
             mutated = text.replace(m["old"], m["new"])
             path.write_bytes(mutated.encode("utf-8"))
             code, result, output = run_tests(tests, record, limit)
+            edited = changed_test(tests, path, before)
+            if edited:
+                failure = (f"{edited} changed during the run, so the verdicts from {m['label']}"
+                           " on are void")
+                break
             new_warnings = [line for line in warnings(output) if line not in known]
             outcome = verdict(code, result, new_warnings)
             missed += outcome != "killed"
@@ -416,7 +447,8 @@ def check(path, mutants, tests, text, original, record, limit):
             print(f"{m['label']}: {outcome}, {status(code, result, limit)}", flush=True)
             for line in changed + reasons(outcome, output, record, new_warnings):
                 print(f"    {line}", flush=True)
-        print(f"{len(mutants) - missed} of {len(mutants)} killed", flush=True)
+        else:
+            print(f"{len(mutants) - missed} of {len(mutants)} killed", flush=True)
     except BrokenPipeError:
         # Whatever read stdout (`| head`) has closed it. Point stdout at /dev/null so the exit
         # flush cannot fail too.

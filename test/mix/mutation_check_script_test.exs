@@ -39,6 +39,7 @@ defmodule Cinder.MutationCheckScriptTest do
       printf 'hang start\\n'; sleep 30 & echo $! > "$MUT_CHILD"
       cp "$MUT_TARGET" "$MUT_SEEN"; wait ;;
     *SLOWKILL*) sleep 1; killed ;;
+    *EDITTEST*) echo '# edited' >> "$MUT_TESTFILE"; killed ;;
     *SLOWPASS*) sleep 3; printf '\\nResult: 2 passed\\n' ;;
     # A process left behind that writes a failing result into the output it inherited.
     *LATE*) (sleep 1; printf 'Result: 1/2 passed\\n') & printf '\\nResult: 2 passed\\n' ;;
@@ -285,6 +286,7 @@ defmodule Cinder.MutationCheckScriptTest do
       {"MUT_CHILD", Path.join(ctx.dir, "child.pid")},
       {"MUT_LOG", ctx.log},
       {"MUT_SEEN", Path.join(ctx.dir, "seen.ex")},
+      {"MUT_TESTFILE", Path.join(ctx.dir, "t_test.exs")},
       {"MUT_MODES", Path.join(ctx.dir, "modes.log")}
     ]
   end
@@ -892,6 +894,38 @@ defmodule Cinder.MutationCheckScriptTest do
     assert out =~ "cannot run mix or write"
     assert File.read!(ctx.target) == @base
     assert_records_removed(ctx)
+  end
+
+  # On #1854 a test file edited while 42 mutants ran against it voided every later verdict.
+  @tag :tmp_dir
+  test "exits 2 and restores the file when a test file it runs changes during the run", ctx do
+    test_file = Path.join(ctx.dir, "t_test.exs")
+    File.write!(test_file, "# a test file\n")
+    list = mutants(ctx, [{"edit", "x + 1", "x + 1 # EDITTEST"}, {"next", ":ok", ":error"}])
+
+    {out, code} = run(ctx, [ctx.target, list, test_file])
+
+    assert code == 2, out
+    assert out =~ "#{test_file} changed during the run, so the verdicts from edit on are void"
+    refute out =~ "next:"
+    refute out =~ "killed\n"
+    assert calls(ctx) == 2
+    assert File.read!(ctx.target) == @base
+    assert_records_removed(ctx)
+  end
+
+  # A fence's own mutants rewrite the test file that the run names.
+  @tag :tmp_dir
+  test "a mutated file that the test paths also name does not count as a changed test", ctx do
+    ctx = %{ctx | target: Path.join(ctx.dir, "self_test.exs")}
+    File.write!(ctx.target, @base)
+    list = mutants(ctx, [{"k", "x + 1", "x + 1 # NOREC"}, {"next", ":ok", ":error # NOREC"}])
+
+    {out, code} = run(ctx, [ctx.target, list, ctx.target])
+
+    assert code == 0, out
+    assert out =~ "2 of 2 killed\n"
+    assert File.read!(ctx.target) == @base
   end
 
   @tag :tmp_dir

@@ -50,9 +50,10 @@ searches found, each dev indexer's backoff state and each request line, as its h
 To serve the dev app with indexer definitions you wrote, apply them and serve from one script,
 `PHX_SERVER=true PORT=4123 mix run --no-halt <script>`. Stop the definitions updater on the
 script's first line, with `Supervisor.terminate_child/2` on `Cinder.PollerSupervisor` and
-`Cinder.Indexers.Definitions.Updater`. At boot the updater fetches the definitions from GitHub
-and tries to apply them over your set, so a separate `mix phx.server` boot can replace it.
+`Cinder.Indexers.Definitions.Updater`. At boot the updater tries to apply GitHub's definitions
+over your set, so a separate `mix phx.server` boot can replace it, as on #1675 (PR #1861).
 `Cinder.Indexers.Definitions.apply_set/2` refuses a set the shrink guard rejects, as step 2 of
 that module's moduledoc says. After that refusal, `accept_smaller_set(set.commit)` of the same
-module lets the same `%Set{}` pass the guard. On #1675 (PR #1861) the updater replaced the test
-set once, and the script then applied 2,500 filler files to pass the guard.
+module lets the same `%Set{}` pass the guard. A Cardigann request refuses 127.0.0.1
+(`:forbidden_address`). Give the indexer a hostname that the `resolver` and `req_options` plug
+of `config/test.exs`'s `Cinder.Acquisition.Indexer.Cardigann` config answer.

@@ -159,6 +159,27 @@ defmodule Cinder.CodeHealth.CiImageInputsStepTest do
     end
   end
 
+  # On #1807 two runs of this file in one worktree left a fixture without its `.git`, and its
+  # git calls committed to the host worktree's repo.
+  test "a fixture's git stops at a folder with no .git", %{tmp_dir: dir} do
+    {out, status} =
+      System.cmd("git", ["rev-parse", "--show-toplevel"],
+        cd: dir,
+        env: git_env(dir),
+        stderr_to_stdout: true
+      )
+
+    # git exits 128 when it finds no repository; a git that walked up printed the host's root.
+    assert status == 128, out
+  end
+
+  test "a fixture under a parent holding a colon fails before git runs", %{tmp_dir: dir} do
+    fixture = Path.join([dir, "a:b", "repo"])
+
+    error = assert_raise ExUnit.AssertionError, fn -> git_env(fixture) end
+    assert error.message =~ "holds a `:`"
+  end
+
   defp jobs do
     [workflow] = YamlElixir.read_all_from_string!(File.read!(@ci))
     workflow["jobs"]
@@ -211,10 +232,12 @@ defmodule Cinder.CodeHealth.CiImageInputsStepTest do
     git!(dir, ["commit", "-q", "--allow-empty", "-m", message])
   end
 
-  # git without the caller's GIT_ variables, its global and system config, and its hooks.
+  # git without the caller's GIT_ variables, its global and system config, and its hooks. The
+  # ceiling stops git at `dir`: a fixture that lost its `.git` fails instead of reaching the host
+  # repo.
   defp git!(dir, args) do
     {out, status} =
-      System.cmd("git", git_config() ++ args, cd: dir, env: git_env(), stderr_to_stdout: true)
+      System.cmd("git", git_config() ++ args, cd: dir, env: git_env(dir), stderr_to_stdout: true)
 
     assert status == 0, "git #{Enum.join(args, " ")} failed: #{out}"
     out
@@ -223,8 +246,17 @@ defmodule Cinder.CodeHealth.CiImageInputsStepTest do
   defp git_config,
     do: ~w(-c user.name=fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null)
 
-  defp git_env do
-    set = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+  defp git_env(dir) do
+    ceiling = Path.dirname(Path.expand(dir))
+
+    # git splits GIT_CEILING_DIRECTORIES on `:`, so such a parent would set no ceiling.
+    refute ceiling =~ ":", "#{ceiling} holds a `:`, so git could walk up past the fixture"
+
+    set = [
+      {"GIT_CONFIG_GLOBAL", "/dev/null"},
+      {"GIT_CONFIG_NOSYSTEM", "1"},
+      {"GIT_CEILING_DIRECTORIES", ceiling}
+    ]
 
     unset =
       for {name, _value} <- System.get_env(),
@@ -247,7 +279,7 @@ defmodule Cinder.CodeHealth.CiImageInputsStepTest do
     File.write!(script, decide["run"])
     File.write!(output, "")
 
-    env = git_env() ++ [{"EVENT", event}, {"BASE_REF", base_ref}, {@output_var, output}]
+    env = git_env(dir) ++ [{"EVENT", event}, {"BASE_REF", base_ref}, {@output_var, output}]
 
     env =
       if stubs = opts[:path],
