@@ -9,9 +9,10 @@ defmodule Cinder.MergeFencesScriptTest do
   # two setup_all callbacks (numbered `  0)`) when it holds SETUP_FENCE, fails one
   # test with 20000
   # lines of output when it holds BIG_FENCE, and sleeps when it holds
-  # SLEEP_FENCE, ignoring SIGINT as the BEAM does, after writing its pid to $FENCE_STARTED. PATH
-  # holds only the stubs and links to the tools the script calls, so the real `mix` and `nix` are
-  # never found.
+  # SLEEP_FENCE, ignoring SIGINT as the BEAM does, after writing its pid to $FENCE_STARTED. The
+  # `nix` stub logs the flake path it gets and the flake.lock it finds there, so a case can tell
+  # which flake path each step was handed. PATH holds only the stubs and links to the tools the
+  # script calls, so the real `mix` and `nix` are never found.
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
@@ -57,7 +58,7 @@ defmodule Cinder.MergeFencesScriptTest do
 
   @nix_stub """
   #!/usr/bin/env bash
-  echo "nix $1 $2 $3" >> "$FENCE_LOG"
+  echo "nix $1 $2 $3 lock=$(cat "$2/flake.lock" 2>/dev/null)" >> "$FENCE_LOG"
   [[ $1 == develop && $3 == -c ]] || exit 9
   shift 3
   exec "$@"
@@ -84,6 +85,7 @@ defmodule Cinder.MergeFencesScriptTest do
 
     write!(repo, %{
       "scripts/seed-worktree" => @seed_stub,
+      "flake.lock" => "base-lock\n",
       "test/code_health_test.exs" => "# health\n",
       "test/code_health/old_test.exs" => "# old fence\n",
       "test/code_health/other_test.exs" => "# other fence\n",
@@ -196,6 +198,23 @@ defmodule Cinder.MergeFencesScriptTest do
     assert File.ls!(ctx.shell_tmp) == []
   end
 
+  # Asserts that the seed and `mix test` each ran through `nix develop <merge worktree> -c`, the
+  # worktree the script adds under MERGE_FENCES_TMPDIR, and that its flake.lock held `lock`.
+  defp assert_merge_shell(ctx, lock) do
+    assert [
+             "nix develop " <> seed_shell,
+             "seed merge",
+             "nix develop " <> mix_shell,
+             "mix test " <> _
+           ] = log(ctx)
+
+    assert seed_shell == mix_shell
+    merge = ~r"^#{Regex.escape(ctx.temp)}/cinder-merge-fences\.\w{6}/merge -c lock=(.*)$"
+    assert Regex.run(merge, seed_shell, capture: :all_but_first) == [lock], seed_shell
+  end
+
+  @dev_shell [{"IN_NIX_SHELL", "impure"}, {"MIX_TAILWIND_PATH", "/nix/store/x/tailwindcss"}]
+
   test "selects a fence file the PR side adds and runs it on the merge, through nix", ctx do
     side!(ctx.repo, "pr", %{"test/code_health/new_test.exs" => "# new fence\n"})
     side!(ctx.repo, "main", %{"app/a.ex" => "b\n"})
@@ -205,10 +224,41 @@ defmodule Cinder.MergeFencesScriptTest do
     assert code == 0, out
     assert out =~ "fences: passed on the merge of "
     assert out =~ ": test/code_health/new_test.exs\n"
-    assert ["nix develop " <> nix_seed, "seed merge", "nix develop " <> _, mix] = log(ctx)
-    assert nix_seed == "#{ctx.repo} -c"
-    assert mix == "mix test test/code_health/new_test.exs MIX_ENV= sides=side_main side_pr "
+    assert_merge_shell(ctx, "base-lock")
+
+    assert mix_calls(ctx) == [
+             "mix test test/code_health/new_test.exs MIX_ENV= sides=side_main side_pr "
+           ]
+
     assert_no_worktree(ctx)
+  end
+
+  # One side changes flake.lock and the checkout sits on the other side, whose flake.lock is the
+  # merge-base's: the nix stub must find the merged tree's lock at the path both steps hand it,
+  # never the checkout's.
+  for {changed, checkout} <- [{"main", "pr"}, {"pr", "main"}] do
+    test "hands nix develop the merge worktree, holding the #{changed} side's flake.lock, for " <>
+           "both steps while the checkout sits on #{checkout}",
+         ctx do
+      files = %{
+        "pr" => %{"test/code_health/new_test.exs" => "# new fence\n"},
+        "main" => %{"app/a.ex" => "b\n"}
+      }
+
+      lock = "#{unquote(changed)}-lock"
+      files = Map.update!(files, unquote(changed), &Map.put(&1, "flake.lock", lock <> "\n"))
+
+      for branch <- [unquote(changed), unquote(checkout)],
+          do: side!(ctx.repo, branch, files[branch])
+
+      assert git!(ctx.repo, ["branch", "--show-current"]) == unquote(checkout)
+
+      {out, code} = run(ctx)
+
+      assert code == 0, out
+      assert_merge_shell(ctx, lock)
+      assert_no_worktree(ctx)
+    end
   end
 
   test "selects test/code_health_test.exs when the main side changed it since the merge-base",
@@ -383,28 +433,35 @@ defmodule Cinder.MergeFencesScriptTest do
     assert_no_worktree(ctx)
   end
 
-  test "stops with FAIL: when there is no nix and no dev shell", ctx do
-    File.rm!(Path.join(ctx.bin, "nix"))
-    side!(ctx.repo, "pr", %{"test/code_health/new_test.exs" => "# new\n"})
-    side!(ctx.repo, "main", %{"app/a.ex" => "b\n"})
+  for {where, extra} <- [
+        {"", []},
+        {", with IN_NIX_SHELL and MIX_TAILWIND_PATH set too", @dev_shell}
+      ] do
+    test "stops with FAIL: when there is no nix on PATH#{where}", ctx do
+      File.rm!(Path.join(ctx.bin, "nix"))
+      side!(ctx.repo, "pr", %{"test/code_health/new_test.exs" => "# new\n"})
+      side!(ctx.repo, "main", %{"app/a.ex" => "b\n"})
 
-    {out, code} = run(ctx)
+      {out, code} = run(ctx, unquote(Macro.escape(extra)))
 
-    assert code == 1, out
-    assert out =~ "FAIL: no nix on PATH"
-    assert log(ctx) == []
-    assert_no_worktree(ctx)
+      assert code == 1, out
+      assert out =~ "FAIL: no nix on PATH"
+      assert log(ctx) == []
+      assert_no_worktree(ctx)
+    end
   end
 
-  test "runs seed and mix without nix inside the flake's dev shell", ctx do
+  test "hands nix develop the merge worktree for both steps with IN_NIX_SHELL and " <>
+         "MIX_TAILWIND_PATH set",
+       ctx do
+    side!(ctx.repo, "main", %{"flake.lock" => "main-lock\n"})
     side!(ctx.repo, "pr", %{"test/code_health/new_test.exs" => "# new\n"})
-    side!(ctx.repo, "main", %{"app/a.ex" => "b\n"})
 
-    {out, code} =
-      run(ctx, [{"IN_NIX_SHELL", "impure"}, {"MIX_TAILWIND_PATH", "/nix/store/x/tailwindcss"}])
+    {out, code} = run(ctx, @dev_shell)
 
     assert code == 0, out
-    assert ["seed merge", "mix test test/code_health/new_test.exs " <> _] = log(ctx)
+    assert_merge_shell(ctx, "main-lock")
+    assert_no_worktree(ctx)
   end
 
   for {state, value} <- [unset: nil, empty: ""] do
@@ -428,6 +485,35 @@ defmodule Cinder.MergeFencesScriptTest do
       assert ["mktemp -d /var/tmp/cinder-merge-fences.XXXXXX" | _] = log(ctx)
       assert_no_worktree(ctx)
     end
+  end
+
+  # nix develop runs inside the worktree, so a relative MERGE_FENCES_TMPDIR, read from the repo
+  # root as before, must reach it as a path from /.
+  test "hands nix develop the merge worktree from / when MERGE_FENCES_TMPDIR is relative", ctx do
+    side!(ctx.repo, "pr", %{"test/code_health/new_test.exs" => "# new\n"})
+    side!(ctx.repo, "main", %{"app/a.ex" => "b\n"})
+
+    {out, code} = run(ctx, [{"MERGE_FENCES_TMPDIR", "../var"}])
+
+    assert code == 0, out
+    assert_merge_shell(ctx, "base-lock")
+    assert_no_worktree(ctx)
+  end
+
+  test "stops with FAIL: when MERGE_FENCES_TMPDIR names no directory", ctx do
+    side!(ctx.repo, "pr", %{"test/code_health/new_test.exs" => "# new\n"})
+    side!(ctx.repo, "main", %{"app/a.ex" => "b\n"})
+    missing = Path.join(ctx.dir, "missing")
+
+    {out, code} = run(ctx, [{"MERGE_FENCES_TMPDIR", missing}])
+
+    assert code == 1, out
+    # The whole output, so bash's own cd error, in any locale, fails the match.
+    assert out =~
+             ~r/\Afences: running [^\n]+\nFAIL: could not make a temp directory in #{Regex.escape(missing)}\n\z/
+
+    assert log(ctx) == []
+    assert_no_worktree(ctx)
   end
 
   test "stops with FAIL: on a merge with a conflict", ctx do

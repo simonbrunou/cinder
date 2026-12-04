@@ -22,18 +22,19 @@
 #      or empty). It never uses $TMPDIR, which the dev shell points at a /tmp/nix-shell.* directory
 #      on the tmpfs the host's sessions share. It seeds the worktree with that tree's
 #      scripts/seed-worktree and runs `mix test <files>` there: the alias, with the compile, format
-#      and Credo gates CI's run has. Both run through `nix develop <repo root> -c`, unless the
-#      caller is already in the flake's dev shell (IN_NIX_SHELL and the MIX_TAILWIND_PATH its
-#      shellHook exports are both set). MIX_ENV and the MIX_BUILD_*/MIX_DEPS_PATH overrides are
-#      cleared first. Each runs as its own process group, and SIGINT or SIGTERM stops that group
-#      and exits 130 or 143. The worktree and its directory go on every exit path but SIGKILL; when
-#      git cannot remove the worktree, a WARNING names it and the command that removes it.
+#      and Credo gates CI's run has. Both run through `nix develop <worktree> -c`, so the merged
+#      tree's flake.nix and flake.lock set the toolchain, also when the caller sits in a dev shell
+#      or on a checkout whose flake differs (#1750). MIX_ENV and the MIX_BUILD_*/MIX_DEPS_PATH
+#      overrides are cleared first. Each runs as its own process group, and SIGINT or SIGTERM
+#      stops that group and exits 130 or 143. The worktree and its directory go on every exit path
+#      but SIGKILL; when git cannot remove the worktree, a WARNING names it and the command that
+#      removes it.
 # A pass prints `fences: passed` with the files. A failing mix run prints its output from ExUnit's
 # first numbered failure (200 lines at most; the last 80 lines when there is none), keeps the whole
 # log in that same directory, ends on a FAIL: line that names the failing test files and setup_all
 # modules (or says no test failed by name, as when a gate failed) and the fix, and exits
-# with 1. A step it cannot run (a failed git call, a merge-tree conflict, no nix, a failed worktree
-# or seed) is a FAIL: with exit 1 too. Wrong arguments exit 2.
+# with 1. A step it cannot run (a failed git call, a merge-tree conflict, no nix, a temp directory
+# it cannot make, a failed worktree or seed) is a FAIL: with exit 1 too. Wrong arguments exit 2.
 #
 # On the Linux host it takes about 1 minute for one small fence (a 29 s seed, then 19 to 44 s of
 # mix test, as measured on #1153), and 4 to 5 minutes when it selected
@@ -104,17 +105,18 @@ if ((${#selected[@]} == 0)); then
 fi
 echo "fences: running ${selected[*]} on the merge of $short_head with $short_base"
 
-if [[ -n ${IN_NIX_SHELL:-} && -n ${MIX_TAILWIND_PATH:-} ]]; then
-  shell=()
-else
-  command -v nix >/dev/null || fail "no nix on PATH to enter the flake's dev shell (or run this inside it)"
-  shell=(nix develop "$root" -c)
-fi
+command -v nix >/dev/null || fail "no nix on PATH to enter the merged tree's dev shell"
 
-tmp_root=${MERGE_FENCES_TMPDIR:-/var/tmp}
+given_tmp=${MERGE_FENCES_TMPDIR:-/var/tmp}
+# A path from /: nix develop below runs inside the worktree, where a relative path names another
+# place. A relative MERGE_FENCES_TMPDIR still reads from the repo root.
+tmp_root=$(CDPATH='' cd -- "$given_tmp" 2>/dev/null && pwd) || fail "could not make a temp directory in $given_tmp"
 tmp=$(mktemp -d "$tmp_root/cinder-merge-fences.XXXXXX") ||
   fail "could not make a temp directory in $tmp_root"
 wt=$tmp/merge
+# The merged tree's own dev shell: a caller's shell, or the checkout's flake, can pin another
+# Elixir or OTP than the merged tree's flake does.
+shell=(nix develop "$wt" -c)
 cleanup() {
   if [[ -e $wt ]] && ! git -C "$root" worktree remove --force "$wt"; then
     echo "WARNING: could not remove the worktree $wt; remove it with: git worktree remove --force $wt" >&2
@@ -149,7 +151,7 @@ log=$tmp/out.log
 run_step() {
   local code=0
   set -m
-  (cd "$wt" && exec "${run_env[@]}" ${shell[@]+"${shell[@]}"} "$@") </dev/null >"$log" 2>&1 &
+  (cd "$wt" && exec "${run_env[@]}" "${shell[@]}" "$@") </dev/null >"$log" 2>&1 &
   step=$!
   set +m
   wait "$step" || code=$?
