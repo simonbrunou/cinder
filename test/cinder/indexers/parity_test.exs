@@ -209,7 +209,11 @@ defmodule Cinder.Indexers.ParityTest do
       assert_line(result.report, "Verdict: pass")
       assert_line(result.report, "Alpha (#1) movie_title: covered")
       assert_line(result.report, "Bravo (#2) movie_title: covered")
-      assert_line(result.report, "history: Alpha (#1) 1 queries, 2 results")
+
+      assert_line(
+        result.report,
+        "history: Alpha (#1) 1 queries, 2 rows parsed before Prowlarr's filters"
+      )
     end
 
     test "renamed indexers: the same Prowlarr id maps, whatever the names, and the rows match" do
@@ -393,7 +397,11 @@ defmodule Cinder.Indexers.ParityTest do
 
       # The control: the run's own query on Bravo is evidence it was asked, and opens the cell.
       own = compare.(@movie_query)
-      assert_line(own.report, "history: Bravo (#2) 1 queries, 2 results")
+
+      assert_line(
+        own.report,
+        "history: Bravo (#2) 1 queries, 2 rows parsed before Prowlarr's filters"
+      )
 
       assert {:cell_uncovered, @bravo, :movie_title, {:native_not_asked, :caps}} in own.reasons,
              own.report
@@ -413,7 +421,11 @@ defmodule Cinder.Indexers.ParityTest do
       assert {:cell_uncovered, @alpha, :movie_title, :prowlarr_not_asked} in result.reasons
       assert_line(result.report, "Bravo (#2) movie_title: covered")
       refute_line(result.report, "history: Alpha (#1)")
-      assert_line(result.report, "history: Bravo (#2) 1 queries, 2 results")
+
+      assert_line(
+        result.report,
+        "history: Bravo (#2) 1 queries, 2 rows parsed before Prowlarr's filters"
+      )
 
       # The control: with Alpha's own entry and no stray, both are covered.
       control = compare.(history([11, 12]))
@@ -1026,6 +1038,62 @@ defmodule Cinder.Indexers.ParityTest do
 
       assert indexer_lines(result.report, "Bravo (#2)") == [
                "Bravo (#2): covered, Prowlarr 2 rows, Native 2 rows"
+             ]
+    end
+  end
+
+  describe "the history line (#1947)" do
+    # One indexer's history line in each try of the report.
+    defp history_lines(report, name),
+      do:
+        for(
+          line <- lines(report),
+          String.starts_with?(line, "        history: #{name} "),
+          do: String.trim(line)
+        )
+
+    # Prowlarr returned no row of Alpha, where Native returned one, and the run's history entry
+    # for Alpha records `query_results` rows: the rows Prowlarr's parser returned, before its
+    # `andmatch` and category filters.
+    defp parsed_rows_report(query_results) do
+      aaa = "Dune.2021.1080p.WEB-DL-AAA"
+      bbb = "Dune.2021.720p.WEB-DL-BBB"
+
+      try =
+        movie_try(
+          [text_row(bbb, :prowlarr, @bravo)],
+          [text_row(aaa, :native, @alpha), text_row(bbb, :native, @bravo)]
+        )
+
+      history =
+        for entry <- history([11, 12]),
+            do:
+              if(entry.indexer_id == 11, do: %{entry | query_results: query_results}, else: entry)
+
+      Parity.compare(run([movie_search("Dune", [try])], history: history)).report
+    end
+
+    test "names the history's count as the rows parsed before Prowlarr's filters, apart from the rows Prowlarr returned" do
+      report = parsed_rows_report(20)
+
+      assert history_lines(report, "Alpha (#1)") == [
+               "history: Alpha (#1) 1 queries, 20 rows parsed before Prowlarr's filters"
+             ]
+
+      assert indexer_lines(report, "Alpha (#1)") == [
+               "Alpha (#1): covered, Prowlarr 0 rows, Native 1 row"
+             ]
+
+      assert history_lines(report, "Bravo (#2)") == [
+               "history: Bravo (#2) 1 queries, 2 rows parsed before Prowlarr's filters"
+             ]
+    end
+
+    test "a count of one reads 1 row parsed" do
+      report = parsed_rows_report(1)
+
+      assert history_lines(report, "Alpha (#1)") == [
+               "history: Alpha (#1) 1 queries, 1 row parsed before Prowlarr's filters"
              ]
     end
   end

@@ -23,6 +23,16 @@ defmodule Cinder.Indexers.Parity.Text do
   where both have the same rows. An indexer with another status, and a try whose calls do not
   pair up, print no count.
 
+  A try's history line (#1947) prints, for an indexer with at least one of the run's history
+  entries in the try's Prowlarr window, how many there are and the sum of their `query_results`.
+  Prowlarr writes an entry for each page it parsed, and for some failed requests one more whose
+  `query_results` is 0. A page's `query_results` counts the rows its parser returned, before the
+  filters Prowlarr runs on the indexer's rows after the last page, such as a Cardigann
+  definition's `andmatch` and the search's category filter (`HistoryService`,
+  `HttpIndexerBase.FetchReleases` and `FetchPage`, `Cardigann.CleanupReleases` and
+  `ReleaseSearchService.DispatchIndexer` at `b0b5774`). So the sum can count rows Prowlarr never
+  returned to Cinder: it reads `M rows parsed before Prowlarr's filters`.
+
   A link check that did not run and carries a reason (#1954) prints it after `not_run`, in fixed
   words and closed tags: no Native row of the indexer in any search's first try, the pick over
   its own first-try rows in each search that held one, by the search's index (`#0 no_match`),
@@ -197,7 +207,8 @@ defmodule Cinder.Indexers.Parity.Text do
     history =
       for {cid, {count, results}} <- Enum.sort(try.history_counts),
           count > 0,
-          do: "      history: #{name(ctx, cid)} #{count} queries, #{results} results"
+          do:
+            "      history: #{name(ctx, cid)} #{count} queries, #{count(results, "row")} parsed before Prowlarr's filters"
 
     statuses =
       for {cid, st} <- Enum.sort(try.statuses),

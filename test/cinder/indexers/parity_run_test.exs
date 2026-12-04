@@ -694,7 +694,10 @@ defmodule Cinder.Indexers.ParityRunTest do
     lines = String.split(report, "\n")
     name = "#{indexer.name} (##{indexer.id})"
     assert "  #{name} season: covered" in lines, report
-    assert "        history: #{name} 1 queries, 1 results" in lines, report
+
+    assert "        history: #{name} 1 queries, 1 row parsed before Prowlarr's filters" in lines,
+           report
+
     assert "  #{name}: matching rows found, link check passed" in lines, report
     refute report =~ "prowlarr_not_asked"
   end
