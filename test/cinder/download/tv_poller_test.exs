@@ -2232,7 +2232,9 @@ defmodule Cinder.Download.TvPollerTest do
 
     stub(Cinder.Acquisition.IndexerMock, :search_tv, fn 99, "Show", 1 -> {:ok, []} end)
 
-    expect(Cinder.Acquisition.IndexerMock, :search_tv_query, 2, fn
+    # Season 1 is the series' only regular season, so the context derives an `absolute` mapping
+    # per episode and the planner adds the earliest wanted episode's bare number (#1953).
+    expect(Cinder.Acquisition.IndexerMock, :search_tv_query, 3, fn
       "Show", categories: [5070] ->
         {:ok,
          [
@@ -2246,6 +2248,9 @@ defmodule Cinder.Download.TvPollerTest do
 
       "Show S01E01", categories: [5070] ->
         {:ok, []}
+
+      "Show 1", categories: [5070] ->
+        {:ok, []}
     end)
 
     expect(Cinder.Download.ClientMock, :add, fn release, _opts ->
@@ -2257,6 +2262,8 @@ defmodule Cinder.Download.TvPollerTest do
     assert %Episode{grab_id: grab_id, search_attempts: 0} = Repo.get!(Episode, wanted.id)
     assert grab_id
     assert %Grab{release_policy_snapshot: %{"version" => 1}} = Repo.get!(Grab, grab_id)
+    # This module sets no `verify_on_exit!`, so the call count is checked here.
+    verify!(Cinder.Acquisition.IndexerMock)
   end
 
   test "Auto Japanese animation does not fall back when Standard search errors" do

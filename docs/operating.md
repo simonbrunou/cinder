@@ -730,9 +730,13 @@ how Jellyfin/Plex see it changes — only how Cinder searches for and verifies i
 
 Once a title is Anime, release search understands native/romaji/licensed title aliases and
 absolute/scene episode numbering, so a release like `One Piece 1122v2` resolves to the right episode
-without any TMDB season/episode math. **Specials (Season 0) grab only when explicitly classified:**
-a story-special or recap episode that's also monitored is searched and grabbed like any other
-episode; an unclassified special or a pure extra never is.
+without any TMDB season/episode math. Absolute numbers come from the series' TMDB absolute episode
+group. When Cinder holds none for a series, it reads a release such as `Cowboy Bebop - 05`, the
+series' title and a bare number, as season 1 episode 5, but only when season 1 is the series' one
+season besides specials.
+**Specials (Season 0) grab only when explicitly classified:** a story-special or recap episode
+that's also monitored is searched and grabbed like any other episode; an unclassified special or a
+pure extra never is.
 
 ### "Needs mapping" (TV only)
 

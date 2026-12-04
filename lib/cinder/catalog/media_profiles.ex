@@ -287,9 +287,11 @@ defmodule Cinder.Catalog.MediaProfiles do
   end
 
   @doc """
-  The series' episode coordinate mappings, as `anime_series_acquisition_context/1` lists them: a
-  canonical standard mapping for each episode, then every persisted coordinate. A standard
-  season's numbering bridge reads them (`Cinder.Catalog.EpisodeSearch.season_acquisition_context/2`).
+  The series' episode coordinate mappings: a canonical standard mapping for each episode, then
+  every persisted coordinate. `anime_series_acquisition_context/1` lists these, plus the
+  `absolute` mappings it derives for a series whose one regular season is season 1 and that holds
+  no `absolute` mapping (#1953), which this leaves out. A standard season's numbering bridge
+  reads them (`Cinder.Catalog.EpisodeSearch.season_acquisition_context/2`).
   """
   def acquisition_mappings(%Series{id: series_id}) when not is_nil(series_id) do
     series = Repo.get!(Series, series_id)
@@ -300,9 +302,11 @@ defmodule Cinder.Catalog.MediaProfiles do
   end
 
   defp build_anime_series_acquisition_context(series) do
+    series = Repo.preload(series, seasons: :episodes)
     episodes = acquisition_episodes(series)
     aliases = acquisition_aliases(series)
     mappings = coordinate_mappings(series, episodes)
+    mappings = mappings ++ single_season_absolute_mappings(series, episodes, mappings)
 
     %{
       kind: :series,
@@ -347,6 +351,37 @@ defmodule Cinder.Catalog.MediaProfiles do
       precedence: :manual,
       episode_ids: [episode.id],
       evidence: %{"kind" => "canonical_standard"}
+    }
+  end
+
+  # #1953: when the series' only regular season (season 0 holds specials) is season 1, absolute
+  # number N and S01EN name the same episode, so a series with no `absolute` mapping of its own
+  # (from any source) gets one per season 1 episode, built here and never persisted. Across two
+  # or more regular seasons the running count depends on how TMDB splits them, so it derives
+  # nothing. The season rows decide, so a season with no episode rows yet counts too.
+  defp single_season_absolute_mappings(series, episodes, mappings) do
+    regular_seasons =
+      for %{season_number: number} <- series.seasons, number > 0, uniq: true, do: number
+
+    if regular_seasons == [1] and
+         not Enum.any?(mappings, &(&1.identity.scheme == "absolute")) do
+      for %{season_number: 1} = episode <- episodes, do: single_season_absolute_mapping(episode)
+    else
+      []
+    end
+  end
+
+  defp single_season_absolute_mapping(episode) do
+    %{
+      identity: %{
+        source: "cinder",
+        scheme: "absolute",
+        namespace: "single_season",
+        canonical_value: Integer.to_string(episode.episode_number)
+      },
+      precedence: :inferred,
+      episode_ids: [episode.id],
+      evidence: %{"kind" => "single_season_absolute"}
     }
   end
 
