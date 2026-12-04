@@ -61,7 +61,11 @@ defmodule Cinder.Indexers.ParityRun do
   5. Reads each indexer's kinds and whether its TV search takes a TVDB id
      (`Cinder.Indexers.ParityRun.IndexerSet.caps/3`), runs its link check
      (`Cinder.Indexers.ParityRun.LinkCheck`), then reads Prowlarr's history over the run and
-     compares. Each indexer first waits for its spacing, the deadline at most.
+     compares. Each indexer first waits for its spacing, the deadline at most. A stopped
+     indexer, and every indexer whose turn comes once the deadline has passed, gets no link
+     check, and `IndexerSet.local_caps/2` in place of `caps/3` (#1939): a Cardigann indexer
+     whose running copy runs gets its kinds and TVDB answer from that copy, with no request;
+     any other indexer, and a copy that does not run, keeps every kind and no TVDB answer.
   6. Runs each search the engine lists in `retry` once more, through both sides, once
      `retry_spacing_s` has passed since its first try ended, reads the history again and
      compares the two tries. A stop in a retry makes the indexer inconclusive from that search
@@ -589,9 +593,11 @@ defmodule Cinder.Indexers.ParityRun do
   # --- the engine's input ---
 
   # Each indexer's kinds, `tvdb_search` and link check, read once after the first tries. A
-  # stopped indexer, or any once the deadline has passed, is sent nothing more: it keeps every
-  # kind, its `tvdb_search` is nil and its link check is not run, which names the stop and its
-  # reason, or else the deadline (#1954).
+  # stopped indexer, or any whose turn comes once the deadline has passed, is sent nothing more:
+  # its link check is not run, which names the stop and its reason, or else the deadline (#1954).
+  # A Cardigann one whose running copy runs gets the kinds and `tvdb_search` that copy holds, a
+  # read that sends no request (#1939); any other, and a Cardigann one whose copy does not run,
+  # keeps every kind, and its `tvdb_search` is nil (`IndexerSet.local_caps/2`).
   #
   # Each indexer first waits for its spacing, the deadline at most ("Spacing" in the moduledoc),
   # and its spacing starts again when these reads sent it a request.
@@ -609,7 +615,7 @@ defmodule Cinder.Indexers.ParityRun do
              LinkCheck.check(indexer, searches, ctx.budget, fetch_opts)}
 
           reason ->
-            {IndexerSet.unread(Corpus.kinds()), {:not_run, reason}}
+            {IndexerSet.local_caps(indexer, Corpus.kinds()), {:not_run, reason}}
         end
 
       sent = if Budget.spent(ctx.budget, indexer.id) > spent, do: [indexer.id], else: []

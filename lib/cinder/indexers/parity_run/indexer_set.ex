@@ -147,26 +147,19 @@ defmodule Cinder.Indexers.ParityRun.IndexerSet do
   caps, when the running copy does not run, or when a Newznab or Torznab indexer's stored caps
   row is no longer usable when read again after the plans: that read fetches nothing. `context`
   is the adapter context of `t:Cinder.Acquisition.Indexer.context/0`, the run's budget
-  included.
+  included; a Cardigann indexer's read ignores it and sends no request.
+
+  The run's step 5 calls this only for an indexer it still sends requests when the indexer's
+  turn comes. A stopped indexer, and every indexer whose turn comes once the deadline has
+  passed, gets `local_caps/2` instead, which reads only the caps of a Cardigann indexer whose
+  running copy runs (#1939).
   """
   @spec caps(ConfiguredIndexer.t(), [atom()], map()) :: %{
           kinds: [atom()],
           tvdb_search: boolean() | nil
         }
-  def caps(%ConfiguredIndexer{type: :cardigann} = indexer, kinds, _context) do
-    case Cardigann.copy(indexer) do
-      {:ok, copy} ->
-        planner = fn query -> Query.plan(copy.definition, copy.config, query, Native.now()) end
-
-        %{
-          kinds: Enum.filter(kinds, &takes?(&1, planner)),
-          tvdb_search: Query.mode?(copy.definition, "tv-search", "tvdbid")
-        }
-
-      {:not_supported, _feature} ->
-        unread(kinds)
-    end
-  end
+  def caps(%ConfiguredIndexer{type: :cardigann} = indexer, kinds, _context),
+    do: cardigann_caps(indexer, kinds)
 
   def caps(%ConfiguredIndexer{type: type} = indexer, kinds, context)
       when type in [:newznab, :torznab] do
@@ -261,9 +254,40 @@ defmodule Cinder.Indexers.ParityRun.IndexerSet do
 
   defp stored_caps(indexer), do: IndexerCaps.read(indexer, fn -> {:error, :not_stored} end)
 
+  @doc """
+  What the run reads of `indexer`'s caps once it sends the indexer nothing more, after a stop or
+  past the deadline (#1939). For a Cardigann indexer it is `caps/3`'s answer, read with no
+  request: the kinds and `tvdb_search` of its running copy, or `unread/1` when that copy does
+  not run. Every other type gets `unread/1`, since its caps read can fetch.
+  """
+  @spec local_caps(ConfiguredIndexer.t(), [atom()]) :: %{
+          kinds: [atom()],
+          tvdb_search: boolean() | nil
+        }
+  def local_caps(%ConfiguredIndexer{type: :cardigann} = indexer, kinds),
+    do: cardigann_caps(indexer, kinds)
+
+  def local_caps(%ConfiguredIndexer{}, kinds), do: unread(kinds)
+
   @doc "The answer of `caps/3` for an indexer whose caps the run did not read."
   @spec unread([atom()]) :: %{kinds: [atom()], tvdb_search: nil}
   def unread(kinds), do: %{kinds: kinds, tvdb_search: nil}
+
+  # The running copy holds a Cardigann indexer's caps, so this read sends no request.
+  defp cardigann_caps(indexer, kinds) do
+    case Cardigann.copy(indexer) do
+      {:ok, copy} ->
+        planner = fn query -> Query.plan(copy.definition, copy.config, query, Native.now()) end
+
+        %{
+          kinds: Enum.filter(kinds, &takes?(&1, planner)),
+          tvdb_search: Query.mode?(copy.definition, "tv-search", "tvdbid")
+        }
+
+      {:not_supported, _feature} ->
+        unread(kinds)
+    end
+  end
 
   # The caps row the plans above read or stored; a fetch here would spend the budget again.
   defp newznab_tvdbid?(indexer) do

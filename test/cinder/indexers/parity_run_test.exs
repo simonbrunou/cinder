@@ -699,6 +699,164 @@ defmodule Cinder.Indexers.ParityRunTest do
     refute report =~ "prowlarr_not_asked"
   end
 
+  # --- the caps of a Cardigann indexer the run sends nothing more (#1939) ---
+
+  # The Torrent9-shaped indexer of the test above, a season of The Office it finds alike on both
+  # sides, and Inception, whose Native search `movie_answer` answers. Prowlarr skips the
+  # `{TvdbId:..}` search as above, and answers a movie search with no row.
+  defp office_t9_world(history, statuses, movie_answer) do
+    [indexer] =
+      Cinder.CardigannFixtures.setup!(
+        [{"t9.yml", Cinder.CardigannFixtures.torrent9_like()}],
+        [{"t9.yml", Cinder.CardigannFixtures.torrent9_base(), %{}}]
+      )
+
+    indexer = link!(indexer, 7)
+    series = series_fixture(%{title: "The Office", year: nil, tvdb_id: 73_244})
+    season = season_fixture(series, %{season_number: 1})
+    episode_fixture(season, %{episode_number: 1})
+    episode_fixture(season, %{episode_number: 2})
+    inception()
+
+    Cinder.CardigannFixtures.route(%{
+      "t9.test" => fn conn, _query ->
+        cond do
+          String.starts_with?(conn.request_path, "/torrent/") ->
+            Cinder.CardigannFixtures.torrent9_details(link: @magnet)
+
+          conn.request_path =~ "Inception" ->
+            movie_answer
+
+          true ->
+            Cinder.CardigannFixtures.torrent9_page([
+              %{title: @office, href: "/torrent/1", size: "1 GB", icon: "tv", date: "01/01/2025"}
+            ])
+        end
+      end
+    })
+
+    id_search? = &String.starts_with?(&1["query"], "{TvdbId:")
+    tv_search? = &(&1["type"] == "tvsearch")
+
+    row = %{
+      "title" => @office,
+      "size" => 1_073_741_824,
+      "magnetUrl" => @magnet,
+      "protocol" => "torrent",
+      "indexerId" => 7,
+      "indexer" => "t9",
+      "publishDate" => "2026-11-25T10:30:00Z",
+      "categories" => [%{"id" => 5000}]
+    }
+
+    prowlarr_search(
+      history,
+      fn params, _ids ->
+        if tv_search?.(params) and not id_search?.(params), do: [row], else: []
+      end,
+      fn params, _id -> not id_search?.(params) end
+    )
+
+    prowlarr_api(history, statuses)
+    indexer
+  end
+
+  defp t9_run!(opts) do
+    run!(
+      Keyword.merge(
+        [
+          counts: %{season: 1, movie_title: 1},
+          fetch_opts: [
+            plug: {Req.Test, Cinder.CardigannStub},
+            resolver: fn _host -> {:ok, [@public_address]} end
+          ]
+        ],
+        opts
+      )
+    )
+  end
+
+  # The run searches the season, then the movie (seed 1: Native first, then Prowlarr first).
+  # Native's movie search answers 429, which stops the indexer after its season was covered.
+  # Before #1939 the stopped indexer kept every kind and `tvdb_search: nil`, so the engine
+  # expected the `{TvdbId:..}` entry Prowlarr never writes, and the season read
+  # `uncovered (prowlarr_not_asked)`.
+  test "a Cardigann indexer a 429 stopped gets its copy's caps with no request: its season search reads covered",
+       %{history: history, statuses: statuses} do
+    indexer = office_t9_world(history, statuses, {429, "Too Many Requests"})
+
+    report = t9_run!(indexers: [indexer.id])
+
+    assert_received {:result, :ok}
+    assert_copy_caps(report, indexer, "inconclusive rate_limited")
+
+    link_line = "  #{indexer.name} (##{indexer.id}) link check: not_run (stopped rate_limited)"
+    assert link_line in String.split(report, "\n"), report
+
+    # Native's season page and its refused movie page, and Prowlarr's three requests: the caps
+    # read after the stop sent and spent nothing.
+    assert Enum.map(Cinder.CardigannFixtures.requests(), &elem(&1, 1)) ==
+             ["/search/The-Office-season-1.html", "/search/Inception-2010.html"]
+
+    assert report =~ "Requests spent: #{indexer.name} (##{indexer.id}) 5\n"
+  end
+
+  # One season search. Its second side sleeps 4.1 s, past the 4 s deadline, so step 5 reads the
+  # indexer, which no stop holds, once the deadline has passed. The 4 s are headroom for the run
+  # to reach the search's first side.
+  test "a Cardigann indexer read past the deadline gets its copy's caps with no request: its season search reads covered",
+       %{history: history, statuses: statuses} do
+    indexer = office_t9_world(history, statuses, Cinder.CardigannFixtures.torrent9_page([]))
+    calls = start_supervised!({Agent, fn -> 0 end}, id: :calls)
+
+    slow = fn kind, target, opts, source ->
+      pick = Picks.run(kind, target, opts, source)
+      if Agent.get_and_update(calls, &{&1 + 1, &1 + 1}) == 2, do: Process.sleep(4_100)
+      pick
+    end
+
+    report =
+      t9_run!(indexers: [indexer.id], counts: %{season: 1}, deadline_s: 4, picks: slow)
+
+    assert_received {:result, :ok}
+    assert_copy_caps(report, indexer, "uncovered no_search")
+
+    link_line = "  #{indexer.name} (##{indexer.id}) link check: not_run (deadline passed)"
+    assert link_line in String.split(report, "\n"), report
+
+    assert Enum.map(Cinder.CardigannFixtures.requests(), &elem(&1, 1)) ==
+             ["/search/The-Office-season-1.html"]
+
+    # Native's season page and Prowlarr's two TV requests.
+    assert report =~ "Requests spent: #{indexer.name} (##{indexer.id}) 3\n"
+  end
+
+  # The engine got the copy's caps: `tvdb_search: false`, so the season reads covered on the
+  # free-text entry alone, and the kinds `IndexerSet.caps/3` reads from it, so no cell opens for
+  # `movie_imdb`, `ebook` or `audiobook`. Every kind and `tvdb_search: nil` read
+  # `season: uncovered prowlarr_not_asked`, with a `no_search` cell for each of those three, and
+  # the indexer read "has no search where both sides returned matching rows".
+  defp assert_copy_caps(report, indexer, movie_status) do
+    name = "#{indexer.name} (##{indexer.id})"
+
+    cells =
+      report
+      |> String.split("\n")
+      |> Enum.drop_while(&(&1 != "Cells:"))
+      |> Enum.drop(1)
+      |> Enum.take_while(&(&1 != ""))
+
+    assert cells == [
+             "  #{name} anime_episodes: uncovered no_search",
+             "  #{name} movie_title: #{movie_status}",
+             "  #{name} season: covered",
+             "  #{name} season_zero: uncovered no_search"
+           ],
+           report
+
+    refute report =~ "has no search where both sides returned matching rows", report
+  end
+
   # --- the seed ---
 
   test "the same seed draws the same corpus and side order, another seed another order" do
@@ -2009,6 +2167,54 @@ defmodule Cinder.Indexers.ParityRunTest do
       assert %{tvdb_search: false} = IndexerSet.caps(t9, Corpus.kinds(), %{})
       assert %{tvdb_search: true} = IndexerSet.caps(t9_id, Corpus.kinds(), %{})
       assert %{tvdb_search: false} = IndexerSet.caps(t9_no_tv, Corpus.kinds(), %{})
+    end
+
+    # #1939: the caps the run reads of an indexer it sends nothing more.
+    test "local_caps reads a running Cardigann copy's caps, and leaves a copy that does not run and a Newznab indexer unread, with no request" do
+      [t9] =
+        Cinder.CardigannFixtures.setup!(
+          [{"t9.yml", Cinder.CardigannFixtures.torrent9_like()}],
+          [{"t9.yml", Cinder.CardigannFixtures.torrent9_base(), %{}}]
+        )
+
+      assert IndexerSet.local_caps(t9, Corpus.kinds()) == IndexerSet.caps(t9, Corpus.kinds(), %{})
+
+      assert IndexerSet.local_caps(t9, Corpus.kinds()) == %{
+               kinds: [:movie_title, :season, :season_zero, :anime_episodes],
+               tvdb_search: false
+             }
+
+      # A copy that does not run: the configured file is not the one the pin holds.
+      switched = %{t9 | definition: "other.yml"}
+      assert IndexerSet.local_caps(switched, Corpus.kinds()) == IndexerSet.unread(Corpus.kinds())
+      refute_received {:cardigann_request, _host, _path, _query, _headers}
+
+      # A Newznab indexer with a usable stored caps row whose TV search lacks tvdbid: its caps
+      # stay unread, and nothing is fetched.
+      nzb = indexer!(:newznab, "nzb.example")
+
+      route(%{
+        "nzb.example" => fn _conn, _query ->
+          caps(
+            modes: %{"tv-search" => ~s(available="yes" supportedParams="q,season,ep")},
+            categories: [5000, 5040]
+          )
+        end
+      })
+
+      budget = Budget.new([nzb.id], 10)
+
+      context = %{
+        deadline_at: System.monotonic_time(:millisecond) + 5_000,
+        budget: fn -> Budget.take(budget, nzb.id) end
+      }
+
+      assert %{tvdb_search: false} = IndexerSet.caps(nzb, Corpus.kinds(), context)
+      assert_received {:newznab_request, "nzb.example", %{"t" => "caps"}}
+      refute_received {:newznab_request, _host, _query}
+      assert IndexerSet.local_caps(nzb, Corpus.kinds()) == IndexerSet.unread(Corpus.kinds())
+      refute_received {:newznab_request, _host, _query}
+      assert Budget.spent(budget, nzb.id) == 1
     end
 
     test "a Cardigann grab charges the budget per page request and sends nothing it refuses" do
