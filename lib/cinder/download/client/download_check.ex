@@ -49,8 +49,10 @@ defmodule Cinder.Download.Client.DownloadCheck do
      sorted below, the first row that matches winning. "Trusted" means every hop stayed on the
      source origin (`Fetch`'s `:trusted`); `tag` is the fetch's `error_tag`. The status reads
      before the body: a 401 or a 429 is sorted by its status, and a 404 or a 410 keeps its status
-     whatever its body says. A body over the parser's 4 MiB reaches it as none, so only its status
-     sorts it: a trusted 429 that large is a limit even when it says the indexer is disabled.
+     whatever its body says. A body over the parser's 4 MiB, after step 1, reaches it as its first
+     4 MiB (#1767), and the answer is sorted below as one with that cut for its body: an `<error>`
+     element followed by blank space to the cut reads as that error, and a cut that does not
+     parse as any other body that does not parse.
 
   | Answer | Trusted | From another host |
   |---|---|---|
@@ -120,10 +122,10 @@ defmodule Cinder.Download.Client.DownloadCheck do
 
   @doc """
   `check/2`'s answer, beside the class `NewznabAnswer.classify/4` gave the answer the check
-  sorted, its stated wait included, or nil when the check read none: a magnet, a fetch error, a
-  body that inflates past `max_bytes`, a recognised file, an NZB cut short, a login sign, or an
-  answer the parser reads as an RSS document. The class is the parser's own, whatever host sent
-  the answer.
+  sorted, a body over 4 MiB as its first 4 MiB, its stated wait included, or nil when the check
+  read none: a magnet, a fetch error, a body that inflates past `max_bytes`, a recognised file,
+  an NZB cut short, a login sign, or an answer the parser reads as an RSS document. The class is
+  the parser's own, whatever host sent the answer.
   `Cinder.Acquisition.Indexer.Newznab` reads a disabled-till wait from it for Native's backoff
   state (#1659).
   """
@@ -374,11 +376,11 @@ defmodule Cinder.Download.Client.DownloadCheck do
   defp login_form?(body, _login_ms), do: password_input?(body)
 
   # The answer parser refuses a body over its own 4 MiB as `:too_large` before it reads the
-  # status, so such a body reaches it as none and the status still sorts the answer.
+  # status, so a longer body reaches it as its first 4 MiB (#1767): an `<error>` element followed
+  # by blank space to the cut reads as that error.
   defp classify(%{status: status, headers: headers, body: body}, now) do
-    body =
-      if is_binary(body) and byte_size(body) > Indexer.max_response_bytes(), do: nil, else: body
-
+    max = Indexer.max_response_bytes()
+    body = if is_binary(body) and byte_size(body) > max, do: binary_part(body, 0, max), else: body
     NewznabAnswer.classify(status, headers, body, now)
   end
 

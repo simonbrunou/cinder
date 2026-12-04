@@ -61,6 +61,12 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
     do:
       ~s(<?xml version="1.0" encoding="UTF-8"?>\n<error code="#{code}" description="#{description}"/>)
 
+  # The answer parser's 4 MiB, `Indexer.max_response_bytes/0`.
+  @cut 4 * 1024 * 1024
+
+  # `body` followed by 4 MiB of blank space, so the whole is past the parser's 4 MiB.
+  defp padded(body), do: body <> :binary.copy(" ", @cut)
+
   defp from_source(status, body, headers \\ []),
     do: serve(%{"/getnzb/1" => answer(status, body, headers)})
 
@@ -585,18 +591,18 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       assert fetch(@link, max_bytes: 5 * 1024 * 1024) == {:error, :indexer_auth_failed}
     end
 
-    # The status reads before the body, and the answer parser reads no body past its 4 MiB, so
-    # such a body on a 200 is no file.
-    test "a Newznab error 100 on a 503 is :indexer_auth_failed, on a 404 or a 410 or past 4 MiB it is not" do
+    # The status reads before the body, so a 404 or a 410 keeps its status. A body past the
+    # answer parser's 4 MiB is sorted by its first 4 MiB, where blank space follows the element.
+    test "a Newznab error 100 is :indexer_auth_failed on a 503 and past 4 MiB, on a 404 or a 410 it is not" do
       body = error_body(100, "Incorrect user credentials")
-      oversize = body <> :binary.copy(" ", 4 * 1024 * 1024)
+      oversize = padded(body)
 
       for {status, body, reason} <- [
             {503, body, :indexer_auth_failed},
             {404, body, {:nzb_fetch_status, 404}},
             {410, body, {:nzb_fetch_status, 410}},
-            {503, oversize, {:nzb_fetch_status, 503}},
-            {200, oversize, :bad_download_file}
+            {503, oversize, :indexer_auth_failed},
+            {200, oversize, :indexer_auth_failed}
           ] do
         from_source(status, body)
         result = fetch(@link, max_bytes: 5 * 1024 * 1024)
@@ -788,29 +794,35 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       assert fetch() == {:error, {:nzb_fetch_status, 429}}
     end
 
-    # The parser reads no body past its 4 MiB, so the status alone sorts the answer.
-    test "HTTP 429 past the answer parser's 4 MiB is a limit, whatever its body says" do
+    # A body past the answer parser's 4 MiB is sorted by its first 4 MiB, which hold the whole
+    # `<error>` element and blank space.
+    test "HTTP 429 past the answer parser's 4 MiB that says Indexer is disabled till is :indexer_disabled" do
       body = error_body(429, "Indexer is disabled till 11/26/2026 06:00:00")
-      from_source(429, body <> :binary.copy(" ", 4 * 1024 * 1024))
-      assert {:error, {:indexer_limit, _until}} = fetch(@link, max_bytes: 5 * 1024 * 1024)
+      from_source(429, padded(body))
+      assert fetch(@link, max_bytes: 5 * 1024 * 1024) == {:error, :indexer_disabled}
     end
 
-    test "a Newznab limit error on a 503 is a limit, on a 401, a 404, a 410 or past 4 MiB it is not" do
+    # The status reads before the body, so a 401, a 404 or a 410 keeps its own reason. A body
+    # past the answer parser's 4 MiB is sorted by its first 4 MiB.
+    test "a Newznab limit error on a 503 is a limit, past 4 MiB too, on a 401, a 404 or a 410 it is not" do
       body = error_body(500, "Request limit reached")
 
       for {status, body, reason} <- [
             {401, body, :indexer_auth_failed},
             {404, body, {:nzb_fetch_status, 404}},
-            {410, body, {:nzb_fetch_status, 410}},
-            {503, body <> :binary.copy(" ", 4 * 1024 * 1024), {:nzb_fetch_status, 503}}
+            {410, body, {:nzb_fetch_status, 410}}
           ] do
         from_source(status, body)
         result = fetch(@link, max_bytes: 5 * 1024 * 1024)
         assert {status, byte_size(body), result} == {status, byte_size(body), {:error, reason}}
       end
 
-      from_source(503, body)
-      assert {:error, {:indexer_limit, _until}} = fetch()
+      for body <- [body, padded(body)] do
+        from_source(503, body)
+        result = fetch(@link, max_bytes: 5 * 1024 * 1024, now: @now)
+        limit = {:error, {:indexer_limit, DateTime.add(@now, 3600)}}
+        assert {byte_size(body), result} == {byte_size(body), limit}
+      end
     end
   end
 
@@ -863,6 +875,116 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
         from_source(status, error_body(100, "Incorrect user credentials"))
         assert {status, fetch()} == {status, {:error, {:nzb_fetch_status, status}}}
       end
+    end
+  end
+
+  # The answer parser reads at most 4 MiB, so the check hands it a longer body's first 4 MiB
+  # (#1767). After blank space, what follows the cut never reaches the parser.
+  describe "a body past the answer parser's 4 MiB" do
+    @big 5 * 1024 * 1024
+
+    test "errors 900, 500 and 501 are indexer errors, and from another host keep their 200" do
+      for code <- [900, 500, 501] do
+        body = padded(error_body(code, "Internal error"))
+
+        from_source(200, body)
+        assert {code, fetch(@link, max_bytes: @big)} == {code, {:error, {:indexer_error, code}}}
+
+        from_other_host(200, body)
+        assert {code, fetch(@link, max_bytes: @big)} == {code, {:error, {:nzb_fetch_status, 200}}}
+      end
+    end
+
+    test "a trusted error 910 on a 200 is :indexer_auth_failed, a limit error 500 a limit" do
+      from_source(200, padded(error_body(910, "API disabled")))
+      assert fetch(@link, max_bytes: @big) == {:error, :indexer_auth_failed}
+
+      from_source(200, padded(error_body(500, "Request limit reached")))
+
+      assert fetch(@link, max_bytes: @big, now: @now) ==
+               {:error, {:indexer_limit, DateTime.add(@now, 3600)}}
+    end
+
+    # The body is built past 4 MiB, and the first assertion checks that its compressed form is not.
+    test "a gzip-compressed error 100 is cut after it is inflated" do
+      body = :zlib.gzip(padded(error_body(100, "Incorrect user credentials")))
+      assert byte_size(body) < @cut
+
+      from_source(200, body)
+      assert fetch(@link, max_bytes: @big) == {:error, :indexer_auth_failed}
+    end
+
+    test "an error 100 from another host, or a trusted error 300, on a 200 is no file" do
+      from_other_host(200, padded(error_body(100, "Incorrect user credentials")))
+      assert fetch(@link, max_bytes: @big) == {:error, :bad_download_file}
+
+      from_source(200, padded(error_body(300, "No such item")))
+      assert fetch(@link, max_bytes: @big) == {:error, :bad_download_file}
+    end
+
+    test "a cut that does not parse is sorted as an unread body" do
+      error = error_body(100, "Incorrect user credentials")
+      spaces = :binary.copy(" ", @cut)
+
+      for body <- [
+            error <> " junk" <> spaces,
+            ~s(<error code="100" description="x") <> spaces <> "/>",
+            ~s(<!DOCTYPE error>) <> padded(error)
+          ] do
+        from_source(200, body)
+
+        assert {byte_size(body), fetch(@link, max_bytes: @big)} ==
+                 {byte_size(body), {:error, :bad_download_file}}
+      end
+    end
+
+    test "an RSS document is :bad_download_file and an HTML page :challenge_page" do
+      from_source(200, padded("<rss><channel></channel></rss>"))
+      assert fetch(@link, max_bytes: @big) == {:error, :bad_download_file}
+
+      from_source(200, padded("<!doctype html><html><body>Checking your browser</body></html>"))
+      assert fetch(@link, max_bytes: @big) == {:error, :challenge_page}
+    end
+
+    test "the answer parser never reads what follows blank space to the cut" do
+      error = error_body(100, "Incorrect user credentials")
+
+      for tail <- ["<rss>junk", "<!DOCTYPE error>", "<error code=\"300\"/>"] do
+        from_source(200, padded(error) <> tail)
+        assert {tail, fetch(@link, max_bytes: @big)} == {tail, {:error, :indexer_auth_failed}}
+      end
+    end
+
+    # The first body's 4,194,304th byte is the last blank space before `junk`, the second's is
+    # `x`. A cut one byte longer reads the first's `j`, one byte shorter drops the second's `x`.
+    test "the cut is the body's first 4,194,304 bytes" do
+      error = error_body(100, "Incorrect user credentials")
+      exact = error <> :binary.copy(" ", @cut - byte_size(error))
+      assert byte_size(exact) == @cut
+
+      from_source(200, exact <> "junk")
+      assert fetch(@link, max_bytes: @big) == {:error, :indexer_auth_failed}
+
+      from_source(200, binary_part(exact, 0, @cut - 1) <> "x" <> "junk")
+      assert fetch(@link, max_bytes: @big) == {:error, :bad_download_file}
+    end
+
+    test "the class beside the reason is the cut's" do
+      body = padded(error_body(429, "Indexer is disabled till 11/26/2026 06:00:00"))
+
+      answer = %{
+        status: 429,
+        headers: %{},
+        body: body,
+        url: URI.parse(@link),
+        trusted: true,
+        login_redirect: false
+      }
+
+      opts = [max_bytes: @big, error_tag: :nzb_fetch_status, now: @now]
+
+      assert DownloadCheck.check_classified({:ok, answer}, opts) ==
+               {{:error, :indexer_disabled}, {:disabled_till, nil}}
     end
   end
 

@@ -467,6 +467,27 @@ defmodule Cinder.Acquisition.IndexerSource.NativeFetchTest do
       assert %{backoff: :none, backoff_until: nil} = status(indexer)
     end
 
+    # The check reads a body past the answer parser's 4 MiB by its first 4 MiB (#1767), which
+    # hold the whole `<error>` element, so the class it records carries the stated wait.
+    test "Prowlarr's 429 \"Indexer is disabled till\" past 4 MiB starts a failure backoff ending at its Retry-After" do
+      indexer = indexer!(:newznab, "prowlarr.example", %{base_url: "https://prowlarr.example"})
+
+      body =
+        error(429, "Indexer is disabled till 2026-11-26 12:00:00 due to recent failures") <>
+          :binary.copy(" ", 4 * 1024 * 1024)
+
+      link_answers(fn _conn -> {429, [{"retry-after", "900"}], body} end)
+      now = DateTime.utc_now(:second)
+
+      assert {:error, :indexer_disabled} =
+               fetch(indexer, "https://prowlarr.example/1/download", max_bytes: 5 * 1024 * 1024)
+
+      assert %{backoff: :failure, backoff_until: until, last_failure: :http_status} =
+               status(indexer)
+
+      assert DateTime.diff(until, now) in 900..901
+    end
+
     test "HTTP 503 records one failure step" do
       indexer = lan_indexer!()
       link_answers(fn _conn -> {503, "down"} end)
