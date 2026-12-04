@@ -11,7 +11,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
     match replaced. The template's own text reads as .NET replacement syntax, and each `$` in a
     value the template inserts becomes `$$` first, so the value reads as its own text. A `$` or
     `$N` written right before a value still joins with it: a written `$` before an inserted `0`
-    gives the match (#1786);
+    gives the match. #1786 kept that boundary;
   - `regexp pattern`: the first match's group 1, empty text when nothing matches;
   - `replace [from, to]`: every literal occurrence, `to` evaluated as a template;
   - `split [sep, index]`: split on the first character of `sep`, a negative index counting from
@@ -274,7 +274,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
     do: Template.render(text, env.vars, env.now, [max_bytes: max(left, 0)] ++ opts)
 
   # `$$` is .NET replacement syntax for one `$`. A `$` written right before the value can still
-  # pair with the value's first character (#1786).
+  # pair with the value's first characters: #1786 kept that boundary.
   defp escape_dollar(value), do: String.replace(value, "$", "$$")
 
   defp pick(parts, n) when n >= 0 and n < length(parts), do: {:ok, Enum.at(parts, n), 0}

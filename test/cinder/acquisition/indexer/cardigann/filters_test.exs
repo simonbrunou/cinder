@@ -182,11 +182,30 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FiltersTest do
       assert run("a", step, %{".X" => "$0"}) == {:ok, "Y"}
     end
 
-    test "re_replace still joins a $ written right before an inserted value with it (#1786)" do
-      step = [f("re_replace", ["a", "${{ .X }}"])]
-      # The written $ pairs with the first $ of the escaped $$0, so $0 then reads as the match.
-      assert run("ab", step, %{".X" => "$0"}) == {:ok, "$ab"}
-      assert run("ab", step, %{".X" => "0"}) == {:ok, "ab"}
+    test "re_replace keeps its escape boundary at both edges of an inserted value (#1786)" do
+      # #1786 kept the boundary: the whole rendered replacement reads as .NET syntax. In the
+      # first row the written $ pairs with the first $ of the escaped $$0, so $0 then reads as
+      # the match; in the next three it reads $0, $& or ${x} with the value's first characters.
+      # `$1{{ .X }}` reads as $12, a group the pattern lacks, so it stays text. A value ending in
+      # $ becomes $$, one $ before a written 0 or $0.
+      rows = [
+        {"a", "${{ .X }}", "$0", {:ok, "$ab"}},
+        {"a", "${{ .X }}", "0", {:ok, "ab"}},
+        {"a", "${{ .X }}", "&", {:ok, "ab"}},
+        {"a", "${{ .X }}", "{x}", {:error, {:not_supported, {:replacement, "${name}"}}}},
+        {"(a)", "$1{{ .X }}", "2", {:ok, "$12b"}},
+        {"a", "{{ .X }}0", "$", {:ok, "$0b"}},
+        {"a", "{{ .X }}$0", "$", {:ok, "$ab"}}
+      ]
+
+      # One comparison over the whole table, so a failure shows every row that differs.
+      results =
+        for {pattern, replacement, value, _expected} <- rows do
+          result = run("ab", [f("re_replace", [pattern, replacement])], %{".X" => value})
+          {pattern, replacement, value, result}
+        end
+
+      assert results == rows
     end
 
     test "replace and append insert a template's $ as text, with no escaping" do

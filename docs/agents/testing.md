@@ -153,8 +153,7 @@
   (PR #1789) neither the triage brief nor the first draft wrote a `$` right before an inserted
   value. A `$` written before an inserted `$0` paired with the escape's first `$`, so
   `${{ .X }}` gave `$` and the match. The cross-family Standards review found it, and narrowing
-  the claims took a fix commit, a re-check and a second fix commit. #1786 holds the open
-  decision.
+  the claims took a fix commit, a re-check and a second fix commit. #1786 kept that pairing.
 - When review finds a second bug of one kind in the same code, the fix commit adds a sweep: a test
   over every combination of the inputs the bugs differ in, as `Cinder.Books.IdentityCollisionTest`
   enumerates its folds after six review rounds found one collision each. A streaming decoder gets
