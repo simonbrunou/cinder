@@ -284,7 +284,8 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
   @doc """
   The per-indexer Test of `indexer` (#1657), which asks it whatever its backoff state holds:
 
-  1. it refetches the caps and stores them on success (`IndexerCaps.refetch/2`);
+  1. it refetches the caps (`IndexerCaps.refetch/2`), which stores them on success unless the
+     indexer was deleted meanwhile or its row holds a higher `config_version`;
   2. then it sends one `t=search` with no query terms, scoped to the type's default category,
      Movies (2000) for Newznab and TV (5000) for Torznab: `cat` lists the caps' ids it takes in
      (`Caps.categories/2`), and is left out when the caps list none. It carries `extended=1`
@@ -323,7 +324,7 @@ defmodule Cinder.Acquisition.Indexer.Newznab do
     end
   end
 
-  # The Test's caps refetch: the caps it stored, or the failure it recorded.
+  # The Test's caps refetch: the caps it fetched, or the failure it recorded.
   defp test_caps(indexer, context, record) do
     case IndexerCaps.refetch(indexer, fn -> caps_only(indexer, context) end) do
       {:ok, caps} -> {:caps, caps}

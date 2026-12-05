@@ -23,6 +23,9 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
   # A row as Native stored it before #1744: category ids with no names.
   @old_caps %{@caps | "categories" => [2000, 5000, 5070]}
 
+  # Caps a fetch under an older config_version answers, from the settings an edit replaced.
+  @stale_caps %{@caps | "limits" => %{"max" => 50, "default" => nil}}
+
   setup do
     now = ~U[2026-11-26 12:00:00Z]
     ConfigCase.put_env(Native, clock: fn -> now end)
@@ -45,6 +48,14 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
       send(test_pid, :fetched)
       answer
     end
+  end
+
+  # The row a version-2 store wrote at 12:00 holding `@caps`, still as it was.
+  defp assert_version_2_row_kept(indexer_id) do
+    assert %IndexerCaps{config_version: 2, caps: @caps, fetched_at: fetched_at} =
+             Repo.get!(IndexerCaps, indexer_id)
+
+    assert fetched_at == ~U[2026-11-26 12:00:00.000000Z]
   end
 
   test "a read with no row fetches and stores the caps as they read back", %{indexer: indexer} do
@@ -128,6 +139,43 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
     refute_received :fetched
   end
 
+  describe "a fetch under an older config_version, ending after an edit's fetch stored its row" do
+    # The indexer before and after an edit that raises its config_version, and the row the
+    # edited indexer's refetch stored at 12:00. The clock then moves to 12:05.
+    defp edited!(indexer) do
+      {:ok, edited} = Indexers.update(nil, indexer.id, indexer.lock_version, %{api_path: "/api2"})
+      assert {indexer.config_version, edited.config_version} == {1, 2}
+
+      assert IndexerCaps.refetch(edited, fetch({:ok, @caps})) == {:ok, @caps}
+      assert_received :fetched
+      ConfigCase.put_env(Native, clock: fn -> ~U[2026-11-26 12:05:00Z] end)
+      edited
+    end
+
+    defp assert_edited_row_kept(edited) do
+      assert_version_2_row_kept(edited.id)
+      assert IndexerCaps.read(edited, fetch({:ok, %{}})) == {:ok, @caps}
+      refute_received :fetched
+    end
+
+    test "a stale refetch answers its caps and leaves the newer row", %{indexer: indexer} do
+      edited = edited!(indexer)
+
+      assert IndexerCaps.refetch(indexer, fetch({:ok, @stale_caps})) == {:ok, @stale_caps}
+      assert_received :fetched
+      assert_edited_row_kept(edited)
+    end
+
+    test "a stale read finds the newer row unusable, fetches, answers and leaves it",
+         %{indexer: indexer} do
+      edited = edited!(indexer)
+
+      assert IndexerCaps.read(indexer, fetch({:ok, @stale_caps})) == {:ok, @stale_caps}
+      assert_received :fetched
+      assert_edited_row_kept(edited)
+    end
+  end
+
   describe "read/3" do
     # A slot function that tells the test it ran, runs `meanwhile` (what happens while the search
     # waits for the slot), then the function it was handed.
@@ -184,7 +232,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
     end
 
     for {label, attrs} <- [
-          {"under another config_version", quote(do: [config_version: 2])},
+          {"under an older config_version", quote(do: [config_version: 0])},
           {"7 days old", quote(do: [fetched_at: ~U[2026-11-19 12:00:00.000000Z]])},
           {"of the shape stored before #1744", quote(do: [caps: @old_caps])}
         ] do
@@ -203,6 +251,19 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCapsTest do
 
         assert fetched_at == ~U[2026-11-26 12:00:00.000000Z]
       end
+    end
+
+    test "a row under a higher config_version stored while the read waited is fetched again and kept",
+         %{indexer: indexer} do
+      ConfigCase.put_env(Native, clock: fn -> ~U[2026-11-26 13:00:00Z] end)
+      meanwhile = fn -> put_row!(indexer, config_version: 2) end
+
+      assert IndexerCaps.read(indexer, fetch({:ok, @stale_caps}), in_slot(meanwhile)) ==
+               {:ok, @stale_caps}
+
+      assert_received :in_slot
+      assert_received :fetched
+      assert_version_2_row_kept(indexer.id)
     end
 
     test "a slot that answers an error without running the read answers it and stores nothing",

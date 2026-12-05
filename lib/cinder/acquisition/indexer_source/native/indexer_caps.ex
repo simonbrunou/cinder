@@ -18,7 +18,10 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
   (#1773). A failed fetch answers its error and changes no row: after a failed `read/2` refetch
   the old row stays unusable, so the next read fetches again, and after a failed `refetch/2` a
   row still usable answers the next read. A fetch that succeeds for an indexer deleted meanwhile
-  answers its caps and stores no row.
+  answers its caps and stores no row. A fetch never replaces a row stored under a higher
+  `config_version` than the indexer it was handed (#1778): a fetch that started before an edit
+  raised the counter, and ends after a fetch under the new version stored its row, answers its
+  caps and leaves that row as it was.
 
   The clock is the `clock` of `config :cinder, Cinder.Acquisition.IndexerSource.Native`, a 0-arity
   function returning a `DateTime`, `DateTime.utc_now/0` by default.
@@ -26,6 +29,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
   use Ecto.Schema
 
   import Ecto.Changeset
+  import Ecto.Query, only: [from: 2]
 
   alias Cinder.Acquisition.Indexer.Newznab.Caps
   alias Cinder.Acquisition.IndexerSource.Native
@@ -47,7 +51,8 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
 
   @doc """
   The caps of `indexer`: its row's when the row is usable (see the moduledoc), else what `fetch`
-  answers, stored on success while the indexer still exists.
+  answers. A successful fetch is stored as `refetch/2` says: not for an indexer deleted
+  meanwhile, and not over a row under a higher `config_version`.
   """
   @spec read(ConfiguredIndexer.t(), fetch()) :: {:ok, caps()} | {:error, term()}
   def read(%ConfiguredIndexer{} = indexer, fetch) do
@@ -70,8 +75,9 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
 
   @doc """
   Fetches the caps of `indexer` with `fetch` whatever its row holds, and stores them on success
-  under the indexer's `config_version` while the indexer still exists. A failed fetch answers its
-  error and changes no row.
+  under the indexer's `config_version` while the indexer still exists, unless its row holds a
+  higher `config_version`: that row stays as it was, and the fetched caps still answer. A failed
+  fetch answers its error and changes no row.
   """
   @spec refetch(ConfiguredIndexer.t(), fetch()) :: {:ok, caps()} | {:error, term()}
   def refetch(%ConfiguredIndexer{} = indexer, fetch) do
@@ -95,16 +101,28 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCaps do
       Caps.current?(row.caps)
   end
 
+  # One upsert whose update runs only on a row under the same or a lower `config_version`: the
+  # version check and the write are one SQL statement, so no other write lands between them. On
+  # a row under a higher version SQLite skips the update, and
+  # `allow_stale: true` makes that skip an answer instead of an `Ecto.StaleEntryError`.
+  #
   # A configured indexer deleted while its caps were fetched has no row to point at: the insert
   # fails on the foreign key, and the caps fetched still answer this read. ecto_sqlite3 reports
   # that failure with no constraint name, which no `Ecto.Changeset.foreign_key_constraint/3`
   # matches, so it raises and is rescued here.
-  defp store(indexer, caps) do
+  defp store(%ConfiguredIndexer{config_version: version} = indexer, caps) do
+    fetched_at = now()
+
     %__MODULE__{configured_indexer_id: indexer.id}
-    |> change(config_version: indexer.config_version, caps: caps, fetched_at: now())
+    |> change(config_version: version, caps: caps, fetched_at: fetched_at)
     |> Repo.insert(
-      on_conflict: {:replace, [:config_version, :caps, :fetched_at]},
-      conflict_target: :configured_indexer_id
+      on_conflict:
+        from(row in __MODULE__,
+          where: row.config_version <= ^version,
+          update: [set: [config_version: ^version, caps: ^caps, fetched_at: ^fetched_at]]
+        ),
+      conflict_target: :configured_indexer_id,
+      allow_stale: true
     )
   rescue
     error in Ecto.ConstraintError ->
