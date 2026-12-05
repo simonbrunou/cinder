@@ -33,10 +33,12 @@ defmodule Cinder.Download.PollerSkeleton do
     A poller with the backoff also gets the search hold, for a search that reached no indexer:
     `{:indexers_backing_off, retry_at}` (every indexer that could take a query was skipped) or
     `:no_indexers` (none enabled). `hold_search/2` tells the caller to skip its strike or
-    attempt, and holds the units until `retry_at`, or for the `no_indexers_hold:` start option's
-    seconds (default 60). `reject_held_searches/1` drops the held units from a search pass. The
-    holds live in the poller process's dictionary, beside `warn_throttled/2`'s keys, so a restart
-    forgets them and each held unit is searched once more.
+    attempt. It holds the units until `retry_at`, or for 60 s from the hold when `retry_at` is
+    not in the future by then. After `:no_indexers` it holds them for the `no_indexers_hold:`
+    start option's seconds (default 60). `search_hold_end/3` gives each end.
+    `reject_held_searches/1` drops the held units from a search pass. The holds live in the
+    poller process's dictionary, beside `warn_throttled/2`'s keys, so a restart forgets them and
+    each held unit is searched once more.
 
   - The slow sweeps (`Cinder.Catalog.Refresher`, `Cinder.Subtitles.Sweeper`) use
     `stateful: false`: a no-arg `do_poll/0` pass, no backoff, and an `:infinity`
@@ -63,6 +65,31 @@ defmodule Cinder.Download.PollerSkeleton do
   `/settings` field — there's no string→int coercion seam there.
   """
   alias Cinder.Download.PollerProgress
+
+  # How long a search hold lasts when every indexer was skipped and the search's `retry_at` is
+  # not in the future by the time the poller holds the units (#2108).
+  @stale_backoff_hold_s 60
+
+  @doc """
+  When the search hold for a search that answered `reason` ends, read at `now`, or `nil` for
+  any other `reason`, which gets no hold.
+
+  - `{:indexers_backing_off, retry_at}`: `retry_at` when it is after `now`, else 60 s after
+    `now`. An anime search runs its queries one after another, so the `retry_at` of a query the
+    deadline cut early in it can pass before the search returns.
+  - `:no_indexers`: `no_indexers_hold` seconds after `now`, `now` itself for 0.
+  """
+  @spec search_hold_end(term(), DateTime.t(), non_neg_integer()) :: DateTime.t() | nil
+  def search_hold_end({:indexers_backing_off, %DateTime{} = retry_at}, now, _no_indexers_hold) do
+    if DateTime.compare(retry_at, now) == :gt,
+      do: retry_at,
+      else: DateTime.add(now, @stale_backoff_hold_s, :second)
+  end
+
+  def search_hold_end(:no_indexers, now, no_indexers_hold),
+    do: DateTime.add(now, no_indexers_hold, :second)
+
+  def search_hold_end(_reason, _now, _no_indexers_hold), do: nil
 
   defmacro __using__(opts) do
     prefix = Keyword.fetch!(opts, :log_prefix)
@@ -118,16 +145,23 @@ defmodule Cinder.Download.PollerSkeleton do
            # Whether `reason` is a search that reached no indexer: every indexer that could take a
            # query was skipped (`{:indexers_backing_off, retry_at}`), or none is enabled. Such a
            # search costs the units `ids` no strike and no attempt, so the caller skips its
-           # failure write when this returns true. Each unit is then held until `retry_at`, or
-           # `no_indexers_hold` seconds from now. An end that is not in the future holds nothing,
-           # so the next tick searches the unit again.
+           # failure write when this returns true. Each unit is then held until the end
+           # `Cinder.Download.PollerSkeleton.search_hold_end/3` gives. An end that is not in the
+           # future, as `no_indexers_hold: 0` gives, holds nothing, so the hold keeps no later
+           # tick from searching the unit.
            defp hold_search(ids, reason) do
-             case search_hold_end(reason) do
+             now = DateTime.utc_now()
+
+             case unquote(__MODULE__).search_hold_end(
+                    reason,
+                    now,
+                    Process.get(:no_indexers_hold)
+                  ) do
                nil ->
                  false
 
                until ->
-                 if DateTime.compare(DateTime.utc_now(), until) == :lt do
+                 if DateTime.compare(now, until) == :lt do
                    holds = Process.get(:search_holds, %{})
                    Process.put(:search_holds, Map.merge(holds, Map.new(ids, &{&1, until})))
                  end
@@ -135,13 +169,6 @@ defmodule Cinder.Download.PollerSkeleton do
                  true
              end
            end
-
-           defp search_hold_end({:indexers_backing_off, %DateTime{} = retry_at}), do: retry_at
-
-           defp search_hold_end(:no_indexers),
-             do: DateTime.add(DateTime.utc_now(), Process.get(:no_indexers_hold), :second)
-
-           defp search_hold_end(_reason), do: nil
          end}
       else
         {quote(do: %{}), nil}

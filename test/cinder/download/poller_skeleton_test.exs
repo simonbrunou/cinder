@@ -4,7 +4,7 @@ defmodule Cinder.Download.PollerSkeletonTest do
   import Cinder.PollerHelpers
   import ExUnit.CaptureLog
 
-  alias Cinder.Download.PollerProgress
+  alias Cinder.Download.{PollerProgress, PollerSkeleton}
 
   defmodule TestPoller do
     @default_interval :timer.hours(1)
@@ -254,5 +254,44 @@ defmodule Cinder.Download.PollerSkeletonTest do
     assert result == :ok
     assert [{%{duration: duration}, %{poller: TestPoller}}] = events
     assert is_integer(duration) and duration >= 0
+  end
+
+  describe "search_hold_end/3" do
+    @now ~U[2026-12-05 12:00:00.000000Z]
+
+    defp backing_off(offset_us),
+      do: {:indexers_backing_off, DateTime.add(@now, offset_us, :microsecond)}
+
+    test "a retry_at after now ends the hold, however soon or late, whatever no_indexers_hold is" do
+      for offset_us <- [1, 10_000_000, 3_600_000_000], hold <- [0, 17, 60] do
+        retry_at = DateTime.add(@now, offset_us, :microsecond)
+
+        assert PollerSkeleton.search_hold_end(backing_off(offset_us), @now, hold) == retry_at
+      end
+    end
+
+    test "a retry_at at or before now holds 60 s from now, whatever no_indexers_hold is" do
+      for offset_us <- [0, -1, -30_000_000, -3_600_000_000], hold <- [0, 17, 60] do
+        assert PollerSkeleton.search_hold_end(backing_off(offset_us), @now, hold) ==
+                 ~U[2026-12-05 12:01:00.000000Z]
+      end
+    end
+
+    test "no indexer enabled holds no_indexers_hold seconds from now, 0 included" do
+      assert PollerSkeleton.search_hold_end(:no_indexers, @now, 17) ==
+               ~U[2026-12-05 12:00:17.000000Z]
+
+      assert PollerSkeleton.search_hold_end(:no_indexers, @now, 0) == @now
+    end
+
+    test "any other answer gets no hold" do
+      for reason <- [
+            :timeout,
+            {:no_indexer_answered, :report},
+            {:indexers_backing_off, :not_a_datetime}
+          ] do
+        assert PollerSkeleton.search_hold_end(reason, @now, 60) == nil
+      end
+    end
   end
 end

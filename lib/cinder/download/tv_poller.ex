@@ -13,7 +13,8 @@ defmodule Cinder.Download.TvPoller do
      A season a request approval armed is first checked against the TV library roots
      (`Cinder.Library.SeasonAdoption`), so the episodes already there are adopted, not searched.
      A search that reached no indexer counts no attempt, and holds its episodes out of the pass
-     until their `retry_at` or for `no_indexers_hold` seconds (`PollerSkeleton`).
+     until their `retry_at` (for 60 s when it is not in the future) or for `no_indexers_hold`
+     seconds (`PollerSkeleton`).
 
   Every tick re-derives its work from the DB, so it recovers cleanly after a crash/restart — the
   same OTP payoff the movie poller proves. A restart loses the search holds it keeps in the

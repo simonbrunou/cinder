@@ -3,8 +3,9 @@ defmodule Cinder.Download.SearchHoldTest do
   The search hold of the movie and TV pollers (`Cinder.Download.PollerSkeleton`): a search that
   reached no indexer, because every indexer that could take a query was skipped
   (`{:indexers_backing_off, retry_at}`) or none is enabled (`:no_indexers`), costs no strike and
-  no attempt, and the poller searches that title again only once `retry_at` passes, or
-  `no_indexers_hold` seconds after the search.
+  no attempt, and the poller searches that title again only once `retry_at` passes, 60 s after
+  the search when `retry_at` is not in the future by then, or `no_indexers_hold` seconds after
+  the search.
 
   Every test runs the pollers with `search_retry_after: 0`, so the search backoff never stops a
   second search: only the hold can. A test counts searches through stubs that send each one to
@@ -37,7 +38,8 @@ defmodule Cinder.Download.SearchHoldTest do
 
   @backdated ~U[2020-01-01 00:00:00Z]
 
-  defp in_an_hour, do: DateTime.add(DateTime.utc_now(), 3_600)
+  defp seconds_from_now(seconds), do: DateTime.add(DateTime.utc_now(), seconds)
+  defp in_an_hour, do: seconds_from_now(3_600)
   defp backoff, do: {:indexers_backing_off, in_an_hour()}
 
   defp failed_report,
@@ -78,6 +80,12 @@ defmodule Cinder.Download.SearchHoldTest do
     end
   end
 
+  # A hold that a search between `before` and `later` set for 60 s from the moment it held.
+  defp assert_ends_60_s_after(until, before, later) do
+    assert DateTime.compare(until, DateTime.add(before, 60)) != :lt
+    assert DateTime.compare(until, DateTime.add(later, 60)) != :gt
+  end
+
   defp movie_state(movie) do
     %Movie{status: status, search_attempts: attempts} = Repo.get!(Movie, movie.id)
     {status, attempts}
@@ -113,17 +121,52 @@ defmodule Cinder.Download.SearchHoldTest do
       assert Map.values(holds(pid)) == [retry_at]
     end
 
-    test "searches again on the next tick after a backoff that already ended, with no strike" do
+    test "holds a movie for 60 s after a backoff that already ended, with no strike" do
       movie = plain_movie("tt-past")
-      past = DateTime.add(DateTime.utc_now(), -1)
-      answer_movie_search("tt-past", {:error, {:indexers_backing_off, past}})
-      start_poller(Poller)
+      answer_movie_search("tt-past", {:error, {:indexers_backing_off, seconds_from_now(-1)}})
+      pid = start_poller(Poller)
+
+      before = DateTime.utc_now()
+      assert :ok = Poller.poll()
+      later = DateTime.utc_now()
+
+      assert [{id, until}] = Map.to_list(holds(pid))
+      assert id == movie.id
+      assert_ends_60_s_after(until, before, later)
 
       assert :ok = Poller.poll()
-      assert :ok = Poller.poll()
 
-      assert searches(:movie_search) == 2
+      assert searches(:movie_search) == 1
       assert movie_state(movie) == {:searching, 0}
+    end
+
+    test "holds a movie 60 s after a backoff that ended long ago, whatever no_indexers_hold is" do
+      plain_movie("tt-long-past")
+
+      answer_movie_search(
+        "tt-long-past",
+        {:error, {:indexers_backing_off, seconds_from_now(-3_600)}}
+      )
+
+      pid = start_poller(Poller, no_indexers_hold: 0)
+
+      before = DateTime.utc_now()
+      assert :ok = Poller.poll()
+      later = DateTime.utc_now()
+
+      assert [until] = Map.values(holds(pid))
+      assert_ends_60_s_after(until, before, later)
+    end
+
+    test "holds a movie until a backoff's own end less than 60 s ahead" do
+      plain_movie("tt-soon")
+      retry_at = seconds_from_now(10)
+      answer_movie_search("tt-soon", {:error, {:indexers_backing_off, retry_at}})
+      pid = start_poller(Poller)
+
+      assert :ok = Poller.poll()
+
+      assert Map.values(holds(pid)) == [retry_at]
     end
 
     test "searches again once the hold ends, and holds again with no strike" do
@@ -203,6 +246,46 @@ defmodule Cinder.Download.SearchHoldTest do
       assert :ok = Poller.poll()
       first = searches(:anime_search)
       assert first > 0
+
+      assert :ok = Poller.poll()
+
+      assert searches(:anime_search) == 0
+      assert movie_state(movie) == {:searching, 0}
+    end
+
+    test "holds an anime movie for 60 s when the backoff that ends first has ended, with no strike" do
+      movie =
+        movie_fixture(%{
+          title: "Your Name",
+          year: 2016,
+          imdb_id: "tt-anime-stale",
+          media_profile: :anime
+        })
+
+      test_pid = self()
+
+      stub(IndexerMock, :search, fn "tt-anime-stale" ->
+        send(test_pid, {:anime_search, :id})
+        {:error, {:indexers_backing_off, seconds_from_now(-30)}}
+      end)
+
+      # An hour ahead, so a hold until this later end fails the 60 s bounds below.
+      stub(IndexerMock, :search_movie_query, fn _query, _opts ->
+        send(test_pid, {:anime_search, :query})
+        {:error, {:indexers_backing_off, in_an_hour()}}
+      end)
+
+      pid = start_poller(Poller)
+      before = DateTime.utc_now()
+      assert :ok = Poller.poll()
+      later = DateTime.utc_now()
+
+      assert_received {:anime_search, :id}
+      assert_received {:anime_search, :query}
+      searches(:anime_search)
+      assert [{id, until}] = Map.to_list(holds(pid))
+      assert id == movie.id
+      assert_ends_60_s_after(until, before, later)
 
       assert :ok = Poller.poll()
 
@@ -389,6 +472,33 @@ defmodule Cinder.Download.SearchHoldTest do
       assert %Episode{search_attempts: 0} = Repo.get!(Episode, episode.id)
     end
 
+    test "holds a season group for 60 s after a backoff that already ended, and searches the others" do
+      series = tv_series()
+      held = episode_fixture(season_fixture(series, %{season_number: 1}))
+      other = episode_fixture(season_fixture(series, %{season_number: 2}))
+
+      answer_season_search(%{
+        1 => {:error, {:indexers_backing_off, seconds_from_now(-30)}},
+        2 => {:ok, []}
+      })
+
+      pid = start_poller(TvPoller)
+      before = DateTime.utc_now()
+      assert :ok = TvPoller.poll()
+      later = DateTime.utc_now()
+
+      assert [{id, until}] = Map.to_list(holds(pid))
+      assert id == held.id
+      assert_ends_60_s_after(until, before, later)
+      assert %Episode{search_attempts: 0} = Repo.get!(Episode, held.id)
+
+      assert :ok = TvPoller.poll()
+
+      assert {season_searches(1), season_searches(2)} == {1, 2}
+      assert %Episode{search_attempts: 0} = Repo.get!(Episode, held.id)
+      assert %Episode{search_attempts: 2} = Repo.get!(Episode, other.id)
+    end
+
     test "counts an attempt when no indexer answered, as today" do
       series = tv_series()
       episode = episode_fixture(season_fixture(series))
@@ -462,6 +572,40 @@ defmodule Cinder.Download.SearchHoldTest do
 
       assert %Episode{search_attempts: 0, updated_at: @backdated} = Repo.get!(Episode, first.id)
       assert %Episode{search_attempts: 0} = Repo.get!(Episode, second.id)
+    end
+
+    test "holds an anime search's episodes for 60 s when the backoff that ends first has ended" do
+      series = tv_series(%{media_profile: :anime})
+      episode = episode_fixture(season_fixture(series))
+      test_pid = self()
+
+      stub(IndexerMock, :search_tv, fn 99, "Show", _season ->
+        send(test_pid, {:anime_search, :id})
+        {:error, {:indexers_backing_off, seconds_from_now(-30)}}
+      end)
+
+      # An hour ahead, so a hold until this later end fails the 60 s bounds below.
+      stub(IndexerMock, :search_tv_query, fn _query, _opts ->
+        send(test_pid, {:anime_search, :query})
+        {:error, {:indexers_backing_off, in_an_hour()}}
+      end)
+
+      pid = start_poller(TvPoller)
+      before = DateTime.utc_now()
+      assert :ok = TvPoller.poll()
+      later = DateTime.utc_now()
+
+      assert_received {:anime_search, :id}
+      assert_received {:anime_search, :query}
+      searches(:anime_search)
+      assert [{id, until}] = Map.to_list(holds(pid))
+      assert id == episode.id
+      assert_ends_60_s_after(until, before, later)
+
+      assert :ok = TvPoller.poll()
+
+      assert searches(:anime_search) == 0
+      assert %Episode{search_attempts: 0} = Repo.get!(Episode, episode.id)
     end
   end
 end

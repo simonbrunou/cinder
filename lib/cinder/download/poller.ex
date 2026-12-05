@@ -13,7 +13,8 @@ defmodule Cinder.Download.Poller do
      `Download.start/1` (indexer search + client add). Backoff: a just-failed movie is skipped
      until `search_retry_after` seconds have elapsed; its failure is recorded once. A search
      that reached no indexer records no failure, and holds the movie out of the pass until its
-     `retry_at` or for `no_indexers_hold` seconds (`PollerSkeleton`).
+     `retry_at` (for 60 s when it is not in the future) or for `no_indexers_hold` seconds
+     (`PollerSkeleton`).
 
   What a failure means (count it, park, re-queue, revert or hold) is the lifecycle's decision,
   not the poller's. Every tick re-derives its work from the DB, so it recovers cleanly after a
@@ -123,9 +124,10 @@ defmodule Cinder.Download.Poller do
       # Not a failed search either: it reached no indexer, since every indexer that could take a
       # query was skipped (`{:indexers_backing_off, retry_at}`) or none is enabled
       # (`:no_indexers`). Skip with no write, and hold the movie out of the search pass until
-      # `retry_at`, or for `no_indexers_hold` seconds, so no tick in between searches it or
-      # writes its row (`hold_search/2`, `SearchHoldTest`). Every other error goes to
-      # `write_back_search/2`.
+      # `retry_at` (for 60 s when it is not in the future), or for `no_indexers_hold` seconds,
+      # so no tick in between searches it or writes its row (`hold_search/2`,
+      # `SearchHoldTest`). An anime movie's search can return a `retry_at` that passed while
+      # its later queries ran. Every other error goes to `write_back_search/2`.
       {:error, reason} ->
         if hold_search([movie.id], reason), do: :ok, else: write_back_search(movie, reason)
     end
