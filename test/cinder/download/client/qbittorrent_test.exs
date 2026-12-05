@@ -281,7 +281,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              QBittorrent.add(%{download_url: nil})
   end
 
-  test "add/1 fetches a .torrent URL, computes its infohash, and uploads it" do
+  test "add/2 fetches a .torrent URL, computes its infohash, and uploads it" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     torrent_bytes = "d8:announce11:http://x/an4:info" <> infoval <> "e"
     expected = :crypto.hash(:sha, infoval) |> Base.encode16(case: :lower)
@@ -294,7 +294,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 pins an untrusted torrent fetch to the validated address" do
+  test "add/2 pins an untrusted torrent fetch to the validated address" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     torrent_bytes = "d4:info" <> infoval <> "e"
 
@@ -321,7 +321,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 fetches a v2-only .torrent and returns qBittorrent's truncated id" do
+  test "add/2 fetches a v2-only .torrent and returns qBittorrent's truncated id" do
     infoval =
       "d9:file treed5:M.mkvd0:d6:lengthi5e11:pieces root32:#{String.duplicate("x", 32)}eee" <>
         "12:meta versioni2e4:name5:M.mkv12:piece lengthi16384ee"
@@ -336,7 +336,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 fetches a hybrid .torrent and returns its canonical truncated v2 id" do
+  test "add/2 fetches a hybrid .torrent and returns its canonical truncated v2 id" do
     infoval =
       "d9:file treed5:M.mkvd0:d6:lengthi5e11:pieces root32:#{String.duplicate("x", 32)}eee" <>
         "6:lengthi5e12:meta versioni2e4:name5:M.mkv12:piece lengthi16384e" <>
@@ -363,7 +363,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     @body body
     @reason reason
 
-    test "add/1 answers #{inspect(reason)} when the URL returns #{name}" do
+    test "add/2 answers #{inspect(reason)} when the URL returns #{name}" do
       stub_torrent_flow(@body)
 
       assert {:error, @reason} ==
@@ -647,7 +647,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     assert {:error, :add_rejected} = QBittorrent.add(%{download_url: magnet})
   end
 
-  test "add/1 adopts an already-present .torrent-URL-fetched release on a 409" do
+  test "add/2 adopts an already-present .torrent-URL-fetched release on a 409" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     torrent_bytes = "d8:announce11:http://x/an4:info" <> infoval <> "e"
     expected = :crypto.hash(:sha, infoval) |> Base.encode16(case: :lower)
@@ -744,7 +744,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     assert {:error, :login_failed} = QBittorrent.remove("abc123", [])
   end
 
-  test "add/1 routes a redirect-to-magnet through the magnet add path" do
+  test "add/2 routes a redirect-to-magnet through the magnet add path" do
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
       case {conn.host, conn.request_path} do
         {"93.184.216.34", _} ->
@@ -769,7 +769,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 rejects an unparseable redirect-to-magnet without contacting qBittorrent" do
+  test "add/2 rejects an unparseable redirect-to-magnet without contacting qBittorrent" do
     test_pid = self()
     magnet = "magnet:?xt=urn:btih:#{@hash}&tr=http://192.168.1.10:8123/x?a=>"
 
@@ -797,7 +797,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     refute_received {:qbit_request, _}
   end
 
-  test "add/1 follows an http redirect to the torrent file" do
+  test "add/2 follows an http redirect to the torrent file" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     torrent_bytes = "d8:announce11:http://x/an4:info" <> infoval <> "e"
     expected = :crypto.hash(:sha, infoval) |> Base.encode16(case: :lower)
@@ -828,7 +828,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 rejects a redirect to a non-http scheme" do
+  test "add/2 rejects a redirect to a non-http scheme" do
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
       conn
       |> Plug.Conn.put_resp_header("location", "ftp://tracker.test/file.torrent")
@@ -882,7 +882,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     refute_received {:qbit_request, _}
   end
 
-  test "add/1 fetches an HTTP:// or HTTPS:// torrent URL as it fetches the lower-case form" do
+  test "add/2 fetches an HTTP:// or HTTPS:// torrent URL as it fetches the lower-case form" do
     test_pid = self()
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     torrent_bytes = "d8:announce11:http://x/an4:info" <> infoval <> "e"
@@ -930,7 +930,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     refute_received {:qbit_request, _}
   end
 
-  test "add/1 adds the magnet a fetch redirect to MAGNET: names, as it does for magnet:" do
+  test "add/2 adds the magnet a fetch redirect to MAGNET: names, as it does for magnet:" do
     test_pid = self()
 
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
@@ -960,7 +960,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     assert_received {:posted, ^lower}
   end
 
-  test "add/1 refuses a redirect whose host is not valid UTF-8, before qBittorrent hears of it" do
+  test "add/2 refuses a redirect whose host is not valid UTF-8, before qBittorrent hears of it" do
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
       case {conn.host, conn.request_path} do
         {"93.184.216.34", "/dl/123"} ->
@@ -1047,7 +1047,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     end
   end
 
-  test "add/1 rejects an oversized torrent response before upload" do
+  test "add/2 rejects an oversized torrent response before upload" do
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
       assert conn.host == "93.184.216.34"
       Plug.Conn.send_resp(conn, 200, String.duplicate("x", 10 * 1024 * 1024 + 1))
@@ -1061,7 +1061,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
 
   # The login refuses, so the test ends before an upload, which `Req.Test`'s body parser caps at
   # 8 MB. Reaching the login shows the fetch took all 10 MiB.
-  test "add/1 fetches a torrent of exactly the 10 MiB cap and goes on to log in" do
+  test "add/2 fetches a torrent of exactly the 10 MiB cap and goes on to log in" do
     test_pid = self()
     cap = 10 * 1024 * 1024
     torrent = padded_torrent("d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee", cap)
@@ -1095,7 +1095,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     shell.("#{pad_length}:" <> String.duplicate("x", pad_length))
   end
 
-  test "add/1 still adds the magnet that a sixth redirect names" do
+  test "add/2 still adds the magnet that a sixth redirect names" do
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
       case {conn.host, conn.request_path} do
         {"93.184.216.34", "/hop/5"} ->
@@ -1120,7 +1120,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              QBittorrent.add(%{download_url: "https://tracker.test/hop/0"}, fetch: &Fetch.bytes/3)
   end
 
-  test "add/1 follows five http redirects and refuses a sixth without contacting qBittorrent" do
+  test "add/2 follows five http redirects and refuses a sixth without contacting qBittorrent" do
     test_pid = self()
 
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
@@ -1146,7 +1146,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     refute_received {:qbit_request, _}
   end
 
-  test "add/1 rejects an unsafe torrent URL before the request" do
+  test "add/2 rejects an unsafe torrent URL before the request" do
     assert {:error, :forbidden_address} =
              QBittorrent.add(%{download_url: "http://127.0.0.1/private.torrent"},
                fetch: &Fetch.bytes/3
@@ -1259,7 +1259,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
     assert {:ok, _hash} = QBittorrent.add(%{download_url: magnet})
   end
 
-  test "add/1 strips a .torrent announce that resolves to a forbidden address" do
+  test "add/2 strips a .torrent announce that resolves to a forbidden address" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     expected = :crypto.hash(:sha, infoval) |> Base.encode16(case: :lower)
 
@@ -1289,7 +1289,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 strips a .torrent url-list web seed that resolves to a forbidden address" do
+  test "add/2 strips a .torrent url-list web seed that resolves to a forbidden address" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     expected = :crypto.hash(:sha, infoval) |> Base.encode16(case: :lower)
 
@@ -1321,7 +1321,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 uploads a .torrent whose embedded endpoints all resolve to safe addresses" do
+  test "add/2 uploads a .torrent whose embedded endpoints all resolve to safe addresses" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     expected = :crypto.hash(:sha, infoval) |> Base.encode16(case: :lower)
 
@@ -1336,7 +1336,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 allows a private URL proven to share the configured indexer origin" do
+  test "add/2 allows a private URL proven to share the configured indexer origin" do
     infoval = "d6:lengthi5e4:name5:M.mkv12:piece lengthi16384ee"
     torrent_bytes = "d8:announce11:http://x/an4:info" <> infoval <> "e"
     expected = :crypto.hash(:sha, infoval) |> Base.encode16(case: :lower)
@@ -1374,7 +1374,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 never restores indexer-origin trust after a cross-origin redirect" do
+  test "add/2 never restores indexer-origin trust after a cross-origin redirect" do
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
       case {conn.host, conn.request_path} do
         {"127.0.0.1", "/file/1"} ->
@@ -1402,7 +1402,7 @@ defmodule Cinder.Download.Client.QBittorrentTest do
              )
   end
 
-  test "add/1 revalidates and rejects an unsafe torrent redirect" do
+  test "add/2 revalidates and rejects an unsafe torrent redirect" do
     Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
       if conn.host == "127.0.0.1" do
         flunk("unsafe redirect destination must not be requested")

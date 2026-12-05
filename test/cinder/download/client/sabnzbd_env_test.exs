@@ -15,7 +15,7 @@ defmodule Cinder.Download.Client.SabnzbdEnvTest do
   # Req's `run_plug` step parses a multipart body before a `plug:` stub runs and refuses one whose
   # parts pass 8,000,000 bytes (docs/agents/testing.md), so SABnzbd's side here is a Req adapter
   # function, which reads the posted body as it is.
-  test "add/1 fetches an NZB of exactly the 20 MiB cap and posts all of it to SABnzbd" do
+  test "add/2 fetches an NZB of exactly the 20 MiB cap and posts all of it to SABnzbd" do
     test_pid = self()
     nzb = NzbFixture.padded(20 * 1024 * 1024)
 
@@ -41,7 +41,7 @@ defmodule Cinder.Download.Client.SabnzbdEnvTest do
     assert_received {:addfile, :post, "/api", true}
   end
 
-  test "add/1 does not retry a transient failure (no duplicate downloads)" do
+  test "add/2 does not retry a transient failure (no duplicate downloads)" do
     # These `req_options` drop the test config's `retry: false`. Req's default resends no POST,
     # so this test fails when the addfile path sets a retry mode that resends a POST: with
     # `retry: :transient` a 503 on the side-effecting POST is retried 3 times, and each resend can

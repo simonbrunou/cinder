@@ -1035,9 +1035,9 @@
   content type or method reaches the stub whole: `Req.Test.raw_body/1` returns all of it, while
   `Plug.Conn.read_body/1` stops at 8,000,000 bytes with `{:more, ...}`. A test of a size cap above
   its body's limit takes one of two routes. It ends before the upload, as `qbittorrent_test.exs`
-  "add/1 fetches a torrent of exactly the 10 MiB cap and goes on to log in" ends at a refused
+  "add/2 fetches a torrent of exactly the 10 MiB cap and goes on to log in" ends at a refused
   login. Or it answers the upload with a Req `:adapter` function, which reads `request.body`
-  unparsed, as `sabnzbd_env_test.exs` "add/1 fetches an NZB of exactly the 20 MiB cap and posts
+  unparsed, as `sabnzbd_env_test.exs` "add/2 fetches an NZB of exactly the 20 MiB cap and posts
   all of it to SABnzbd" does. Put that adapter in `req_options` without `plug:`: Req's `put_plug`
   step replaces the adapter with `run_plug` whenever `plug:` is set. On #1484 (for #1444) the
   first exact-cap test sent its upload to 127.0.0.1:1, a real port, and the Standards review

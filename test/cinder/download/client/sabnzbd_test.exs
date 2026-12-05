@@ -39,9 +39,10 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     end)
   end
 
-  # Since add/1 now fetches the NZB itself before calling SABnzbd, every add stub must answer
-  # both the (arbitrary-host) fetch request and the `/api` addfile call. This one differentiates
-  # by request_path, which is enough since none of these tests' fetch URLs share the api path.
+  # Since add/2 fetches the NZB through its `fetch:` option before calling SABnzbd, every add stub
+  # must answer both the (arbitrary-host) fetch request and the `/api` addfile call. This one
+  # differentiates by request_path, which is enough since none of these tests' fetch URLs share
+  # the api path.
   defp stub_fetch_then_addfile(respond) do
     stub(fn conn ->
       case conn.request_path do
@@ -55,7 +56,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     end)
   end
 
-  test "add/1 fetches the NZB itself, then posts addfile, and returns the nzo_id" do
+  test "add/2 fetches the NZB itself, then posts addfile, and returns the nzo_id" do
     stub(fn conn ->
       case conn.request_path do
         "/getnzb/1" ->
@@ -79,7 +80,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
              )
   end
 
-  test "add/1 pins an untrusted NZB fetch to the validated address" do
+  test "add/2 pins an untrusted NZB fetch to the validated address" do
     stub(fn conn ->
       case conn.request_path do
         "/pinned.nzb" ->
@@ -97,7 +98,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
              )
   end
 
-  test "add/1 never tells SABnzbd the URL — addfile carries file bytes, not the URL" do
+  test "add/2 never tells SABnzbd the URL — addfile carries file bytes, not the URL" do
     stub(fn conn ->
       case conn.request_path do
         "/getnzb/1" ->
@@ -116,7 +117,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
              Sabnzbd.add(%{download_url: "http://prowlarr/getnzb/1"}, fetch: &Fetch.bytes/3)
   end
 
-  test "add/1 rejects an SSRF redirect during the NZB fetch before ever contacting SABnzbd" do
+  test "add/2 rejects an SSRF redirect during the NZB fetch before ever contacting SABnzbd" do
     stub(fn conn ->
       case conn.request_path do
         "/api" ->
@@ -133,7 +134,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
              Sabnzbd.add(%{download_url: "http://provider.test/redirect"}, fetch: &Fetch.bytes/3)
   end
 
-  test "add/1 refuses a fetch redirect whose host is not valid UTF-8, before SABnzbd hears of it" do
+  test "add/2 refuses a fetch redirect whose host is not valid UTF-8, before SABnzbd hears of it" do
     stub(fn conn ->
       case conn.request_path do
         "/api" ->
@@ -468,7 +469,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
              Sabnzbd.find_by_operation_key("op-123")
   end
 
-  test "add/1 returns :add_rejected when SABnzbd creates no job (duplicate)" do
+  test "add/2 returns :add_rejected when SABnzbd creates no job (duplicate)" do
     stub_fetch_then_addfile(fn conn ->
       Req.Test.json(conn, %{"status" => true, "nzo_ids" => []})
     end)
@@ -477,7 +478,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
              Sabnzbd.add(%{download_url: "http://x/nzb"}, fetch: &Fetch.bytes/3)
   end
 
-  test "add/1 returns :add_rejected when SABnzbd reports status false" do
+  test "add/2 returns :add_rejected when SABnzbd reports status false" do
     stub_fetch_then_addfile(fn conn ->
       Req.Test.json(conn, %{"status" => false, "error" => "nope"})
     end)
@@ -521,7 +522,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
   # The torrent clients read a download_url's scheme in any letter case (#1195). SABnzbd fetches
   # an upper-case http(s) link and refuses a redirect to a magnet, as before that change. A magnet
   # or ftp download_url is refused as unsupported before any request (#1230).
-  test "add/1 refuses magnet and ftp links before any request, fetches upper-case http(s) links and refuses a redirect to MAGNET:" do
+  test "add/2 refuses magnet and ftp links before any request, fetches upper-case http(s) links and refuses a redirect to MAGNET:" do
     test_pid = self()
     hash = "0123456789abcdef0123456789abcdef01234567"
     fetched = &[{"93.184.216.34", &1}]
@@ -590,7 +591,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
 
   defp hops(range), do: Enum.map(range, &{"93.184.216.34", "/hop/#{&1}"})
 
-  test "add/1 follows five http redirects and refuses a sixth without contacting SABnzbd" do
+  test "add/2 follows five http redirects and refuses a sixth without contacting SABnzbd" do
     stub_redirect_hops(1_000, "/never")
 
     assert {:error, :too_many_redirects} =
@@ -599,7 +600,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     assert drain_requests() == hops(0..5)
   end
 
-  test "add/1 refuses the magnet that a sixth redirect names without contacting SABnzbd" do
+  test "add/2 refuses the magnet that a sixth redirect names without contacting SABnzbd" do
     hash = "0123456789abcdef0123456789abcdef01234567"
     stub_redirect_hops(5, "magnet:?xt=urn:btih:#{hash}&dn=Movie")
 
@@ -609,7 +610,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     assert drain_requests() == hops(0..5)
   end
 
-  test "add/1 refuses an NZB one byte over the 20 MiB cap without contacting SABnzbd" do
+  test "add/2 refuses an NZB one byte over the 20 MiB cap without contacting SABnzbd" do
     test_pid = self()
 
     stub(fn conn ->
@@ -625,7 +626,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     assert drain_requests() == [{"93.184.216.34", "/big.nzb"}]
   end
 
-  test "add/1 succeeds on a non-empty nzo_ids regardless of the status field's type" do
+  test "add/2 succeeds on a non-empty nzo_ids regardless of the status field's type" do
     # Robust to SABnzbd version variance: a returned job id means success even if
     # `status` is reported as 1/absent rather than the boolean true.
     stub_fetch_then_addfile(fn conn ->
@@ -1089,7 +1090,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     assert {:error, {:sabnzbd_api_error, "API Key Incorrect"}} = Sabnzbd.remove("nzo-1", [])
   end
 
-  test "add/1 does not forward the API query key across redirects" do
+  test "add/2 does not forward the API query key across redirects" do
     # SABnzbd's own /api response must never be auto-followed on a redirect (redirect: false):
     # the apikey query param only ever appears on calls to SABnzbd's own base_url, so this
     # exercises the addfile POST specifically, with the NZB fetch itself uninvolved.
@@ -1125,14 +1126,14 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     end
   end
 
-  test "add/1 rejects an unsafe provider URL before delegating the fetch" do
+  test "add/2 rejects an unsafe provider URL before delegating the fetch" do
     stub(fn _conn -> flunk("unsafe provider URL must not reach SABnzbd") end)
 
     assert {:error, :forbidden_address} =
              Sabnzbd.add(%{download_url: "http://127.0.0.1/private.nzb"}, fetch: &Fetch.bytes/3)
   end
 
-  test "add/1 delegates a private URL proven to share the configured indexer origin" do
+  test "add/2 delegates a private URL proven to share the configured indexer origin" do
     stub(fn conn ->
       case conn.request_path do
         "/getnzb/1" ->
@@ -1156,7 +1157,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
   end
 
   # The fetch's download check (#1658): an indexer answer is no NZB, and SABnzbd hears nothing.
-  test "add/1 answers :indexer_auth_failed for a Newznab error 100 from the link's own origin" do
+  test "add/2 answers :indexer_auth_failed for a Newznab error 100 from the link's own origin" do
     test_pid = self()
 
     stub(fn conn ->
@@ -1187,7 +1188,7 @@ defmodule Cinder.Download.Client.SabnzbdTest do
     refute_received :sabnzbd_called
   end
 
-  test "add/1 posts a gzip-compressed NZB to SABnzbd decompressed" do
+  test "add/2 posts a gzip-compressed NZB to SABnzbd decompressed" do
     test_pid = self()
     nzb = NzbFixture.minimal()
 

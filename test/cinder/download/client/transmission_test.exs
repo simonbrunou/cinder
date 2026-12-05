@@ -66,7 +66,7 @@ defmodule Cinder.Download.Client.TransmissionTest do
              )
   end
 
-  test "add/2 rejects an unparseable magnet instead of forwarding it raw" do
+  test "add/1 rejects an unparseable magnet instead of forwarding it raw" do
     stub_rpc(fn _conn, _request ->
       flunk("an unparseable magnet must never reach Transmission")
     end)
@@ -75,7 +75,7 @@ defmodule Cinder.Download.Client.TransmissionTest do
     assert {:error, :unsupported_download_url} = Transmission.add(%{download_url: bad})
   end
 
-  test "add/2 rejects a magnet that is not valid UTF-8 instead of raising" do
+  test "add/1 rejects a magnet that is not valid UTF-8 instead of raising" do
     stub_rpc(fn _conn, _request ->
       flunk("a magnet that is not valid UTF-8 must never reach Transmission")
     end)
@@ -84,7 +84,7 @@ defmodule Cinder.Download.Client.TransmissionTest do
     assert {:error, :unsupported_download_url} = Transmission.add(%{download_url: bad})
   end
 
-  test "add/2 submits a magnet without a tracker whose decoded host is not valid UTF-8" do
+  test "add/1 submits a magnet without a tracker whose decoded host is not valid UTF-8" do
     test_pid = self()
     good = "udp://good.example:1/a"
 
@@ -229,7 +229,7 @@ defmodule Cinder.Download.Client.TransmissionTest do
   end
 
   # RFC 3986 section 3.1: a URI scheme is case-insensitive, and an indexer may send `MAGNET:`.
-  test "add/2 submits an upper- or mixed-case magnet as the lower-case link it submits" do
+  test "add/1 submits an upper- or mixed-case magnet as the lower-case link it submits" do
     stub_rpc(report_submission(self()))
 
     for scheme <- ["magnet", "MAGNET", "Magnet"] do
@@ -242,7 +242,7 @@ defmodule Cinder.Download.Client.TransmissionTest do
     assert_received {:submitted, ^lower}
   end
 
-  test "add/2 refuses an upper-case magnet it cannot parse, before any request" do
+  test "add/1 refuses an upper-case magnet it cannot parse, before any request" do
     report_requests()
 
     for url <- [
@@ -286,7 +286,7 @@ defmodule Cinder.Download.Client.TransmissionTest do
     assert_received {:fetched, :https, 443, "/file.torrent"}
   end
 
-  test "add/2 refuses a download_url that is neither a magnet nor an http(s) URL, before any request" do
+  test "add/1 refuses a download_url that is neither a magnet nor an http(s) URL, before any request" do
     report_requests()
 
     for url <- [
