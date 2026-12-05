@@ -81,6 +81,7 @@ defmodule Cinder.Indexers.Definitions do
     LoadResult,
     Set,
     StoredSet,
+    StoredTerm,
     UpdateRun
   }
 
@@ -744,14 +745,24 @@ defmodule Cinder.Indexers.Definitions do
     }
   end
 
-  # Only rows under the current fingerprint reach here, so every atom in `detail` exists.
   defp result(%LoadResult{outcome: :loads}), do: :loads
 
   defp result(%LoadResult{outcome: :not_supported, detail: detail}),
-    do: {:not_supported, :erlang.binary_to_term(detail, [:safe])}
+    do: {:not_supported, decode_detail(detail)}
 
   defp result(%LoadResult{outcome: :fails, detail: detail}),
-    do: {:fails, :erlang.binary_to_term(detail, [:safe])}
+    do: {:fails, decode_detail(detail)}
+
+  # `result_row/4` writes `detail` from the load check's answer (`LoadCheck.check/1` unless a
+  # test passes `:check`): nil for a copy that loads, else its unsupported codes, which `Loader`
+  # and `LoadCheck` create, or a `Loader.reason()`. `StoredTerm.decode/2` loads both first, since
+  # the dev app may run no load check before it reads a stored result (#1841). A new writer of
+  # `detail`, or a new module whose atoms it stores, joins this list.
+  @detail_modules [Loader, LoadCheck]
+
+  @doc false
+  @spec decode_detail(binary()) :: term()
+  def decode_detail(detail), do: StoredTerm.decode(detail, @detail_modules)
 
   @typedoc "A copy `pin/2` checked: its row id, its blob hash and its loaded definition."
   @type pinned :: %{copy_id: pos_integer(), blob_sha: String.t(), definition: map()}
@@ -1102,7 +1113,18 @@ defmodule Cinder.Indexers.Definitions do
   end
 
   defp hold_of(%Pin{hold: nil}), do: nil
-  defp hold_of(%Pin{hold: hold}), do: :erlang.binary_to_term(hold, [:safe])
+  defp hold_of(%Pin{hold: hold}), do: decode_hold(hold)
+
+  # `write_pin/4` writes `hold`: a `Hold.reason()`, whose `{:not_supported, feature}` carries a
+  # `Loader` or `LoadCheck` code, or a `{:needs_newer_cinder, version}` this module names.
+  # `StoredTerm.decode/2` loads `Hold`, `Loader` and `LoadCheck` first, since the dev app may
+  # decide no hold before it reads a stored one (#1841). A new writer of `hold`, or a new module
+  # whose atoms it stores, joins this list.
+  @hold_modules [Hold, Loader, LoadCheck]
+
+  @doc false
+  @spec decode_hold(binary()) :: term()
+  def decode_hold(hold), do: StoredTerm.decode(hold, @hold_modules)
 
   @doc """
   The credential hosts the held copy of the configured indexer `id` names that its running copy

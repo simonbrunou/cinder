@@ -11,6 +11,8 @@ defmodule Cinder.Indexers.Definitions.UpdateRun do
   """
   use Ecto.Schema
 
+  alias Cinder.Indexers.Definitions.{Archive, Source, StoredTerm, Updater}
+
   @type t :: %__MODULE__{}
 
   @doc "The id of the one row."
@@ -22,10 +24,16 @@ defmodule Cinder.Indexers.Definitions.UpdateRun do
   def encode_error({:failed, tag}), do: :erlang.term_to_binary(tag)
   def encode_error(_outcome), do: nil
 
+  # `Updater` writes `error`: a `Source.error()`, an `Archive.reason()` or its own `:crashed`.
+  # `StoredTerm.decode/2` loads the three first, since the dev app may run no update before it
+  # reads a stored run (#1841). A new writer of `error`, or a new module whose atoms it stores,
+  # joins this list.
+  @error_modules [Source, Archive, Updater]
+
   @doc "The closed tag of a failed run, nil for any other run or none."
   @spec error(t() | nil) :: term()
   def error(%__MODULE__{outcome: :failed, error: error}),
-    do: :erlang.binary_to_term(error, [:safe])
+    do: StoredTerm.decode(error, @error_modules)
 
   def error(_run), do: nil
 
