@@ -1338,6 +1338,39 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
       assert status(indexer).credentials_rejected_by == :login_post
     end
 
+    # #1855: a `login` block keeps a 2xx login page as the login sign, also when the indexer
+    # stores no secret value, as with a login whose inputs read no setting.
+    for {kind, stores_secret?} <- [
+          {"with a stored password", true},
+          {"with a login and no stored secret", false}
+        ] do
+      test "a 2xx login page before and after the grab's login is :indexer_auth_failed, #{kind}" do
+        indexer =
+          if unquote(stores_secret?),
+            do: t9_login!(post_login()),
+            else: t9_login!(post_login(%{"inputs" => obj([{"agree", "1"}])}), %{})
+
+        login_form =
+          ~s|<html><body><form action="/login.php" method="post"><input name="username">| <>
+            ~s|<input type="password" name="password"></form></body></html>|
+
+        route(%{
+          "t9.test" => fn conn, _query ->
+            case conn.request_path do
+              "/login.php" -> with_cookie(conn, "sid=s3ss10n")
+              "/torrent/1" -> {200, "text/html", login_form}
+            end
+          end
+        })
+
+        stored_t9!(indexer)
+
+        assert grab(indexer) == {:error, :indexer_auth_failed}
+        assert counts(sent()) == %{"/torrent/1" => 2, "/login.php" => 1}
+        assert status(indexer).credentials_rejected_by == :login_post
+      end
+    end
+
     test "a details page's Set-Cookie from the site updates the stored jar" do
       indexer = t9_login!(post_login())
 

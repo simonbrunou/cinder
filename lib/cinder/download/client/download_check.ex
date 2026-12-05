@@ -44,7 +44,9 @@ defmodule Cinder.Download.Client.DownloadCheck do
      its bytes instead: an `<input` tag whose bytes up to the first `>`, or to the end of the
      body when no `>` follows, set `type` to `password`, outside every comment, where a comment
      runs from any `<!--` to the next `-->` or the end of the body. Only the worker's answer is a
-     parser's.
+     parser's. Under the `login_page_2xx: false` option, a page on a 2xx is no login sign and
+     goes on to step 4, while the login redirect and a 401 or 403 page with a password input
+     stay one: the Cardigann grab passes it for an indexer with no credentials (#1855).
   4. Every other answer is read by `Cinder.Acquisition.Indexer.NewznabAnswer.classify/4` and
      sorted below, the first row that matches winning. "Trusted" means every hop stayed on the
      source origin (`Fetch`'s `:trusted`); `tag` is the fetch's `error_tag`. The status reads
@@ -153,8 +155,13 @@ defmodule Cinder.Download.Client.DownloadCheck do
 
   defp checked(answer, :none, opts) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    login_ms = Keyword.get(opts, :login_deadline_ms, @login_deadline_ms)
-    {reason, class} = sort(answer, Keyword.fetch!(opts, :error_tag), now, login_ms)
+
+    login = {
+      Keyword.get(opts, :login_deadline_ms, @login_deadline_ms),
+      Keyword.get(opts, :login_page_2xx, true)
+    }
+
+    {reason, class} = sort(answer, Keyword.fetch!(opts, :error_tag), now, login)
     {{:error, reason}, class}
   end
 
@@ -345,8 +352,9 @@ defmodule Cinder.Download.Client.DownloadCheck do
   # --- every other answer ---
 
   # The reason, and the class the parser gave the answer (nil for a login sign or an RSS read).
-  defp sort(answer, tag, now, login_ms) do
-    if login?(answer, login_ms) do
+  # `login`: the login worker's deadline in ms, and whether a 2xx page can be a login sign.
+  defp sort(answer, tag, now, login) do
+    if login?(answer, login) do
       {:indexer_auth_failed, nil}
     else
       classified = classify(answer, now)
@@ -357,13 +365,13 @@ defmodule Cinder.Download.Client.DownloadCheck do
   defp class_of({:error, class}), do: class
   defp class_of({:ok, _items}), do: nil
 
-  defp login?(%{trusted: true, login_redirect: true}, _login_ms), do: true
+  defp login?(%{trusted: true, login_redirect: true}, _login), do: true
 
-  defp login?(%{trusted: true, status: status} = answer, login_ms)
-       when status in 200..299 or status in [401, 403],
+  defp login?(%{trusted: true, status: status} = answer, {login_ms, page_2xx?})
+       when (status in 200..299 and page_2xx?) or status in [401, 403],
        do: html?(answer) and login_form?(answer.body, login_ms)
 
-  defp login?(_answer, _login_ms), do: false
+  defp login?(_answer, _login), do: false
 
   # The worker's answer, or the byte reader's when no worker starts or the worker fails.
   defp login_form?(body, login_ms) when is_binary(body) and login_ms > 0 do

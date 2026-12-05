@@ -30,13 +30,14 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
      when the path has one, for a GET, or as a form body for a `method: post`. The link is its
      `Referer` when the link is on a credential host and holds only printable ASCII; a
      `Referer` the definition sets never goes on it. Prowlarr reads no status of this answer.
-     Here a trusted answer that is a login redirect, a 401, a 429 or a login page goes to the
-     check as it is, which reads the indexer's rejected credentials or limit. A path or input
-     whose template does not render, a path that does not resolve, a URL whose text the rules
-     refuse and a redirect to a magnet are `{:cardigann_grab, :before_failed}`, its template
-     limits aside, which keep their `{:cardigann_grab, kind}`. An answer past
-     `Fetch.max_bytes/0` is `{:cardigann_grab, :page_too_large}`, and every other refusal or
-     transport failure keeps its tag. Any other answer is passed over unless a block reads it.
+     Here a trusted answer that is a login redirect, a 401, a 429 or a login page ("The
+     answer") goes to the check as it is, which reads the indexer's rejected credentials or
+     limit. A path or input whose template does not render, a path that does not resolve, a URL
+     whose text the rules refuse and a redirect to a magnet are
+     `{:cardigann_grab, :before_failed}`, its template limits aside, which keep their
+     `{:cardigann_grab, kind}`. An answer past `Fetch.max_bytes/0` is
+     `{:cardigann_grab, :page_too_large}`, and every other refusal or transport failure keeps
+     its tag. Any other answer is passed over unless a block reads it.
   2. The page a block reads is the details page, the link fetched with a GET, or the `before`
      answer for a block with `usebeforeresponse` beside a `before`. The details page is fetched
      at most once. A redirect to a magnet reads as step 4's magnet rule says, and a details page
@@ -50,7 +51,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
      the selected element first. A selector whose template does not render, renders blank, or
      that `Cinder.Indexers.Selector.compile/2` refuses, its `remove` included, is left out of
      the worker's plan, so one bad selector costs no other.
-  3. `infohash` (#1679): on a login page of a credential host, the page goes to the check.
+  3. `infohash` (#1679): on a login page of a credential host ("The answer"), the page goes to
+     the check.
      Otherwise its `hash` and `title` selectors are read, each value trimmed, run through its
      `filters` in the definition's charset and trimmed again, and the magnet is
      `magnet:?xt=urn:btih:<hash>&dn=<title>` (`Cinder.Acquisition.Indexer.Cardigann.Magnet`),
@@ -71,13 +73,13 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
        fragment dropped. One that is not an http(s) URL is skipped. Otherwise it is fetched, and
        with the definition's `testlinktorrent` on (Prowlarr's default), a 2xx answer whose body,
        gzip inflated, starts with a byte other than `d` and is no login page of a credential
-       host moves on to the next selector, as Prowlarr's test fetch does. A link whose chain
-       ends on `:unsupported_download_url`, such as one the URL rules refuse for its userinfo,
-       moves on too. Every other answer goes to the check, with no second fetch. Prowlarr
+       host ("The answer") moves on to the next selector, as Prowlarr's test fetch does. A link
+       whose chain ends on `:unsupported_download_url`, such as one the URL rules refuse for its
+       userinfo, moves on too. Every other answer goes to the check, with no second fetch. Prowlarr
        fetches the details page once per selector; Cinder fetches it once.
   5. With no selector left, the page itself, when it is a login page of a credential host
-     (`Cinder.Download.Client.DownloadCheck`'s login sign) goes to the check, which reads
-     `:indexer_auth_failed`. That page is the details page when one was fetched, else the
+     ("The answer"), goes to the check, which reads `:indexer_auth_failed`. That page is the
+     details page when one was fetched, else the
      `before` answer. Otherwise the answer is the first limit a selector's template or filter
      hit, in file order (`{:cardigann_grab, :regex_limit}` or
      `{:cardigann_grab, :filter_output_cap}`), else `{:cardigann_grab, :no_link}`. A filter that
@@ -107,12 +109,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     A request or worker the deadline ends is `{:cardigann_grab, :deadline}`; a worker its own cap
     ends first is `{:cardigann_grab, :parser_failed}`.
   - A login check (`DownloadCheck`'s login sign, read on a page before the final answer and in
-    the final answer's check) that reads a trusted HTML page on a 2xx, 401 or 403 starts a
-    parser worker of its own (#1769). Its deadline is the smaller of `worker_ms/0` and the time
-    left when the check starts, counted from the worker's start. When that deadline ends the
-    worker, or it fails otherwise, the check reads the page by its bytes, as it does when no time
-    is left and it starts no worker. Its answers stay the check's: none is `:deadline` or
-    `:parser_failed`.
+    the final answer's check) that reads a trusted HTML page on a 401 or 403, or on a 2xx for an
+    indexer with credentials ("The answer"), starts a parser worker of its own (#1769).
+    Its deadline is the smaller of `worker_ms/0` and the time left when the check starts,
+    counted from the worker's start. When that deadline ends the worker, or it fails otherwise,
+    the check reads the page by its bytes, as it does when no time is left and it starts no
+    worker. Its answers stay the check's: none is `:deadline` or `:parser_failed`.
   - A worker plan whose rendered selectors hold a secret setting's value that the page does not
     hold already (`Fetch.worker_secret?/3`) reaches no worker: the grab is
     `{:cardigann_grab, :definition_error}`, as no secret goes into the worker's input
@@ -193,6 +195,17 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   credentials or error, and only such a chain's `:https_downgrade` is recorded. A transport tag
   of `request/3` passes as it is, and every refusal is a closed atom or tag: no error holds a
   URL, a header, a cookie or a body, and nothing here logs.
+
+  A login page is a trusted answer that `Cinder.Download.Client.DownloadCheck` reads as
+  `:indexer_auth_failed`, such as a 401, a Newznab error 100 to 102 or 910, or an HTML page with
+  a password input on a 2xx, 401 or 403. For an indexer with no credentials, a 2xx HTML page
+  with a password input is never one (#1855), since a public tracker can show a login form on
+  every page. Such an indexer's definition has no `login` block, and none of its stored secret
+  settings holds a value that is not blank and differs from the setting's default
+  (`request.secrets` is empty). Each step above reads a login page so, and the check runs under
+  `login_page_2xx: false` for that indexer, so such a page answers what it answers without the
+  password input. The login redirect and a 401 or 403 page with a password input stay the login
+  sign for every indexer.
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann
@@ -285,9 +298,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     deadline_at = System.monotonic_time(:millisecond) + deadline_ms()
     request = request(copy, deadline_at, opts)
     variables = variables(copy, url)
+    credentials? = credentials?(copy, request)
 
     state = %{
       request: with_reference(request, true),
+      credentials?: credentials?,
       references: references(request),
       deadline_at: deadline_at,
       jar: Jar.new(),
@@ -316,7 +331,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
         client_answer
 
       {fetched, from_source} ->
-        check_opts = Keyword.put(opts, :login_deadline_ms, login_ms(deadline_at))
+        check_opts =
+          Keyword.merge(opts,
+            login_deadline_ms: login_ms(deadline_at),
+            login_page_2xx: credentials?
+          )
+
         NewznabGrab.checked_and_recorded(indexer, fetched, from_source, check_opts)
     end
   end
@@ -363,7 +383,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     answer = run(copy, url, under(state, run, session))
 
     cond do
-      not login_sign?(answer, state.deadline_at) ->
+      not login_sign?(answer, state) ->
         answer
 
       session.logged_in? or Login.method(copy.definition) == :cookie ->
@@ -383,7 +403,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
 
   defp rerun(run, copy, url, state, session) do
     answer = run(copy, url, under(state, run, session))
-    if login_sign?(answer, state.deadline_at), do: rejected(run), else: answer
+    if login_sign?(answer, state), do: rejected(run), else: answer
   end
 
   # The block runs on the session's jar, and a jar its answers change goes to the stored row.
@@ -393,10 +413,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   # A trusted answer that says the session is not logged in: a redirect to a login path, or an
   # answer `DownloadCheck` reads as `:indexer_auth_failed` (`login_page?/2`), an HTTP 401 and a
   # login page among them.
-  defp login_sign?({{:ok, %{trusted: true} = page}, _from_source}, deadline_at),
-    do: page.login_redirect or login_page?(page, deadline_at)
+  defp login_sign?({{:ok, %{trusted: true} = page}, _from_source}, state),
+    do: page.login_redirect or login_page?(page, state)
 
-  defp login_sign?(_answer, _deadline_at), do: false
+  defp login_sign?(_answer, _state), do: false
 
   # A login that did not log in, its class already recorded by the session.
   defp login_refusal({:error, {:rejected_credentials, _by}}), do: refused_login()
@@ -516,7 +536,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   defp before_answer({:ok, page}, trusted, state) do
     if page.trusted and
          (page.login_redirect or page.status in [401, 429] or
-            login_page?(page, state.deadline_at)),
+            login_page?(page, state)),
        do: {:stop, {{:ok, page}, trusted}},
        else: {:ok, {page, trusted}, state}
   end
@@ -618,7 +638,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
 
     case page(source, url, state) do
       {:ok, page, trusted, state} ->
-        if login_page?(page, state.deadline_at),
+        if login_page?(page, state),
           do: {{:ok, page}, trusted},
           else: {infohash_magnet(block, page, state), trusted}
 
@@ -875,7 +895,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   end
 
   defp try_values(_copy, [], {page, page_trusted}, limit, state) do
-    if login_page?(page, state.deadline_at),
+    if login_page?(page, state),
       do: {{:ok, page}, page_trusted},
       else: {{:error, {:cardigann_grab, limit || :no_link}}, page_trusted}
   end
@@ -964,23 +984,33 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   defp torrent_start?({:ok, %{status: status, body: body} = answer}, max_bytes, state)
        when status in 200..299 do
     case DownloadCheck.inflated(body, max_bytes) do
-      {:ok, <<first, _rest::binary>>} -> first == ?d or login_page?(answer, state.deadline_at)
+      {:ok, <<first, _rest::binary>>} -> first == ?d or login_page?(answer, state)
       _empty_or_too_large -> true
     end
   end
 
   defp torrent_start?(_fetched, _max_bytes, _state), do: true
 
-  defp login_page?(answer, deadline_at) do
+  # Whether `DownloadCheck` reads `answer` as `:indexer_auth_failed`, under the final check's
+  # rule: for an indexer with no credentials, a 2xx page with a password input is none
+  # (`credentials?/2`).
+  defp login_page?(answer, state) do
     match?(
       {:error, :indexer_auth_failed},
       DownloadCheck.check({:ok, answer},
         max_bytes: Fetch.max_bytes(),
         error_tag: :login_check,
-        login_deadline_ms: login_ms(deadline_at)
+        login_deadline_ms: login_ms(state.deadline_at),
+        login_page_2xx: state.credentials?
       )
     )
   end
+
+  # Whether the indexer has credentials (#1855): the definition has a `login` block, or a stored
+  # secret setting holds a value (`request.secrets`, the stored secret values that are not blank
+  # and differ from their setting's default). A public tracker can show a login form on every
+  # page, so only such an indexer reads a 2xx page with a password input as rejected credentials.
+  defp credentials?(copy, request), do: copy.definition.login != nil or request.secrets != []
 
   # The login check's worker deadline: the smaller of `worker_ms/0` and the time left before the
   # grab's one deadline. At 0 or less the check starts no worker and reads the page's bytes.

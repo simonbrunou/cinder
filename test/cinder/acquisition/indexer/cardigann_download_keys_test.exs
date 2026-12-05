@@ -52,6 +52,12 @@ defmodule Cinder.Acquisition.Indexer.CardigannDownloadKeysTest do
 
   defp download(definition, block), do: Map.put(definition, "download", block)
 
+  # An indexer of `edit` that stores a password. Only an indexer with credentials
+  # reads a 2xx page with a password input as its rejected credentials (#1855;
+  # `CardigannPublicLoginFormTest` holds the public counterparts).
+  defp t9_password!(edit),
+    do: t9!(&(&1 |> edit.() |> with_setting("password", "password")), %{"password" => "hunter2"})
+
   defp with_setting(definition, name, type) do
     Map.update!(
       definition,
@@ -303,8 +309,8 @@ defmodule Cinder.Acquisition.Indexer.CardigannDownloadKeysTest do
       assert %{backoff: :limit} = IndexerStatus.read([indexer])[indexer.id]
     end
 
-    test "a login page on the before request is the indexer's rejected credentials" do
-      indexer = t9!(&download(&1, %{"before" => %{"path" => "thanks.php"}}))
+    test "a login page on the before request is the indexer's rejected credentials when a password is stored" do
+      indexer = t9_password!(&download(&1, %{"before" => %{"path" => "thanks.php"}}))
       route(%{"t9.test" => fn _conn, _query -> ~s(<form><input type="password"></form>) end})
 
       assert grab(indexer) == {:error, :indexer_auth_failed}
@@ -539,8 +545,8 @@ defmodule Cinder.Acquisition.Indexer.CardigannDownloadKeysTest do
       assert grab(by_filter) == {:error, {:cardigann_grab, :filter_output_cap}}
     end
 
-    test "a login page reads as the indexer's rejected credentials before any selector" do
-      indexer = t9!(&download(&1, %{"infohash" => @infohash}))
+    test "a login page reads as the indexer's rejected credentials before any selector when a password is stored" do
+      indexer = t9_password!(&download(&1, %{"infohash" => @infohash}))
 
       route(%{
         "t9.test" => fn _conn, _query ->

@@ -84,6 +84,12 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
     end)
   end
 
+  # An indexer of `edit` that stores a password. Only an indexer with credentials
+  # reads a 2xx page with a password input as its rejected credentials (#1855;
+  # `CardigannPublicLoginFormTest` holds the public counterparts).
+  defp t9_password!(edit \\ & &1),
+    do: t9!(&(&1 |> edit.() |> with_password()), %{"password" => "hunter2"})
+
   @link_selector %{"selector" => "a.dl", "attribute" => "href"}
 
   # A filter that turns `hunter2` into a form the secret value check does not read, so only the
@@ -629,7 +635,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
     @tag :tmp_dir
     test "the login check's worker ends at the grab's one deadline", %{tmp_dir: tmp} do
       grab_deadline!(6_000)
-      indexer = t9!(&without_download/1)
+      indexer = t9_password!(&without_download/1)
       silent_login_worker!(tmp)
       WorkerPorts.trace!()
       route(%{"t9.test" => fn _conn, _query -> @bytes_login end})
@@ -653,7 +659,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
     @tag :tmp_dir
     test "the details page's login check gets only the time left too", %{tmp_dir: tmp} do
       grab_deadline!(20_000)
-      indexer = t9!(&selectors(&1, [@link_selector]))
+      indexer = t9_password!(&selectors(&1, [@link_selector]))
       WorkerPorts.trace!()
 
       # The first worker, the grab's own on the details page, is the real one and finds no
@@ -695,7 +701,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
     } do
       grab_deadline!(10_000)
       grab_worker!(500)
-      indexer = t9!(&without_download/1)
+      indexer = t9_password!(&without_download/1)
       silent_login_worker!(tmp)
       WorkerPorts.trace!()
       route(%{"t9.test" => fn _conn, _query -> @bytes_login end})
@@ -714,7 +720,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
       tmp_dir: tmp
     } do
       grab_deadline!(1_000)
-      indexer = t9!(&without_download/1)
+      indexer = t9_password!(&without_download/1)
       silent_login_worker!(tmp)
       WorkerPorts.trace!()
       route(%{"t9.test" => fn _conn, _query -> @bytes_login end})
@@ -1122,8 +1128,8 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
       assert %{backoff: :none, last_failure: nil} = status(indexer)
     end
 
-    test "a login page the credential host answers on the details link is auth failed" do
-      indexer = t9!()
+    test "a login page the credential host answers on the details link is auth failed when a password is stored" do
+      indexer = t9_password!()
 
       route(%{
         "t9.test" => fn _conn, _query ->

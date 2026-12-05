@@ -14,7 +14,7 @@
   a body that is not empty, does not start with `d` once inflated, and is no login page of the
   indexer, moves on to the next selector. Every answer goes through the shared download check,
   which records the indexer's limit, rejected credentials or failure in Native's backoff state as
-  for a Newznab grab, but for the login rules #1680 adds. One 90 s deadline covers the
+  for a Newznab grab, but for the login rules #1680 and #1855 add. One 90 s deadline covers the
   whole grab, and the parser worker is killed at it. Each request goes only to a public
   address, follows at most five redirects, is never retried and adds no `Referer` of its own,
   but for #1679's `before` request and #1680's form login. A request that would carry a secret

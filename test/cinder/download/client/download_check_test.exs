@@ -636,6 +636,27 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       end
     end
 
+    # #1855: the Cardigann grab passes `login_page_2xx: false` for an indexer with no
+    # credentials. The option is true by default, which the rows without it show.
+    test "under login_page_2xx: false a 2xx page with a password input is no login sign; a 401 or 403 page and a login redirect still are" do
+      page = ~s(<!DOCTYPE html><html><form><input type="password" name="p"></form></html>)
+
+      for {status, opts, reason} <- [
+            {200, [login_page_2xx: false], :challenge_page},
+            {203, [login_page_2xx: false], {:nzb_fetch_status, 203}},
+            {401, [login_page_2xx: false], :indexer_auth_failed},
+            {403, [login_page_2xx: false], :indexer_auth_failed},
+            {200, [], :indexer_auth_failed},
+            {203, [login_page_2xx: true], :indexer_auth_failed}
+          ] do
+        from_source(status, page)
+        assert {status, opts, fetch(@link, opts)} == {status, opts, {:error, reason}}
+      end
+
+      serve(%{"/getnzb/1" => redirect_to("/login")})
+      assert fetch(@link, login_page_2xx: false) == {:error, :indexer_auth_failed}
+    end
+
     test "a password input inside an HTML comment, closed, left open or over several lines, is no login sign" do
       for comment <- [
             ~s(<!-- <input type="password"> -->),
