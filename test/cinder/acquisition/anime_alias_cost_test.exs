@@ -8,7 +8,7 @@ defmodule Cinder.Acquisition.AnimeAliasCostTest do
   import Mox
 
   alias Cinder.Acquisition
-  alias Cinder.Acquisition.{Anime, AnimeParser, IndexerMock, Release}
+  alias Cinder.Acquisition.{Anime, AnimeParser, AnimeParseReuse, IndexerMock, Release}
   alias Cinder.Acquisition.IndexerSource.{Prowlarr, Report}
   alias Cinder.CallTrace
   alias Cinder.Catalog.TitleAlias
@@ -314,6 +314,32 @@ defmodule Cinder.Acquisition.AnimeAliasCostTest do
     assert candidates.(changed) == candidates.(Map.delete(changed, :anime_titles))
   end
 
+  test "a parse reuse inside another reuses none of the outer one's parses, and gives them back" do
+    title = "[G] Bakemonogatari 2 - S01E05 [1080p]"
+    parser_context = %{kind: :series, titles: ["Bakemonogatari 2"], allow_unscoped_standard: true}
+    parse = fn -> AnimeParseReuse.parse(title, parser_context) end
+
+    {_, calls} =
+      CallTrace.calls({AnimeParser, :parse, 2}, fn ->
+        AnimeParseReuse.within(fn ->
+          parse.()
+
+          AnimeParseReuse.within(fn ->
+            parse.()
+            parse.()
+          end)
+
+          parse.()
+        end)
+
+        parse.()
+      end)
+
+    # One parse in the outer scope, one in the inner scope, none in the outer scope once the
+    # inner one ends, and one outside both.
+    assert length(calls) == 3
+  end
+
   describe "a parity compare of an anime search" do
     @t0 ~U[2026-11-25 10:00:00Z]
 
@@ -388,8 +414,9 @@ defmodule Cinder.Acquisition.AnimeAliasCostTest do
       Map.put(record, :result, elem(Picks.replay(search, search.opts, recorded), 0))
     end
 
-    # Each call's rows as the side returns them: Prowlarr tags only `search_tv/3`'s rows
-    # (`Cinder.Acquisition.IndexerSource.Prowlarr`), Native tags each row.
+    # Each call's rows as the side returns them, each tagged with its query's origin: both sides
+    # tag `search_tv/3`'s TVDB id rows `[:id_scoped]` and `search_tv_query/2`'s `[:free_text]`
+    # (`Cinder.Acquisition.IndexerSource.Prowlarr`).
     defp side_rows(side, callback, index, row_count) do
       origins = if callback == :search_tv, do: [:id_scoped], else: [:free_text]
       native_only = if side == :native and index == 0, do: [List.last(rows(row_count + 1))]
@@ -399,7 +426,7 @@ defmodule Cinder.Acquisition.AnimeAliasCostTest do
           download_url: "#{row.download_url}/#{index}",
           indexer_id: if(side == :native, do: 1, else: 11),
           indexer_source: Atom.to_string(side),
-          query_origins: if(side == :native or origins == [:id_scoped], do: origins)
+          query_origins: origins
         })
       end
     end
@@ -440,6 +467,103 @@ defmodule Cinder.Acquisition.AnimeAliasCostTest do
       assert few == Map.new(few, fn {title, _} -> {title, few_replays} end)
       assert many_replays == few_replays
       assert many == few
+    end
+
+    # #1974: the compare's `AnimeParser.parse/2` calls and anime replays, and its result.
+    defp compare_parses(run) do
+      {_, replays} =
+        CallTrace.calls({Acquisition, :judge_anime_episodes, 3}, fn -> Parity.compare(run) end)
+
+      {result, parses} = CallTrace.calls({AnimeParser, :parse, 2}, fn -> Parity.compare(run) end)
+      {parses, length(replays), result}
+    end
+
+    test "parses each release title and parser context once, however many replays" do
+      context = context(20)
+
+      for {row_count, pairs} <- [{1, 3}, {10, 21}] do
+        run = anime_run(context, row_count)
+        {parses, replays, result} = compare_parses(run)
+
+        # Positive control: the compare replays the search under each set of known differences,
+        # and each replay reads every row.
+        assert result.retry == [0]
+        assert replays > 10
+
+        # Each call parses a pair no earlier call parsed: the trace holds `pairs` distinct pairs,
+        # each once. A key on the title alone parses 11 times at 10 rows.
+        assert length(parses) == pairs
+        assert parses |> Enum.map(& &1.args) |> Enum.uniq() |> length() == pairs
+
+        # A second compare in the same process starts with nothing reused.
+        assert {^parses, ^replays, ^result} = compare_parses(run)
+      end
+    end
+
+    test "keeps the parses of one title under two parser contexts apart" do
+      {parses, _replays, _result} = compare_parses(anime_run(context(20), 1))
+
+      # The two parser contexts the search gives: `search_tv/3`'s rows with
+      # `allow_unscoped_standard: true`, the free-text rows with `false`.
+      [%{args: [_title, traced]} | _] = parses
+      scoped = %{traced | allow_unscoped_standard: true}
+      free_text = %{traced | allow_unscoped_standard: false}
+
+      title = "[G] Owarimonogatari S01E05 [1080p]"
+      expected = Enum.map([scoped, free_text], &AnimeParser.parse(title, &1))
+
+      # Positive control: the two contexts give this title two different parses.
+      assert [%{role: :story, coordinates: [_]}, %{role: :unknown, coordinates: []}] = expected
+
+      {answers, calls} =
+        CallTrace.calls({AnimeParser, :parse, 2}, fn ->
+          AnimeParseReuse.within(fn ->
+            for _round <- 1..2,
+                parser_context <- [scoped, free_text],
+                do: AnimeParseReuse.parse(title, parser_context)
+          end)
+        end)
+
+      assert answers == expected ++ expected
+      assert Enum.map(calls, & &1.args) == [[title, scoped], [title, free_text]]
+
+      # The compare parsed the fixture's own titles under both contexts.
+      contexts = parses |> Enum.map(&List.last(&1.args)) |> Enum.uniq()
+      assert Enum.sort(contexts) == Enum.sort([scoped, free_text])
+    end
+
+    test "reuses no parse after the compare returns or raises" do
+      context = context(20)
+      row_count = 3
+      {_, before} = CallTrace.calls({AnimeParser, :parse, 2}, fn -> judge(context, row_count) end)
+
+      # Positive control: with no compare, the search parses each of its releases once.
+      assert length(before) == row_count
+
+      run = anime_run(context, row_count)
+      # An indexer with no `name` raises in the report, once the compare has replayed the search.
+      raising = %{run | indexers: Enum.map(run.indexers, &Map.delete(&1, :name))}
+
+      returned = fn -> Parity.compare(run) end
+
+      raised = fn ->
+        {:raised, %KeyError{key: :name}} =
+          try do
+            Parity.compare(raising)
+          rescue
+            error -> {:raised, error}
+          end
+      end
+
+      for compare <- [returned, raised] do
+        {_, replays} = CallTrace.calls({Acquisition, :judge_anime_episodes, 3}, compare)
+        assert length(replays) > 10
+
+        {_, after_compare} =
+          CallTrace.calls({AnimeParser, :parse, 2}, fn -> judge(context, row_count) end)
+
+        assert Enum.map(after_compare, & &1.args) == Enum.map(before, & &1.args)
+      end
     end
   end
 end

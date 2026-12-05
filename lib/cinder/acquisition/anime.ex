@@ -2,7 +2,16 @@ defmodule Cinder.Acquisition.Anime do
   @moduledoc "Bounded anime-aware query planning and release aggregation."
 
   alias Cinder.Acquisition
-  alias Cinder.Acquisition.{AnimeParser, AnimePreferences, Release, ReleaseJudge, Scorer}
+
+  alias Cinder.Acquisition.{
+    AnimeParser,
+    AnimeParseReuse,
+    AnimePreferences,
+    Release,
+    ReleaseJudge,
+    Scorer
+  }
+
   alias Cinder.Acquisition.IndexerSource.Report
   alias Cinder.Catalog.{AnimeResolver, Episode, EpisodeNumbering, TitleAlias}
   alias Cinder.Download.Intent
@@ -325,7 +334,9 @@ defmodule Cinder.Acquisition.Anime do
       read_season_one_range: true
     }
 
-    parsed = AnimeParser.parse(release.title, parser_context)
+    # A parity compare parses an episode release's title and context once, however many times it
+    # replays the search (#1974).
+    parsed = AnimeParseReuse.parse(release.title, parser_context)
 
     %{
       release

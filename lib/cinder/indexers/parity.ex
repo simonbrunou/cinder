@@ -128,6 +128,7 @@ defmodule Cinder.Indexers.Parity do
   and `report` the text `Cinder.Indexers.Parity.Text` writes; its moduledoc lists what it prints.
   """
 
+  alias Cinder.Acquisition.AnimeParseReuse
   alias Cinder.Acquisition.IndexerSource.Report
   alias Cinder.Indexers.Parity.{HistoryMatch, Picks, Rows, Text}
 
@@ -145,6 +146,12 @@ defmodule Cinder.Indexers.Parity do
           report: String.t()
         }
   def compare(run) do
+    # Each replay of an anime episode search reads the same rows: parse each release title and
+    # parser context once (#1974). The anime movie's group fill parses on every replay.
+    AnimeParseReuse.within(fn -> compare_run(run) end)
+  end
+
+  defp compare_run(run) do
     ctx = context(run)
     searches = run.searches |> Enum.with_index() |> Enum.map(&evaluate_search(&1, ctx))
     cells = cells(ctx, searches)
