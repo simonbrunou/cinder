@@ -15,6 +15,12 @@
 # either, and only one of them.
 #
 # It stops at the first check that fails:
+#   0. no merge hold is set (AGENTS.md "Merge authority"): the repo's label list, read page by
+#      page until the label or an empty page, holds a `merge-hold` label, and no open issue that
+#      is not a PR carries it in its own labels, on any page of the labelled open issues up to an
+#      empty page. A non-200 or non-array answer to any page stops it, naming that answer alone.
+#      A stop on holds names each one's number, title, URL and how long it has been open, or its
+#      raw created_at when that does not parse;
 #   1. the PR is open against main; its head SHA comes from the API, never from a local branch;
 #      a squash's PR title does not already end in another number, such as its issue's `(#n)`,
 #      since the squash appends the PR's own; a --body-file's first line is not that title, with
@@ -47,10 +53,10 @@
 #      on the merged tree in a temporary worktree, unless the head already contains origin/main.
 #      Its header says what it selects and how it runs them. It takes 1 to 5 minutes when it runs
 #      any, so give a foreground call a 600 s timeout.
-# Then it POSTs the merge with head_commit_id (Forgejo answers 409 when the branch moved after
-# CI) and delete_branch_after_merge, retries a 405 every 20 s, 15 times at most, re-running
-# checks 3 to 5 before each attempt and check 7 when the merged tree changed since its last pass,
-# and asserts the PR reports merged.
+# Then it runs check 0 again and POSTs the merge with head_commit_id (Forgejo answers 409 when
+# the branch moved after CI) and delete_branch_after_merge, retries a 405 every 20 s, 15 times at
+# most, re-running checks 3 to 5 before each attempt, check 7 when the merged tree changed since
+# its last pass, then check 0, and asserts the PR reports merged.
 #
 # It cannot check the first Merge authority condition. Run it only once a code review ran on the
 # diff (the `code-review` skill or the `pr-review-toolkit:code-reviewer` agent) and its real
@@ -122,6 +128,58 @@ api() {
   http_status=${out##*$'\n'}
   http_body=${out%$'\n'*}
 }
+
+# list_page PATH: GETs PATH (which ends in a query) as a page of a list, failing on a non-200 or
+# on a body that is not a JSON array. The callers ask pages 1, 2 and so on, until one comes back
+# empty or, for the labels, holds merge-hold: Forgejo can cap the limit below the one asked for.
+list_page() {
+  api GET "$1"
+  [[ $http_status == 200 ]] || fail "GET $1 answered $http_status, so the merge hold is unknown"
+  jq -e 'type == "array"' <<<"$http_body" >/dev/null 2>&1 ||
+    fail "GET $1 answered no JSON array, so the merge hold is unknown"
+}
+
+# 0. The merge hold (AGENTS.md "Merge authority"): an open issue labelled merge-hold. Forgejo
+# answers an unfiltered list for a label name it does not know, so the label must exist first,
+# and only an open issue, not a PR, whose own labels hold merge-hold counts.
+check_hold() {
+  local page=1 found=false held=
+  while :; do
+    list_page "/labels?limit=50&page=$page"
+    jq -e 'any(.[]; .name? == "merge-hold")' <<<"$http_body" >/dev/null && found=true && break
+    [[ $(jq length <<<"$http_body") -gt 0 ]] || break
+    page=$((page + 1))
+  done
+  [[ $found == true ]] ||
+    fail "the repo has no merge-hold label, so the merge hold cannot be read: Forgejo answers every open issue for a label name it does not know. Report it; merges wait until the label is back."
+  page=1
+  while :; do
+    list_page "/issues?state=open&type=issues&labels=merge-hold&limit=50&page=$page"
+    [[ $(jq length <<<"$http_body") -gt 0 ]] || break
+    held+=$(jq -j '
+      def age:
+        (.created_at | strings | capture("^(?<t>[0-9-]{10}T[0-9:]{8})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")) as $c
+        | ($c.t + "Z" | fromdateiso8601)
+          - (if $c.z == "Z" then 0
+             else ($c.z[0:1] + "1" | tonumber) * (($c.z[1:3] | tonumber) * 3600 + ($c.z[4:6] | tonumber) * 60)
+             end)
+        | ((now - .) / 60 | floor) as $m
+        | if $m >= 1440 then "\($m / 1440 | floor) d \($m % 1440 / 60 | floor) h"
+          elif $m >= 60 then "\($m / 60 | floor) h \($m % 60) min"
+          else "\($m) min" end
+        | "open for \(.)";
+      .[]
+      | objects
+      | select(.state == "open" and .pull_request == null and any(.labels[]?; .name == "merge-hold"))
+      | "#\(.number) \"\(.title)\" (\(.html_url)), \((try age) // "opened at \(.created_at)"); "' <<<"$http_body") ||
+      fail "the merge-hold issues could not be read, so the merge hold is unknown"
+    page=$((page + 1))
+  done
+  [[ -z $held ]] ||
+    fail "merge hold: ${held%; }. The thread that set each hold closes its issue once its prod run returns or fails, and merges resume once no such issue is open. Wait for that or report it; never close another thread's hold."
+  echo "merge hold: none"
+}
+check_hold
 
 # 1. The PR and its head.
 api GET "/pulls/$pr"
@@ -367,6 +425,10 @@ fi
 
 check_fences
 
+# Check 7 can take minutes, so the hold is read again right before the POST and before each
+# 405 retry's POST; a dry run reads it here too and so stops as the merge would.
+check_hold
+
 if $dry_run; then
   echo "would POST /pulls/$pr/merge with:"
   jq . <<<"$payload"
@@ -391,6 +453,7 @@ while :; do
       check_against_main
       check_skip
       check_fences
+      check_hold
       ;;
     409) fail "409: the branch moved after CI ran on $sha" ;;
     *) fail "POST /pulls/$pr/merge answered $http_status: $http_body" ;;

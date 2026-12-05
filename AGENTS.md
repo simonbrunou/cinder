@@ -87,6 +87,25 @@ migration versions and names, and the fences below on the merged tree, then merg
 that SHA. It cannot check the review. Its header lists each check and flag, and its squash stops
 (a title ending in another `(#N)`, several non-merge commits) print the fix.
 
+A merge hold stops every `scripts/merge-pr` run, `--dry-run` and Renovate `[security]` merges
+included: an open issue labelled `merge-hold`. Each merge triggers a prod deploy, which ended
+#1690's first parity run. So before a long prod run over `bin/cinder rpc`, such as
+`Cinder.Indexers.ParityRun.run/1`:
+
+1. Open an issue, or label an existing one, `merge-hold`, naming the run and when you expect it
+   to end.
+2. Check that prod serves `main`'s head as the `ship-cinder-pr-on-forgejo` skill's "Verify the
+   prod deploy" says. The hold does not stop a merge that landed before it, nor one whose last
+   hold read came before it.
+3. Start the run.
+4. Once the run returns or fails, close your hold issue. Merges resume once no open issue carries
+   the label.
+
+The script reads the hold before it reads the PR and again right before each merge POST. It also
+stops when the repo has no `merge-hold` label, since Forgejo answers every open issue for a label
+name it does not know. When it stops on a hold another thread set, wait for that issue to close or
+report the hold: only the thread that set a hold closes its issue.
+
 A branch behind `main` with no conflict merges as it is, with no sync and no CI re-run. The
 accepted risk is that two PRs that pass apart can break `main` together. After every merge, the
 merging agent checks whether to wait for `main`'s CI run, which shows that break:

@@ -2,8 +2,12 @@ defmodule Cinder.MergePrScriptTest do
   # Runs a copy of `scripts/merge-pr` in a fixture clone of a bare origin, with a stub `curl` that
   # answers the Forgejo API from files, a stub `sleep`, and a stub `scripts/merge-fences` that logs
   # its arguments, so the wiring of check 7 stays covered without the forge or a `mix` run
-  # (#1153). The stub `curl` answers each merge POST with the next code in $STUB/posts, and after
-  # a 405 runs $STUB/move when it exists, which pushes a new origin/main commit.
+  # (#1153). The stub `curl` answers each merge POST with the next code in $STUB/posts, and as it
+  # answers a 405 runs $STUB/move once when it exists: a test's hook, which pushes a new
+  # origin/main commit or sets a merge hold. It answers page N
+  # of the label and issue lists from $STUB/labels-N and $STUB/issues-N, with the HTTP code in
+  # $STUB/labels-code or $STUB/issues-code: by default a `merge-hold` label on page 1, no issue,
+  # and 200. The stub merge-fences runs $STUB/fences-hook once when it exists.
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
@@ -44,6 +48,21 @@ defmodule Cinder.MergePrScriptTest do
       if [[ $code == 405 && -e $STUB/move ]]; then bash "$STUB/move" >&2; rm "$STUB/move"; fi
       [[ $code == 200 ]] && touch "$STUB/merged"
       ;;
+    "GET /labels?"* | "GET /issues?"*)
+      kind=${path%%\\?*}
+      kind=${kind#/}
+      page=${path##*page=}
+      page=${page%%&*}
+      code=200
+      [[ -e $STUB/$kind-code ]] && code=$(cat "$STUB/$kind-code")
+      if [[ -e $STUB/$kind-$page ]]; then
+        body=$(cat "$STUB/$kind-$page")
+      elif [[ $kind == labels && $page == 1 ]]; then
+        body='[{"id":1,"name":"merge-hold"}]'
+      else
+        body='[]'
+      fi
+      ;;
     *) body='{}'; code=404 ;;
   esac
   printf '%s\\n%s' "$body" "$code"
@@ -52,6 +71,7 @@ defmodule Cinder.MergePrScriptTest do
   @fences_stub """
   #!/usr/bin/env bash
   echo "fences $1 $2" >> "$STUB/fences.log"
+  if [[ -e $STUB/fences-hook ]]; then bash "$STUB/fences-hook" >&2; rm "$STUB/fences-hook"; fi
   exit "${FENCES_EXIT:-0}"
   """
 
@@ -403,6 +423,229 @@ defmodule Cinder.MergePrScriptTest do
     assert out =~ "FAIL: scripts/merge-pr here differs from origin/main's copy"
     assert lines(ctx, "fences.log") == ["fences #{ctx.head} #{first}"]
     assert posts(ctx) == 1
+  end
+
+  describe "the merge hold (#1912)" do
+    test "with the label and no held issue, reads both lists first and passes", ctx do
+      {out, code} = run(ctx, ["--dry-run", "7"])
+
+      assert code == 0, out
+      assert out =~ "merge hold: none"
+
+      assert Enum.take(lines(ctx, "curl.log"), 3) == [
+               "GET /labels?limit=50&page=1",
+               "GET /issues?state=open&type=issues&labels=merge-hold&limit=50&page=1",
+               "GET /pulls/7"
+             ]
+    end
+
+    test "a held issue stops the run before it reads the PR, naming it and its age", ctx do
+      first = ago(2 * 3600 + 30 * 60 + 30)
+      second = ago(3 * 86_400 + 4 * 3600 + 1800)
+
+      hold!(ctx, 1, [
+        issue(99, "parity run until 10:45", opened_at(first)),
+        issue(100, "a second hold", opened_at(second))
+      ])
+
+      File.write!(Path.join(ctx.stub, "posts"), "200\n")
+
+      for args <- [["--dry-run", "7"], ["7"]] do
+        File.rm_rf!(Path.join(ctx.stub, "curl.log"))
+        started = DateTime.utc_now()
+        {out, code} = run(ctx, args)
+        ended = DateTime.utc_now()
+
+        assert {args, code} == {args, 1}, out
+
+        # The age is read between the two clock reads, so it is one of the ages they bound.
+        assert Enum.any?(ages(first, started, ended), fn age ->
+                 out =~
+                   ~s(FAIL: merge hold: #99 "parity run until 10:45" ) <>
+                     ~s[(https://git.sbrn.eu/simonbrunou/cinder/issues/99), open for #{age}; ]
+               end),
+               out
+
+        assert Enum.any?(ages(second, started, ended), fn age ->
+                 out =~
+                   ~s(#100 "a second hold" ) <>
+                     ~s[(https://git.sbrn.eu/simonbrunou/cinder/issues/100), open for #{age}. ]
+               end),
+               out
+
+        assert out =~ "never close another thread's hold."
+        refute Enum.any?(lines(ctx, "curl.log"), &String.starts_with?(&1, "GET /pulls/"))
+        assert lines(ctx, "fences.log") == []
+        assert posts(ctx) == 0
+      end
+    end
+
+    # The second time has the form the age reads, with a month and a day no date has.
+    for raw <- ["yesterday", "2026-13-45T10:00:00Z"] do
+      @raw raw
+
+      test "a hold whose open time cannot be read still stops, naming the raw time: #{raw}",
+           ctx do
+        hold!(ctx, 1, [issue(99, "hold", @raw)])
+
+        {out, code} = run(ctx, ["--dry-run", "7"])
+
+        assert code == 1, out
+        url = "https://git.sbrn.eu/simonbrunou/cinder/issues/99"
+        assert out =~ ~s(FAIL: merge hold: #99 "hold" \(#{url}\), opened at #{@raw}.)
+      end
+    end
+
+    test "only an open issue, not a PR, that carries merge-hold itself holds", ctx do
+      hold!(ctx, 1, [
+        Map.put(issue(1, "no label", opened_ago(60)), :labels, [%{name: "needs-triage"}]),
+        Map.put(issue(2, "a PR", opened_ago(60)), :pull_request, %{merged: false}),
+        Map.put(issue(3, "closed", opened_ago(60)), :state, "closed")
+      ])
+
+      {out, code} = run(ctx, ["--dry-run", "7"])
+
+      assert code == 0, out
+      assert out =~ "merge hold: none"
+    end
+
+    test "reads a hold on the second page of the issue list", ctx do
+      hold!(ctx, 1, [Map.put(issue(1, "a PR", opened_ago(60)), :pull_request, %{})])
+      hold!(ctx, 2, [issue(2, "page two", opened_ago(60))])
+
+      {out, code} = run(ctx, ["--dry-run", "7"])
+
+      assert code == 1, out
+      assert out =~ ~s(FAIL: merge hold: #2 "page two")
+    end
+
+    test "stops naming the label when the repo has none, though the issue list is not empty",
+         ctx do
+      File.write!(Path.join(ctx.stub, "labels-1"), ~s([{"id":2,"name":"needs-triage"}]))
+      hold!(ctx, 1, [Map.put(issue(1, "any", opened_ago(60)), :labels, [%{name: "bug"}])])
+
+      {out, code} = run(ctx, ["--dry-run", "7"])
+
+      assert code == 1, out
+      assert out =~ "FAIL: the repo has no merge-hold label, so the merge hold cannot be read"
+      refute Enum.any?(lines(ctx, "curl.log"), &String.starts_with?(&1, "GET /issues"))
+    end
+
+    test "finds the label on a later page of the label list", ctx do
+      File.write!(Path.join(ctx.stub, "labels-1"), ~s([{"id":2,"name":"needs-triage"}]))
+      File.write!(Path.join(ctx.stub, "labels-2"), ~s([{"id":1,"name":"merge-hold"}]))
+
+      {out, code} = run(ctx, ["--dry-run", "7"])
+
+      assert code == 0, out
+      assert out =~ "merge hold: none"
+    end
+
+    for kind <- ["labels", "issues"],
+        {stub_file, body, message} <- [
+          {"code", "500", "answered 500, so the merge hold is unknown"},
+          {"1", ~s({"message":"x"}), "answered no JSON array, so the merge hold is unknown"}
+        ] do
+      @kind kind
+      @stub_file stub_file
+      @body body
+      @message message
+
+      test "a #{kind} answer of #{body} stops the run", ctx do
+        File.write!(Path.join(ctx.stub, "#{@kind}-#{@stub_file}"), @body)
+        File.write!(Path.join(ctx.stub, "posts"), "200\n")
+
+        {out, code} = run(ctx, ["7"])
+
+        assert code == 1, out
+        assert out =~ ~r"FAIL: GET /#{@kind}\?\S+ #{Regex.escape(@message)}"
+        assert posts(ctx) == 0
+      end
+    end
+
+    test "an issue list it cannot read stops the run", ctx do
+      File.write!(Path.join(ctx.stub, "issues-1"), ~s([{"state":"open","labels":["merge-hold"]}]))
+
+      {out, code} = run(ctx, ["--dry-run", "7"])
+
+      assert code == 1, out
+      assert out =~ "FAIL: the merge-hold issues could not be read, so the merge hold is unknown"
+    end
+
+    # Check 7 can take minutes; a hold set meanwhile stops the POST and the dry run's pass.
+    test "a hold set during check 7 stops the run before the POST", ctx do
+      File.write!(Path.join(ctx.stub, "posts"), "200\n")
+
+      for args <- [["--dry-run", "7"], ["7"]] do
+        File.write!(Path.join(ctx.stub, "fences-hook"), hold_script())
+        File.rm_rf!(Path.join(ctx.stub, "issues-1"))
+
+        {out, code} = run(ctx, args)
+
+        assert {args, code} == {args, 1}, out
+        assert out =~ "merge hold: none"
+        assert out =~ ~s(FAIL: merge hold: #99 "late hold")
+        assert posts(ctx) == 0
+      end
+    end
+
+    test "a hold set as the POST answers 405 stops the run before the retry's POST", ctx do
+      File.write!(Path.join(ctx.stub, "posts"), "405\n200\n")
+      File.write!(Path.join(ctx.stub, "move"), hold_script())
+
+      {out, code} = run(ctx, ["7"])
+
+      assert code == 1, out
+      assert out =~ "405 (try again); retry 1 of 15 in 20 s"
+      assert out =~ ~s(FAIL: merge hold: #99 "late hold")
+      assert posts(ctx) == 1
+    end
+  end
+
+  defp issue(number, title, created_at) do
+    %{
+      number: number,
+      title: title,
+      state: "open",
+      pull_request: nil,
+      labels: [%{name: "merge-hold"}],
+      html_url: "https://git.sbrn.eu/simonbrunou/cinder/issues/#{number}",
+      created_at: created_at
+    }
+  end
+
+  # The forge's form, `2026-12-05T04:53:09+01:00`, for `seconds` ago.
+  defp opened_ago(seconds), do: opened_at(ago(seconds))
+
+  defp ago(seconds),
+    do: DateTime.utc_now() |> DateTime.add(-seconds, :second) |> DateTime.truncate(:second)
+
+  defp opened_at(time) do
+    time
+    |> DateTime.add(3600, :second)
+    |> Calendar.strftime("%Y-%m-%dT%H:%M:%S+01:00")
+  end
+
+  # The ages merge-pr can print for a hold opened at `opened`, read between `started` and `ended`.
+  defp ages(opened, started, ended) do
+    from = div(DateTime.diff(started, opened), 60)
+    to = div(DateTime.diff(ended, opened), 60)
+    Enum.map(from..to, &age_text/1)
+  end
+
+  defp age_text(m) when m >= 1440, do: "#{div(m, 1440)} d #{div(rem(m, 1440), 60)} h"
+  defp age_text(m) when m >= 60, do: "#{div(m, 60)} h #{rem(m, 60)} min"
+  defp age_text(m), do: "#{m} min"
+
+  defp hold!(ctx, page, issues),
+    do: File.write!(Path.join(ctx.stub, "issues-#{page}"), JSON.encode!(issues))
+
+  # A hook script that sets a hold, as another thread would while this run is under way. The
+  # stubs call it by its path in the stub folder, so it names its file through $0: tmp_dir paths
+  # can hold an apostrophe.
+  defp hold_script do
+    body = JSON.encode!([issue(99, "late hold", opened_ago(60))])
+    "printf '%s' '#{body}' > \"${0%/*}/issues-1\"\n"
   end
 
   describe "migrations on the merged tree" do

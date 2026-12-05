@@ -9,6 +9,8 @@ defmodule Cinder.Indexers.ParityRun do
 
   `bin/cinder rpc` waits for the run to return with no timeout of its own: Elixir's
   `--rpc-eval`, which it runs, calls `:erpc.call/4` with the default timeout, `:infinity`.
+  Set a merge hold before the run and clear it after, as AGENTS.md "Merge authority" says: each
+  merge to `main` redeploys prod, which ends a run in progress.
 
   ## Options
 
