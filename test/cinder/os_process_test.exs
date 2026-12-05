@@ -3,7 +3,8 @@ defmodule Cinder.Test.OsProcessTest do
   # `Cinder.Library.MediaInfo.FfprobeTest` and `Cinder.Subtitles.Sync.FfsubsyncTest` tell a stub
   # that left no record from one that recorded (#1401). In the `await_record/1` tests no
   # subprocess writes a record: a test writes the file itself, or writes no record. The
-  # `assert_deadline_kill/4` tests (#1845) run the stubs it writes.
+  # `assert_deadline_kill/4` tests (#1845) run the stubs it writes, and some start a shell that
+  # holds a stub's path as an argument (#2050).
   use ExUnit.Case, async: true
 
   alias Cinder.Test.OsProcess
@@ -54,7 +55,9 @@ defmodule Cinder.Test.OsProcessTest do
 
   # The attempts below stand in for a Cardigann call: each runs the stub it gets as the parser
   # worker would, and kills it as a deadline would, or does neither, as a deadline that fired
-  # before the worker started. The deadlines are only numbers here, so no attempt waits one out.
+  # before the worker started. Some also start a shell that holds a stub's path as an argument,
+  # as each process of the worker does until the stub `exec`s its sleep. The deadlines are only
+  # numbers here, so no attempt waits one out.
   describe "assert_deadline_kill/4" do
     test "a stub that records and is killed ends the run, and no later deadline runs", %{
       tmp_dir: tmp
@@ -235,6 +238,157 @@ defmodule Cinder.Test.OsProcessTest do
         end)
 
       assert is_integer(pid)
+    end
+
+    # Attempt 1's holder never runs its stub, so no pidfile ever names it (#2050).
+    test "a live process that holds an earlier attempt's stub path as an argument fails the " <>
+           "run, though that stub never recorded",
+         %{tmp_dir: tmp} do
+      attempt = fn
+        1_500, stub -> send(self(), {:holder, start_holder("sleep 60; true", stub)})
+        10_000, stub -> run_and_kill(stub)
+      end
+
+      error =
+        assert_raise ExUnit.AssertionError, fn ->
+          OsProcess.assert_deadline_kill(tmp, [1_500, 10_000], attempt)
+        end
+
+      assert_received {:holder, holder}
+
+      assert error.message ==
+               "attempt 1's stub (pid #{holder}) still runs after its call returned: its " <>
+                 "command line holds the stub's path"
+    end
+
+    # The holder starts right before the run's last attempt returns, so the scan finds it alive
+    # unless a loaded host runs the scan after the holder's 0.3 s sleep ends. A scan that misses
+    # it still passes the run, but no longer tests the poll. A holder whose exit a loaded host
+    # delays past `dead?/1`'s poll of at least 1 s fails the run, as the test above shows for a
+    # holder that stays alive. Its shell runs `true` after the sleep, so it keeps its arguments
+    # instead of `exec`ing the sleep.
+    test "a holder of a stub path that exits 0.3 s after the last attempt returns passes the run",
+         %{tmp_dir: tmp} do
+      attempt = fn
+        1_500, stub ->
+          send(self(), {:first_stub, stub})
+
+        10_000, stub ->
+          assert_received {:first_stub, first}
+          pid = run_and_kill(stub)
+          start_holder("sleep 0.3; true", first)
+          send(self(), {:recorder, pid})
+      end
+
+      pid = OsProcess.assert_deadline_kill(tmp, [1_500, 10_000], attempt)
+
+      assert_received {:recorder, ^pid}
+    end
+
+    test "a live process that holds a path that only starts with a stub's path passes the run",
+         %{tmp_dir: tmp} do
+      pid =
+        OsProcess.assert_deadline_kill(tmp, [1_500, 10_000], fn _deadline_ms, stub ->
+          prefixed = [stub <> ".pid.tmp", Path.join(tmp, "erl-10")]
+          send(self(), {:holders, Enum.map(prefixed, &{start_holder("sleep 60; true", &1), &1})})
+          run_and_kill(stub)
+        end)
+
+      assert is_integer(pid)
+      assert_received {:holders, holders}
+      # Each holder outlived the check, so the scan read its command line.
+      for {holder, path} <- holders, do: assert(holds?(holder, path))
+    end
+  end
+
+  describe "stub_holders/2" do
+    test "lists each process whose command line holds a stub path as one whole argument", %{
+      tmp_dir: tmp
+    } do
+      [one, two] = for n <- 1..2, do: Path.join(tmp, "erl-#{n}")
+      proc = Path.join(tmp, "proc")
+
+      write_cmdline(proc, "100", ["/bin/sh", "-c", "sleep 60; true", one])
+      write_cmdline(proc, "200", ["/bin/sh", two])
+      write_cmdline(proc, "300", [one <> ".pid.tmp", Path.join(tmp, "erl-10"), "x" <> one])
+      write_cmdline(proc, "400", ["/bin/sh -c #{one}"])
+      # A zombie's command line is empty.
+      write_cmdline(proc, "500", [])
+      # The /proc/self link names the reading process, not a pid.
+      write_cmdline(proc, "self", [one])
+      write_cmdline(proc, "600x", [one])
+
+      assert [{one, 1}, {two, 2}] |> OsProcess.stub_holders(proc) |> Enum.sort() ==
+               [{1, 100}, {2, 200}]
+    end
+
+    test "skips a process that is gone by the time its command line is read", %{tmp_dir: tmp} do
+      proc = Path.join(tmp, "proc")
+      stub = Path.join(tmp, "erl-1")
+      File.mkdir_p!(Path.join(proc, "100"))
+      write_cmdline(proc, "200", [stub])
+
+      assert OsProcess.stub_holders([{stub, 1}], proc) == [{1, 200}]
+    end
+
+    # `File.read/1` opens and reads in one call, so no test can land a reap between the two. The
+    # reader answers as a read of a reaped process's open `cmdline` does.
+    test "skips a process reaped while its command line is read", %{tmp_dir: tmp} do
+      proc = Path.join(tmp, "proc")
+      stub = Path.join(tmp, "erl-1")
+      for pid <- ["100", "200"], do: write_cmdline(proc, pid, [stub])
+      reaped = Path.join([proc, "100", "cmdline"])
+
+      read = fn
+        ^reaped -> {:error, :esrch}
+        path -> File.read(path)
+      end
+
+      assert OsProcess.stub_holders([{stub, 1}], proc, read) == [{1, 200}]
+    end
+
+    test "fails when the proc root cannot be listed", %{tmp_dir: tmp} do
+      proc = Path.join(tmp, "proc")
+
+      error =
+        assert_raise ExUnit.AssertionError, fn -> OsProcess.stub_holders([{"erl-1", 1}], proc) end
+
+      assert error.message == "OsProcess.assert_deadline_kill/4 cannot list #{proc}: enoent"
+    end
+  end
+
+  defp write_cmdline(proc, entry, args) do
+    dir = Path.join(proc, entry)
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "cmdline"), Enum.map(args, &[&1, 0]))
+  end
+
+  # Starts `sh -c <script> <path>` through a port, so `path` is the shell's `$0`, and returns
+  # its OS pid once `/proc/<pid>/cmdline` holds `path`: until the port's process `exec`s the
+  # shell, its command line is its parent's.
+  defp start_holder(script, path) do
+    port = Port.open({:spawn_executable, "/bin/sh"}, [:binary, args: ["-c", script, path]])
+    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    on_exit(fn -> System.cmd("kill", ["-9", to_string(os_pid)], stderr_to_stdout: true) end)
+
+    await_holds(os_pid, path, 500)
+    os_pid
+  end
+
+  # Up to 500 reads, 20 ms apart: at least 10 s, since a loaded host can start the shell late.
+  defp await_holds(os_pid, path, 0), do: flunk("pid #{os_pid} never held #{path} as an argument")
+
+  defp await_holds(os_pid, path, reads) do
+    unless holds?(os_pid, path) do
+      Process.sleep(20)
+      await_holds(os_pid, path, reads - 1)
+    end
+  end
+
+  defp holds?(os_pid, path) do
+    case File.read("/proc/#{os_pid}/cmdline") do
+      {:ok, cmdline} -> path in String.split(cmdline, <<0>>)
+      {:error, _} -> false
     end
   end
 

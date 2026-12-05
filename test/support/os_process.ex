@@ -64,9 +64,15 @@ defmodule Cinder.Test.OsProcess do
   starts no worker, or the deadline kills the stub before it records, and `await_record/1`
   answers `:none`. The next attempt then runs under the next deadline. The last deadline must
   be at least 10 s, docs/agents/testing.md's headroom for a loaded host. Once an attempt's wait
-  reads a record, or the last attempt's wait ends on `:none`, every pid the attempts' pidfiles
-  hold by then must read dead, one a stub wrote after its own wait included. When no attempt's
-  wait read a record, the run fails with a message that names each deadline.
+  reads a record, or the last attempt's wait ends on `:none`, the run looks for every attempt's
+  stub twice, and each pid it finds must read dead through `dead?/1`. First it scans
+  `/proc/*/cmdline` for processes that hold a stub's path as one whole argument: the parser
+  worker's `env`, its limits shell and the stub's own shell each do, until the stub `exec`s its
+  sleep. A host without `/proc` fails the run there. Then it reads every pidfile that exists by
+  then, one a stub wrote after its own wait included. Neither sees a worker forked but not yet
+  running `env`, whose command line is still its parent's, nor a worker started after the
+  check. When no attempt's wait read a record, the run fails with a message that names each
+  deadline.
   """
   @spec assert_deadline_kill(Path.t(), [pos_integer()], (pos_integer(), Path.t() -> any()), [
           {:elapsed_slack_ms, pos_integer()}
@@ -94,7 +100,20 @@ defmodule Cinder.Test.OsProcess do
         end
       end)
 
-    recorded = stubs |> Enum.reverse() |> Enum.with_index(1) |> Enum.flat_map(&record/1)
+    stubs = stubs |> Enum.reverse() |> Enum.with_index(1)
+
+    # The scan comes before the pidfile reads. A stub that records and `exec`s its sleep between
+    # the two still has its pidfile read. In the other order the pidfile would be absent at the
+    # read and the path gone from the stub's command line by the scan.
+    for {n, pid} <- stub_holders(stubs),
+        not dead?(pid),
+        do:
+          flunk(
+            "attempt #{n}'s stub (pid #{pid}) still runs after its call returned: its " <>
+              "command line holds the stub's path"
+          )
+
+    recorded = Enum.flat_map(stubs, &record/1)
 
     for {n, pid} <- recorded,
         not dead?(pid),
@@ -111,6 +130,43 @@ defmodule Cinder.Test.OsProcess do
           "no attempt's stub recorded its pid within its wait, under deadlines of " <>
             Enum.map_join(deadlines, ", ", &"#{&1} ms")
         )
+    end
+  end
+
+  @doc false
+  # Lists `{n, pid}` for each process under `proc` whose command line holds the stub of attempt
+  # `n` as one whole argument, reading each command line with `read`. Only this function's own
+  # tests pass a `proc` other than `/proc` or a `read` other than `File.read/1`.
+  @spec stub_holders(
+          [{Path.t(), pos_integer()}],
+          Path.t(),
+          (Path.t() -> {:ok, binary()} | {:error, File.posix()})
+        ) :: [{pos_integer(), pos_integer()}]
+  def stub_holders(stubs, proc \\ "/proc", read \\ &File.read/1) do
+    attempts = Map.new(stubs)
+
+    entries =
+      case File.ls(proc) do
+        {:ok, entries} ->
+          entries
+
+        {:error, reason} ->
+          flunk("OsProcess.assert_deadline_kill/4 cannot list #{proc}: #{reason}")
+      end
+
+    for entry <- entries,
+        {pid, ""} <- [Integer.parse(entry)],
+        arg <- cmdline(read, Path.join([proc, entry, "cmdline"])),
+        {:ok, n} <- [Map.fetch(attempts, arg)],
+        do: {n, pid}
+  end
+
+  # The arguments are NUL-terminated. A process gone since the listing answers `:enoent`, or
+  # `:esrch` once reaped mid-read.
+  defp cmdline(read, path) do
+    case read.(path) do
+      {:ok, contents} -> String.split(contents, <<0>>, trim: true)
+      {:error, reason} when reason in [:enoent, :esrch] -> []
     end
   end
 
