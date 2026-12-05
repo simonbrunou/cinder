@@ -5,7 +5,8 @@ defmodule Cinder.CodeHealth.AgentDocLineLengthTest do
   # joined two lines into one of 143. The ADRs under docs/adr/ and the changelog.d/ fragments
   # wrap at 100 too: on #839 an edit joined two ADR lines into ones of 148 and 137, which only the
   # Spec reviewer saw, and on #1308 and #1368 (for #913) a fragment's width took hand rewraps.
-  # This fence fails a prose line over 100 characters. It skips a line inside a ``` block, a
+  # GLOSSARY.md wraps at 100 too: on #1736 an edit joined two of its lines into one past 100. This
+  # fence fails a prose line over 100 characters. It skips a line inside a ``` block, a
   # table row, a line holding a URL, and a line holding a code span that, at the line's indent
   # and with one character after it, does not fit in 100 columns, such as a whole `curl` command:
   # no rewrap brings that line under 100. It reads the Markdown line by line, since each prose
@@ -17,9 +18,9 @@ defmodule Cinder.CodeHealth.AgentDocLineLengthTest do
 
   @max 100
 
-  test "no prose line in docs/agents, docs/adr or changelog.d runs past #{@max} characters" do
+  test "no prose line in GLOSSARY.md or a doc folder runs past #{@max} characters" do
     dirs = ["docs/agents", "docs/adr", "changelog.d"]
-    paths = Enum.flat_map(dirs, &Path.wildcard("#{&1}/*.md"))
+    paths = ["GLOSSARY.md" | Enum.flat_map(dirs, &Path.wildcard("#{&1}/*.md"))]
 
     # A wrong glob would pass the check below on nothing.
     for dir <- dirs do

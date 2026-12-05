@@ -720,10 +720,10 @@
   one at a time, and a third found the parser's comment wrong: about 25 minutes from the first
   finding to the last fix.
 - The fence run is the alias's compile, format and Credo gates with the repo-wide fences:
-  `mix test test/code_health_test.exs test/code_health` (under 30 s). Before a branch's first full
-  `mix test`, do the fence run with each test file the branch added or changed appended. A bare
-  `mix test` runs the fences first too (AGENTS.md "Commands"), but it runs the branch's own test
-  files only in its partitions. Each fence module, a new one included, uses `Cinder.CodeHealthCase`
+  `mix test test/code_health_test.exs test/code_health`. Before a branch's first full `mix test`,
+  do the fence run with each test file the branch added or changed appended. A bare `mix test`
+  runs the fences first too (AGENTS.md "Commands"), but it runs the branch's own test files
+  only in its partitions. Each fence module, a new one included, uses `Cinder.CodeHealthCase`
   in place of `ExUnit.Case`, whose `timeout: 300_000` tag ExUnit takes over its 60 s default
   and over `--timeout` (#2052). `test/code_health/code_health_case_test.exs` fails on a fence
   module that does not.

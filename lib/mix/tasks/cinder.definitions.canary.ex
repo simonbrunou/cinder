@@ -26,9 +26,9 @@ defmodule Mix.Tasks.Cinder.Definitions.Canary do
 
   It writes no database row and never applies the set. It is opt-in on the dev host: nothing
   schedules it and CI never runs it. It starts Req, the YAML reader and the request supervisor,
-  not the Cinder application.
+  not the application.
 
-  A release has no Mix: this task runs only from a checkout.
+  A release has no Mix: run this task from a checkout, in dev.
   """
   use Mix.Task
 

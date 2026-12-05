@@ -9,6 +9,7 @@ defmodule Cinder.CodeHealth.ClaudeSessionHookTest do
 
   @settings ".claude/settings.json"
   @hook ".claude/hooks/nix-devshell.sh"
+  @full_test_hook ".claude/hooks/full-test-timeout.sh"
   @ci ".forgejo/workflows/ci.yml"
   @nix "/nix/var/nix/profiles/default/bin/nix"
 
@@ -159,6 +160,86 @@ defmodule Cinder.CodeHealth.ClaudeSessionHookTest do
     end
   end
 
+  # #1959: a background full run at 1800000 stopped while it waited for the host-wide lock. Each
+  # test below is one failure class of the hook: a command form, a timeout, a path, an exit path.
+  describe "the full-test-timeout hook" do
+    @describetag :tmp_dir
+
+    test "settings.json runs it before every Bash call" do
+      assert [%{"matcher" => "Bash", "hooks" => [%{"type" => "command", "command" => command}]}] =
+               settings()["hooks"]["PreToolUse"]
+
+      assert script_path(command) == {:ok, @full_test_hook}
+    end
+
+    test "it refuses each form of a mix test with no test path", %{tmp_dir: tmp_dir} do
+      for command <- [
+            "mix test",
+            "nix develop . -c mix test > full.log 2>&1",
+            "mix test --seed 0 2>&1 | tail -5",
+            "cd /x && mix test; echo done",
+            "CINDER_TEST_PARTITIONS=1 mix test --failed",
+            "bash -c 'mix test'",
+            ~s(sh -c "cd /x && mix test"),
+            "mix test \\\n  --seed 0"
+          ] do
+        assert_refused(tmp_dir, %{"command" => command, "timeout" => 1_800_000})
+      end
+    end
+
+    test "it refuses a timeout under 7200000, or none", %{tmp_dir: tmp_dir} do
+      for timeout <- [7_199_999, 7_199_999.5, 1.8e6, nil] do
+        assert_refused(tmp_dir, %{"command" => "mix test", "timeout" => timeout})
+      end
+    end
+
+    test "it lets through a timeout of 7200000 or more, or a string", %{tmp_dir: tmp_dir} do
+      for timeout <- [7_200_000, 7.2e6, 1.0e20, "x"] do
+        assert_let_through(tmp_dir, %{"command" => "mix test", "timeout" => timeout})
+      end
+    end
+
+    test "it lets through a foreground call", %{tmp_dir: tmp_dir} do
+      for background <- [false, nil] do
+        assert_let_through(tmp_dir, %{"command" => "mix test", "run_in_background" => background})
+      end
+    end
+
+    test "it lets through a mix test with a test path", %{tmp_dir: tmp_dir} do
+      for command <- [
+            "mix test test/cinder",
+            "mix test x_test.exs:3",
+            "mix test --seed 0 test/a",
+            ~s(mix test "test/a_test.exs"),
+            "bash -c 'mix test test/a'",
+            "mix test \\\n  test/a_test.exs"
+          ] do
+        assert_let_through(tmp_dir, %{"command" => command})
+      end
+    end
+
+    test "it lets through mix test.unchecked and other commands", %{tmp_dir: tmp_dir} do
+      for command <- ["mix test.unchecked --failed", "mix format", "remix test", ""] do
+        assert_let_through(tmp_dir, %{"command" => command})
+      end
+    end
+
+    test "it lets through input it cannot read", %{tmp_dir: tmp_dir} do
+      for input <- ["not json", ~s({"tool_input": "mix test"}), ""] do
+        assert run_pre_tool_use(tmp_dir, input) == {"", 0}, inspect(input)
+      end
+    end
+
+    test "it lets the call through with no jq on PATH", %{tmp_dir: tmp_dir} do
+      bin = Path.join(tmp_dir, "bin")
+      File.mkdir_p!(bin)
+      File.ln_s!(System.find_executable("bash"), Path.join(bin, "bash"))
+      input = %{"command" => "mix test", "run_in_background" => true}
+
+      assert run_pre_tool_use(tmp_dir, input, bin) == {"", 0}
+    end
+  end
+
   defp hook_commands do
     for {event, entries} <- settings()["hooks"],
         entry <- entries,
@@ -244,5 +325,38 @@ defmodule Cinder.CodeHealth.ClaudeSessionHookTest do
            } = Jason.decode!(output)
 
     context
+  end
+
+  defp assert_refused(tmp_dir, tool_input) do
+    input = Map.put(tool_input, "run_in_background", true)
+    {output, status} = run_pre_tool_use(tmp_dir, input)
+    assert status == 2, "#{inspect(input)} exited #{status}: #{output}"
+    assert output =~ "needs timeout: 7200000", inspect(input)
+  end
+
+  defp assert_let_through(tmp_dir, tool_input) do
+    input = Map.put_new(tool_input, "run_in_background", true)
+    assert run_pre_tool_use(tmp_dir, input) == {"", 0}, inspect(input)
+  end
+
+  # Runs the PreToolUse command from settings.json as Claude Code does, through a shell, with
+  # the Bash tool's input on stdin, and returns its output and exit status. A map is that input's
+  # `tool_input`; a string goes to stdin as it is.
+  defp run_pre_tool_use(tmp_dir, input, path \\ System.get_env("PATH")) do
+    [{"PreToolUse", command}] = Enum.filter(hook_commands(), &match?({"PreToolUse", _}, &1))
+    file = Path.join(tmp_dir, "input.json")
+
+    File.write!(
+      file,
+      if(is_map(input),
+        do: Jason.encode!(%{"tool_name" => "Bash", "tool_input" => input}),
+        else: input
+      )
+    )
+
+    System.cmd(System.find_executable("bash"), ["-c", ~s(#{command} < "$0"), file],
+      env: [{"CLAUDE_PROJECT_DIR", File.cwd!()}, {"PATH", path}],
+      stderr_to_stdout: true
+    )
   end
 end
