@@ -137,14 +137,79 @@ def rpc_int(expr):
         raise CaseFailure(f"expected an integer rpc result, got {value!r} (expr: {expr})") from e
 
 
-class SuspendedPoller:
+class CleanupFailure(CaseFailure):
+    """Cleanup that failed after the steps before it passed. Its `cleanup_errors` list the
+    errors. A check a case makes after the cleanup's block never ran."""
+
+    def __init__(self, failures):
+        super().__init__("the steps before cleanup passed, but cleanup failed")
+        _attach_cleanup_errors(self, failures)
+
+
+class Cleanup:
+    """Undoes a case's setup when its `with` block ends (#1967). The undo of a seeded indexer, a
+    browser context or case 17's Prowlarr stub is registered with `add` once that step has run,
+    so it never runs against one that was never made. `SuspendedPoller` registers its resume
+    after its suspend the same way. Case 15's indexer source and case 16's `setup_complete`
+    register their undo just before the write instead, since an rpc that timed out may still
+    have written in the container and the undo only writes a value back. Case 10 registers its
+    route aborts before its seed, since there is nothing to abort until a poster stalls. On exit,
+    every registered undo runs, the last added first, even when an earlier one raised an
+    `Exception`. Any other exception, such as a `KeyboardInterrupt`, propagates at once and skips
+    the undos left.
+
+    When the block raised, each undo error is appended to that exception's `cleanup_errors` and
+    the block's own exception propagates, so `main()` reports the case's failure first. When the
+    block passed and an undo raised, it raises `CleanupFailure` with those errors."""
+
+    def __init__(self):
+        self._undos = []
+
+    def add(self, undo, *args):
+        self._undos.append((undo, args))
+
     def __enter__(self):
-        rpc(':sys.suspend(Cinder.Download.Poller); IO.puts("RPCRESULT:ok")')
         return self
 
-    def __exit__(self, *exc):
-        rpc(':sys.resume(Cinder.Download.Poller); IO.puts("RPCRESULT:ok")')
+    def __exit__(self, _type, error, _traceback):
+        failures = []
+        while self._undos:
+            undo, args = self._undos.pop()
+            try:
+                undo(*args)
+            except Exception as failure:  # noqa: BLE001 — reported with the case's failure
+                failures.append(failure)
+        if not failures:
+            return False
+        if error is None:
+            raise CleanupFailure(failures)
+        _attach_cleanup_errors(error, failures)
         return False
+
+
+def _attach_cleanup_errors(error, failures):
+    errors = error.__dict__.setdefault("cleanup_errors", [])
+    for failure in failures:
+        # A `CleanupFailure` from a nested cleanup lists its errors, not a reason of its own.
+        if isinstance(failure, CleanupFailure):
+            errors.extend(failure.cleanup_errors)
+        else:
+            errors.append(failure)
+
+
+def failure_reason(error):
+    """The text `main()` prints for a failed case: the case's own failure, then one
+    `cleanup error:` line for each undo that failed after it."""
+    lines = [str(error)]
+    lines += [f"cleanup error: {e}" for e in getattr(error, "cleanup_errors", [])]
+    return "\n".join(lines)
+
+
+class SuspendedPoller(Cleanup):
+    def __enter__(self):
+        rpc(':sys.suspend(Cinder.Download.Poller); IO.puts("RPCRESULT:ok")')
+        self.add(rpc, ':sys.resume(Cinder.Download.Poller); IO.puts("RPCRESULT:ok")')
+        return self
 
 
 _next_tmdb_id = [-900001]
@@ -402,6 +467,19 @@ STALLED_ROUTES = []
 # The poster fade-in transition (app.css `.poster-fade.poster-shown`, 320 ms) plus headroom. A
 # read this long after a patch sees a poster the patch faded out at opacity 0, not mid-fade.
 POSTER_FADE_SETTLE_MS = 1_000
+
+
+def abort_stalled_routes():
+    """Tries to abort each stalled route, the newest first, also one that stalls during an
+    earlier abort, and goes on after an abort that raised an `Exception`."""
+    failures = []
+    while STALLED_ROUTES:
+        try:
+            STALLED_ROUTES.pop().abort()
+        except Exception as failure:  # noqa: BLE001 — reported with the case's failure
+            failures.append(failure)
+    if failures:
+        raise CleanupFailure(failures)
 
 
 def handle_poster_route(route):
@@ -829,22 +907,19 @@ def case_10_stalled_poster_stays_revealed_across_live_rerender(page):
     stall_path = "/case10-stalled.jpg"
     POSTER_BEHAVIOR[stall_path] = "stall"
 
-    with SuspendedPoller():
-        try:
-            movie_id = seed_movie("Case10 Stalled Poster", poster_path=stall_path)
-            goto_library(page)
+    with SuspendedPoller(), Cleanup() as cleanup:
+        cleanup.add(abort_stalled_routes)
+        movie_id = seed_movie("Case10 Stalled Poster", poster_path=stall_path)
+        goto_library(page)
 
-            img = page.locator(f"#movie-{movie_id} img[data-poster]")
-            expect(img).to_have_class(re.compile(r"\bposter-shown\b"), timeout=10_000)
-            before = img.evaluate("(el) => ({complete: el.complete})")
+        img = page.locator(f"#movie-{movie_id} img[data-poster]")
+        expect(img).to_have_class(re.compile(r"\bposter-shown\b"), timeout=10_000)
+        before = img.evaluate("(el) => ({complete: el.complete})")
 
-            start_search(movie_id)
-            wait_for_badge_text(page, movie_id, "Searching")
-            page.wait_for_timeout(POSTER_FADE_SETTLE_MS)
-            after = poster_state(img)
-        finally:
-            while STALLED_ROUTES:
-                STALLED_ROUTES.pop().abort()
+        start_search(movie_id)
+        wait_for_badge_text(page, movie_id, "Searching")
+        page.wait_for_timeout(POSTER_FADE_SETTLE_MS)
+        after = poster_state(img)
 
     if before["complete"]:
         raise CaseFailure(
@@ -858,6 +933,13 @@ def case_10_stalled_poster_stays_revealed_across_live_rerender(page):
         )
 
 
+def new_case_context(page, cleanup):
+    """Opens a 1440x900 browser context of the case's own, which `cleanup` closes."""
+    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
+    cleanup.add(context.close)
+    return context
+
+
 def flash_texts(page):
     return page.locator("#flash-info, #flash-error").all_inner_texts()
 
@@ -867,8 +949,8 @@ def case_11_passkey_add_then_sign_in(page):
     (#1560). It runs the PasskeyRegister and PasskeySignIn hooks of assets/js/passkeys.js against
     the release's WebAuthn check, through SOFT_AUTHENTICATOR_INIT_SCRIPT. Its own browser context
     keeps the sign-out away from the other cases' page."""
-    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
-    try:
+    with Cleanup() as cleanup:
+        context = new_case_context(page, cleanup)
         passkey_page = context.new_page()
         passkey_page.add_init_script(SOFT_AUTHENTICATOR_INIT_SCRIPT)
         login(passkey_page)
@@ -904,8 +986,6 @@ def case_11_passkey_add_then_sign_in(page):
                 "case 11 (sign in with the passkey): expected '/' and 'Welcome back!', got "
                 f"{passkey_page.url} with flash {flash_texts(passkey_page)!r}"
             ) from error
-    finally:
-        context.close()
 
 
 def seed_indexer(name, priority):
@@ -947,10 +1027,12 @@ def case_12_indexer_switches_in_the_settings_form(page):
     name has no place to break a line, so the table is wider than the group: the group clips what
     sticks out, and without that box the button stays out of reach. Its own browser context keeps
     the narrow viewport away from the other cases."""
-    first = seed_indexer("CI Indexer Alpha", 10)
-    second = seed_indexer("CIIndexerBravoWithALongUnbrokenName0123456789", 20)
-    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
-    try:
+    with Cleanup() as cleanup:
+        first = seed_indexer("CI Indexer Alpha", 10)
+        cleanup.add(delete_indexer, first)
+        second = seed_indexer("CIIndexerBravoWithALongUnbrokenName0123456789", 20)
+        cleanup.add(delete_indexer, second)
+        context = new_case_context(page, cleanup)
         settings = context.new_page()
         login(settings)
         settings.goto(f"{BASE_URL}/settings?group=indexer")
@@ -1032,10 +1114,6 @@ def case_12_indexer_switches_in_the_settings_form(page):
                 "case 12 (390 px): a sideways wheel over the table left its Delete button out of "
                 f"reach, at left {left}, right {right}, top {top}, bottom {bottom} px"
             )
-    finally:
-        context.close()
-        delete_indexer(first)
-        delete_indexer(second)
 
 
 def start_indexer_test(indexer_id):
@@ -1163,10 +1241,12 @@ def case_13_indexer_dialogs(page):
     a notice that names the Test's outcome or why it could not run; a Test that stored nothing,
     found its indexer gone or did not finish has other wording and fails the wait. Then the dialog is gone, focus is on the
     row's Edit button, and the store holds the new name and key."""
-    first = seed_indexer("CI Dialog Alpha", 30)
-    second = seed_indexer("CI Dialog Bravo", 31)
-    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
-    try:
+    with Cleanup() as cleanup:
+        first = seed_indexer("CI Dialog Alpha", 30)
+        cleanup.add(delete_indexer, first)
+        second = seed_indexer("CI Dialog Bravo", 31)
+        cleanup.add(delete_indexer, second)
+        context = new_case_context(page, cleanup)
         settings = context.new_page()
         login(settings)
         settings.goto(f"{BASE_URL}/settings?group=indexer")
@@ -1245,10 +1325,6 @@ def case_13_indexer_dialogs(page):
         )
         if stored != "CI Dialog Saved|true":
             raise CaseFailure(f"case 13 (save): the store read back {stored!r}")
-    finally:
-        context.close()
-        delete_indexer(first)
-        delete_indexer(second)
 
 
 def case_14_refused_credential_clears_the_focused_input(page):
@@ -1259,9 +1335,10 @@ def case_14_refused_credential_clears_the_focused_input(page):
     base URL and the additional parameters both refused, both end empty. Text typed after a
     refusal stays in the input, and so does the typed name."""
     credential = "ci-cred-7d1f3b"
-    edited = seed_indexer("CI Refused Edit", 32)
-    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
-    try:
+    with Cleanup() as cleanup:
+        edited = seed_indexer("CI Refused Edit", 32)
+        cleanup.add(delete_indexer, edited)
+        context = new_case_context(page, cleanup)
         settings = context.new_page()
         login(settings)
         settings.goto(f"{BASE_URL}/settings?group=indexer")
@@ -1363,9 +1440,6 @@ def case_14_refused_credential_clears_the_focused_input(page):
 
             settings.keyboard.press("Escape")
             expect(box).to_have_count(0, timeout=5_000)
-    finally:
-        context.close()
-        delete_indexer(edited)
 
 
 def stored_indexer_source():
@@ -1400,10 +1474,11 @@ def case_15_refused_source_switch_reopens_its_group(page):
     where choosing Built-in is no switch. The case stores Prowlarr first, as an upgraded install
     does, and puts the stored source back when it ends."""
     original = stored_indexer_source()
-    indexer = seed_indexer("CI Source Gate", 40)
-    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
-    passed = False
-    try:
+    with Cleanup() as cleanup:
+        indexer = seed_indexer("CI Source Gate", 40)
+        cleanup.add(delete_indexer, indexer)
+        context = new_case_context(page, cleanup)
+        cleanup.add(put_indexer_source, None if original == "nil" else original.strip('"'))
         put_indexer_source("prowlarr")
         gate = rpc(
             "IO.puts(\"RPCRESULT:#{Cinder.Acquisition.IndexerSource.Native.IndexerState"
@@ -1442,19 +1517,6 @@ def case_15_refused_source_switch_reopens_its_group(page):
                 "case 15 (store): a refused switch changed the stored source "
                 f"{before!r} to {after!r}"
             )
-        passed = True
-    finally:
-        try:
-            context.close()
-            delete_indexer(indexer)
-        finally:
-            # A failed restore fails a case that passed, but never replaces a failure of its own,
-            # which `main()` prints as the case's reason.
-            try:
-                put_indexer_source(None if original == "nil" else original.strip('"'))
-            except CaseFailure:
-                if passed:
-                    raise
 
 
 def set_setup_complete(value):
@@ -1468,14 +1530,17 @@ def set_setup_complete(value):
 def case_16_setup_dialog_outside_the_setup_form(page):
     """The indexers table in step 2 of /setup (#1663). With setup reopened and an edit dialog
     open with a name and key typed, #setup-form's FormData holds no indexer field and the
-    dialog's form is not inside #setup-form. Setup is marked complete again whatever happens, so
-    the later cases reach their pages."""
-    indexer = seed_indexer("CI Setup Dialog", 41)
-    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
-    try:
+    dialog's form is not inside #setup-form. Once the case has tried to reopen setup, it tries to
+    mark setup complete again whatever happens, so the later cases reach their pages."""
+    with Cleanup() as cleanup:
+        indexer = seed_indexer("CI Setup Dialog", 41)
+        cleanup.add(delete_indexer, indexer)
+        context = new_case_context(page, cleanup)
         setup = context.new_page()
         # `login/1` waits for the redirect to `/`, which an open setup sends to `/setup`.
         login(setup)
+        # Added before the write: an rpc that times out may still have reopened setup.
+        cleanup.add(set_setup_complete, True)
         set_setup_complete(False)
         setup.goto(f"{BASE_URL}/setup")
         wait_for_liveview(setup)
@@ -1505,10 +1570,6 @@ def case_16_setup_dialog_outside_the_setup_form(page):
                 "case 16 (portal): #setup-form holds indexer fields or the dialog form, or "
                 f"lacks the source select, {leaks!r}"
             )
-    finally:
-        context.close()
-        set_setup_complete(True)
-        delete_indexer(indexer)
 
 
 # Two Newznab indexers whose keys Prowlarr masks, as `/api/v1/indexer` answers them, for case 17.
@@ -1570,9 +1631,10 @@ def case_17_prowlarr_import_dialog(page):
     stays after another row is renamed, a `phx-change` re-render, since each key input carries
     `phx-update="ignore"`; Tab stays inside the dialog; Escape closes it and focus returns to
     "Import from Prowlarr". Nothing is imported."""
-    stub_prowlarr_api()
-    context = page.context.browser.new_context(viewport={"width": 1440, "height": 900})
-    try:
+    with Cleanup() as cleanup:
+        stub_prowlarr_api()
+        cleanup.add(restore_prowlarr_api)
+        context = new_case_context(page, cleanup)
         settings = context.new_page()
         login(settings)
         settings.goto(f"{BASE_URL}/settings?group=indexer")
@@ -1632,9 +1694,6 @@ def case_17_prowlarr_import_dialog(page):
         )
         if created != "0":
             raise CaseFailure(f"case 17 (store): the dialog created {created} indexer(s)")
-    finally:
-        context.close()
-        restore_prowlarr_api()
 
 
 CASES = [
@@ -1694,8 +1753,9 @@ def main():
                 results.append((name, True, None))
                 print(f"PASS: {name}", flush=True)
             except Exception as e:  # noqa: BLE001 — every case's own exception is diagnostic
-                results.append((name, False, str(e)))
-                print(f"FAIL: {name}\n{e}", flush=True)
+                reason = failure_reason(e)
+                results.append((name, False, reason))
+                print(f"FAIL: {name}\n{reason}", flush=True)
                 if SCREENSHOT_DIR:
                     output = Path(SCREENSHOT_DIR)
                     output.mkdir(parents=True, exist_ok=True)
