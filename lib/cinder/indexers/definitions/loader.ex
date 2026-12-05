@@ -149,7 +149,10 @@ defmodule Cinder.Indexers.Definitions.Loader do
   #     `FromUnknown` reads (#1802).
   # 11: an image captcha on a `form` login loads (#1681).
   # 12: `LoadCheck` checks the pattern of each `re_replace` written inside a template (#1804).
-  @revision 12
+  # 13: `LoadCheck` renders a selector template under each combination of blank and set for the
+  #     variables of its check that it names, and adds `{:selector, :template_variables}` past
+  #     six of them (#1839).
+  @revision 13
 
   @field_filters ~w(querystring timeparse dateparse regexp re_replace split replace trim prepend
                     append tolower toupper base64decode base64encode urldecode urlencode

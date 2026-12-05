@@ -54,6 +54,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Template do
   # 515-byte magnet link (64 bytes on a Torrent9 one). 64 KiB is about 127 times that.
   @output_cap 65_536
   @logic %{"and" => :and, "or" => :or, "eq" => :eq, "ne" => :ne}
+  # The names `render/4` sets over any value the variables map holds; `variables/1` leaves them
+  # out.
+  @builtin_names [".True", ".False", ".Today.Year"]
 
   @type value :: String.t() | nil | [String.t()]
   @type variables :: %{optional(String.t()) => value()}
@@ -110,7 +113,40 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Template do
     end
   end
 
-  # The one parse `render/4` and `patterns/1` share.
+  @doc """
+  The variable names `template` writes, each once, in template order, as `render/4` parses the
+  template: in `{{ .Var }}`, in an `if` condition and both its branches, in the arguments of
+  `and`, `or`, `eq` and `ne`, in `join` and `re_replace`, and in a `range` and its body. It
+  leaves out `.True`, `.False` and `.Today.Year`, which `render/4` sets itself. A template that
+  `render/4` cannot parse gives `:error`.
+  """
+  @spec variables(String.t()) :: {:ok, [String.t()]} | :error
+  def variables(template) when is_binary(template) do
+    case parse_template(template) do
+      {:ok, nodes} ->
+        {:ok,
+         nodes |> Enum.flat_map(&node_variables/1) |> Enum.uniq() |> Kernel.--(@builtin_names)}
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
+  defp node_variables({:var, var}), do: [var]
+  defp node_variables({:call, _name, args}), do: Enum.flat_map(args, &node_variables/1)
+
+  defp node_variables({:if, condition, then_nodes, else_nodes}),
+    do: Enum.flat_map([condition | then_nodes ++ else_nodes], &node_variables/1)
+
+  defp node_variables({:re_replace, var, _pattern, _replacement}), do: [var]
+  defp node_variables({:join, var, _separator}), do: [var]
+
+  defp node_variables({:range, var, _index, body}),
+    do: [var | Enum.flat_map(body, &node_variables/1)]
+
+  defp node_variables(_node), do: []
+
+  # The one parse `render/4`, `patterns/1` and `variables/1` share.
   defp parse_template(template) do
     with {:ok, tokens} <- tokenize(template, []), do: parse(tokens)
   end

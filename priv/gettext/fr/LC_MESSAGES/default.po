@@ -10344,3 +10344,8 @@ msgstr "base de données de Cinder indisponible"
 #, elixir-autogen, elixir-format
 msgid "Cinder's database was unavailable"
 msgstr "La base de données de Cinder était indisponible"
+
+#: lib/cinder_web/definition_text.ex
+#, elixir-autogen, elixir-format
+msgid "selector templates that read too many variables"
+msgstr "les modèles de sélecteur qui lisent trop de variables"

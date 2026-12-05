@@ -8,8 +8,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Variables do
   itself.
 
   `blank/1` holds every name with no value and `filled/1` every name with the text `x`, for the
-  load check, which renders a selector template under both (`Cinder.Indexers.Definitions.
-  LoadCheck`).
+  load check, which renders a selector template under each combination of the two for the
+  names of this set that the template writes, up to six of them
+  (`Cinder.Indexers.Definitions.LoadCheck`).
   """
 
   @query_names ~w(Type Q Series Movie Year Genre IMDBID IMDBIDShort TMDBID TraktID DoubanID
@@ -146,7 +147,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Variables do
   The grab variables a download selector `template` of `definition` reads at load time, every
   one blank (`value` nil) or the text `x` (`value` `"x"`): the `.Config.*` variables, the
   `.DownloadUri.*` names of `download_uri/1`, and `.DownloadUri.Query.<key>` for each key the
-  template names. The load check renders a download selector template under both.
+  template names. The load check renders a download selector template under each combination
+  of the two for the names of this set that it writes, up to six of them.
   """
   @spec download(map(), String.t(), nil | String.t()) :: map()
   def download(definition, template, value) do

@@ -123,6 +123,9 @@ defmodule CinderWeb.DefinitionText do
   def feature({:selector, :result_template}),
     do: gettext("selector templates that read the result")
 
+  def feature({:selector, :template_variables}),
+    do: gettext("selector templates that read too many variables")
+
   def feature({:selector, :refused}), do: gettext("a selector the page parser refuses")
   def feature({:selector, :crash}), do: gettext("selectors that crash the page parser")
   def feature({:selector, :timeout}), do: gettext("selectors too slow to check")

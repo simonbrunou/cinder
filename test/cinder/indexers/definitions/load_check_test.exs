@@ -503,8 +503,8 @@ defmodule Cinder.Indexers.Definitions.LoadCheckTest do
       assert LoadCheck.codes() ==
                [:dateparse_layout] ++
                  Enum.map(
-                   ~w(comment escape structure template result_template refused crash timeout memory
-                    output_too_large)a,
+                   ~w(comment escape structure template result_template template_variables refused
+                    crash timeout memory output_too_large)a,
                    &{:selector, &1}
                  ) ++
                  [
@@ -1090,6 +1090,257 @@ defmodule Cinder.Indexers.Definitions.LoadCheckTest do
             end
           end,
           timeout: 60_000
+        )
+        |> Enum.flat_map(fn {:ok, result} -> List.wrap(result) end)
+
+      assert problems == []
+    end
+  end
+
+  # #1839: a template renders under each combination of blank and set for the variables it
+  # names, up to six names.
+  describe "the combinations of blank and set variables" do
+    defp with_settings(copy, names),
+      do: Map.put(copy, "settings", Enum.map(names, &%{"name" => &1, "type" => "text"}))
+
+    # Nested ifs over `.Config.s1` to `.Config.s<n>`: `bad` only when s1 to s<n-1> are set and
+    # s<n> is blank, else `good`.
+    defp nested(n, good, bad), do: nested(1, n, good, bad)
+
+    defp nested(n, n, good, bad),
+      do: "{{ if .Config.s#{n} }}#{good}{{ else }}#{bad}{{ end }}"
+
+    defp nested(i, n, good, bad),
+      do: "{{ if .Config.s#{i} }}#{nested(i + 1, n, good, bad)}{{ else }}#{good}{{ end }}"
+
+    defp settings(n), do: Enum.map(1..n, &"s#{&1}")
+
+    @mixed "{{ if .Keywords }}{{ if .Config.x }}td{{ else }}td[{{ end }}{{ else }}td{{ end }}"
+    @two "{{ if .Config.y }}{{ if .Config.x }}a{{ else }}a[{{ end }}{{ else }}a{{ end }}"
+
+    test "a field template invalid only with .Keywords set and a setting blank reads refused" do
+      copy =
+        with_settings(put_in(@base, ["search", "fields", "title"], %{"selector" => @mixed}), ["x"])
+
+      assert check_codes(copy) == [{:selector, :refused}]
+
+      # The control: the rendering it refuses, written as it renders.
+      assert check_codes(put_in(copy, ["search", "fields", "title", "selector"], "td[")) ==
+               [{:selector, :refused}]
+    end
+
+    test "a rows, download or infohash template invalid only under two settings mixed reads refused" do
+      copy = with_settings(@base, ["x", "y"])
+      rows = put_in(copy, ["search", "rows", "selector"], @two)
+      download = put_in(copy, ["download"], %{"selectors" => [%{"selector" => @two}]})
+
+      infohash =
+        put_in(copy, ["download"], %{
+          "infohash" => %{"hash" => %{"selector" => "td"}, "title" => %{"selector" => @two}}
+        })
+
+      for copy <- [rows, download, infohash] do
+        assert check_codes(copy) == [{:selector, :refused}]
+      end
+    end
+
+    test "a .Result field template invalid only under a mix reads refused" do
+      copy =
+        @base
+        |> put_in(["search", "fields"], %{
+          "a" => %{"selector" => "td"},
+          "b" => %{
+            "selector" =>
+              "{{ if .Result.a }}{{ if .Config.x }}td{{ else }}td[{{ end }}{{ else }}th{{ end }}"
+          }
+        })
+        |> with_settings(["x"])
+
+      assert check_codes(copy) == [{:selector, :refused}]
+    end
+
+    test "a JSON or XML template invalid only under a mix reads its kind's code" do
+      json =
+        json_copy(&put_in(&1, ["fields", "title", "selector"], String.replace(@mixed, "td", "a")))
+
+      assert check_codes(with_settings(json, ["x"])) == [{:json, :path}]
+
+      xml =
+        xml_copy(
+          &put_in(
+            &1,
+            ["rows", "selector"],
+            "{{ if .Keywords }}{{ if .Config.x }}item{{ else }}item:empty{{ end }}{{ else }}item{{ end }}"
+          )
+        )
+
+      assert check_codes(with_settings(xml, ["x"])) == [{:xml_selector, "empty"}]
+    end
+
+    test "six names render the mix of five set and the sixth blank, seven read template_variables" do
+      six = put_in(@base, ["search", "fields", "title"], %{"selector" => nested(6, "td", "td[")})
+      assert check_codes(with_settings(six, settings(6))) == [{:selector, :refused}]
+
+      seven =
+        put_in(@base, ["search", "fields", "title"], %{"selector" => nested(7, "td", "td[")})
+
+      assert check_codes(with_settings(seven, settings(7))) == [{:selector, :template_variables}]
+
+      # Seven names read the code whatever their renderings would give.
+      fine = put_in(@base, ["search", "fields", "title"], %{"selector" => nested(7, "td", "th")})
+      assert check_codes(with_settings(fine, settings(7))) == [{:selector, :template_variables}]
+    end
+
+    test "seven names read template_variables once in each selector template slot, a failed worker drops it" do
+      template = nested(7, "td", "td[")
+      result = String.replace(template, ".Config.s1", ".Result.a")
+      copy = with_settings(@base, settings(7))
+
+      slots = [
+        put_in(copy, ["search", "rows", "selector"], template),
+        put_in(copy, ["search", "fields"], %{
+          "a" => %{"selector" => "td"},
+          "b" => %{"selector" => result}
+        }),
+        put_in(copy, ["download"], %{"selectors" => [%{"selector" => template}]}),
+        put_in(copy, ["download"], %{
+          "infohash" => %{"hash" => %{"selector" => template}, "title" => %{"selector" => "td"}}
+        }),
+        put_in(copy, ["download"], %{
+          "infohash" => %{"hash" => %{"selector" => "td"}, "title" => %{"selector" => template}}
+        }),
+        # Two such templates beside the plain rows selector, which starts the worker.
+        copy
+        |> put_in(["search", "fields", "title"], %{"selector" => template})
+        |> put_in(["download"], %{"selectors" => [%{"selector" => template}]})
+      ]
+
+      for slot <- slots do
+        assert check_codes(slot) == [{:selector, :template_variables}]
+      end
+
+      # The worker's failure stands for every selector, the code's template included.
+      assert {:ok, %{unsupported: [{:selector, :memory}]}} =
+               LoadCheck.check(yaml(List.last(slots)), max_memory_bytes: 1)
+    end
+
+    test "seven names on a JSON or XML copy read that kind's template code" do
+      json =
+        json_copy(&put_in(&1, ["fields", "title", "selector"], nested(7, "name", "name")))
+
+      assert check_codes(with_settings(json, settings(7))) == [{:json, :path}]
+
+      xml = xml_copy(&put_in(&1, ["rows", "selector"], nested(7, "item", "item")))
+      assert check_codes(with_settings(xml, settings(7))) == [{:xml_selector, :invalid}]
+    end
+
+    test "a name the grab does not set counts toward no cap and fails the render" do
+      # Six settings and `.Keywords`, which a grab does not set: seven names, six counted.
+      template =
+        String.replace(
+          nested(6, "a", "a"),
+          "{{ else }}a{{ end }}",
+          "{{ else }}{{ .Keywords }}{{ end }}",
+          global: false
+        )
+
+      copy =
+        put_in(with_settings(@base, settings(6)), ["download"], %{
+          "selectors" => [%{"selector" => template}]
+        })
+
+      assert check_codes(copy) == [{:selector, :template}]
+
+      # A branch no combination reaches never looks the name up, so it renders.
+      unreached =
+        put_in(copy, ["download", "selectors"], [
+          %{"selector" => ~S|{{ if eq .Config.s1 "v" }}{{ .Keywords }}{{ else }}a{{ end }}|}
+        ])
+
+      assert check_codes(unreached) == []
+    end
+
+    # testing.md: a check that adds a LoadCheck code gets a sweep over every slot it reads. Each
+    # copy holds a template in each slot the combinations render, and reads no code.
+    test "raises on none of seven value shapes in any slot that holds a rendered template" do
+      pick = &"{{ if .Config.x }}#{&1}{{ else }}#{&2}{{ end }}"
+
+      html =
+        @base
+        |> with_settings(["x"])
+        |> Map.put("search", %{
+          "paths" => [%{"path" => "/"}],
+          "rows" => %{"selector" => pick.("tr", "tbody tr")},
+          "fields" => %{
+            "title" => %{"selector" => "{{ if .Keywords }}td.a{{ else }}td.b{{ end }}"},
+            "a" => %{"selector" => "td"},
+            "b" => %{"selector" => "{{ if .Result.a }}#{pick.("td", "th")}{{ else }}th{{ end }}"},
+            # A list renders through range only when set as a list.
+            "cats" => %{"selector" => "{{ range .Categories }}td.c{{ . }}{{ end }}"}
+          }
+        })
+        |> Map.put("download", %{
+          "selectors" => [%{"selector" => pick.("a.dl", "a.magnet")}],
+          "infohash" => %{
+            "hash" => %{"selector" => pick.("td.h", "td.i")},
+            "title" => %{"selector" => pick.("td.t", "td.u")}
+          }
+        })
+
+      json =
+        @base
+        |> with_settings(["x"])
+        |> Map.put("search", %{
+          "paths" => [%{"path" => "/api", "response" => %{"type" => "json"}}],
+          "rows" => %{
+            "selector" => pick.("data", "$[0].data"),
+            "attribute" => pick.("attributes", "attrs"),
+            "count" => %{"selector" => pick.("$.total", "$.count")}
+          },
+          "fields" => %{
+            "title" => %{"selector" => pick.("name", "title")},
+            "tags" => %{
+              "selector" => "tags",
+              "filters" => [%{"name" => "jsonjoinarray", "args" => [pick.("$.v", "$.w"), ","]}]
+            }
+          }
+        })
+
+      xml =
+        @base
+        |> with_settings(["x"])
+        |> Map.put("search", %{
+          "paths" => [%{"path" => "/rss", "response" => %{"type" => "xml"}}],
+          "rows" => %{"selector" => pick.("item", "channel > item")},
+          "fields" => %{
+            "title" => %{"selector" => pick.("title", "name")},
+            "free" => %{"selector" => "description", "case" => %{pick.("b", "c") => "1"}},
+            "size" => %{"selector" => "size", "remove" => pick.("b", "c")}
+          }
+        })
+
+      assert {check_codes(html), check_codes(json), check_codes(xml)} == {[], [], []}
+
+      problems =
+        for(
+          copy <- [html, json, xml],
+          path <- slot_paths(copy, []),
+          value <- [nil, "x", ["x"], [nil], [%{}], %{}, %{"a" => nil}],
+          do: {copy, path, value}
+        )
+        |> Task.async_stream(
+          fn {copy, path, value} ->
+            try do
+              case LoadCheck.check(yaml(put_in(copy, path, value))) do
+                {:ok, %{unsupported: codes}} when is_list(codes) -> nil
+                {:error, _reason} -> nil
+                other -> {path, value, other}
+              end
+            rescue
+              error -> {path, value, Exception.message(error)}
+            end
+          end,
+          timeout: :infinity
         )
         |> Enum.flat_map(fn {:ok, result} -> List.wrap(result) end)
 

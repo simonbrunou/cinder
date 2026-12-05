@@ -205,9 +205,10 @@ defmodule Cinder.Indexers.Definitions.LoaderTest do
     # the pinned certificates (#1678), revision 7 the remaining search and download keys (#1679),
     # revision 8 the post, get, form and cookie logins (#1680), revision 9 each copy's display name
     # (#1676), revision 10 the fuzzytime filter and FromUnknown's date forms (#1802), revision 11
-    # the image captcha on a form login (#1681), revision 12 the template patterns (#1804).
-    test "fingerprint/0 declares schema version 12 and revision 12" do
-      assert Loader.fingerprint() == %{schema_version: 12, revision: 12}
+    # the image captcha on a form login (#1681), revision 12 the template patterns (#1804),
+    # revision 13 the combinations of blank and set template variables (#1839).
+    test "fingerprint/0 declares schema version 12 and revision 13" do
+      assert Loader.fingerprint() == %{schema_version: 12, revision: 13}
     end
 
     # #1679's acceptance: every key the slice lifts, in one HTML definition, loads with no code,

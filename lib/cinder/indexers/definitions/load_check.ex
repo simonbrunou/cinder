@@ -23,25 +23,37 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
   first (#1671). A rows selector that reads `.Result` gets `{:selector, :result_template}` and is
   not checked further. A field selector that reads `.Result` renders per row in a later worker
   round (#1679, `Cinder.Acquisition.Indexer.Cardigann.Rows`): on a copy whose every search path
-  answers HTML and whose chain `Rows.result_rounds/1` allows, it is rendered twice, every search
-  variable and every `.Result.<field>` blank, then every one set; otherwise it gets
-  `{:selector, :result_template}`. Any other rows or field template is rendered twice, every
-  search variable blank and then every one set
-  (`Cinder.Acquisition.Indexer.Cardigann.Variables`). Each rendering that is not blank is
-  checked as a selector, and a template that does not render gets `{:selector, :template}`. A
-  `download.selectors` entry or an `infohash` selector that holds `{{` is a template the grab
-  renders with its own variables first (#1672, #1679): it is rendered twice, every grab variable
-  blank and then every one set (`Variables.download/3`: the settings and the link's
-  `.DownloadUri.*` names, each `.DownloadUri.Query.<key>` it names included), each rendering
-  checked the same way. One that does not render, as one that reads `.Result` or `.Keywords`,
-  gets `{:selector, :template}`. Any other selector that holds `{{` gets that code from the
-  gate.
+  answers HTML and whose chain `Rows.result_rounds/1` allows, it is rendered under the search
+  variables and every `.Result.<field>`; otherwise it gets `{:selector, :result_template}`. Any
+  other rows or field template is rendered under the search variables
+  (`Cinder.Acquisition.Indexer.Cardigann.Variables`). A template that fails to render under any
+  combination below gets `{:selector, :template}`, and none of its renderings is checked;
+  otherwise each rendering that is not blank is checked as a selector. A `download.selectors`
+  entry or an `infohash` selector that holds `{{` is a template the grab renders with its own
+  variables first (#1672, #1679): it is rendered under the grab variables
+  (`Variables.download/3`: the settings and the link's `.DownloadUri.*` names, each
+  `.DownloadUri.Query.<key>` it names included), each rendering checked the same way. One that
+  does not render, as one whose rendering reaches `.Result` or `.Keywords`, gets
+  `{:selector, :template}`. Any other selector that holds `{{` gets that code from the gate.
+
+  Each template the check renders, it renders under each combination of blank and set for the
+  variables of its set that it names (#1839), as
+  `Cinder.Acquisition.Indexer.Cardigann.Template.variables/1` reads them: every other variable
+  stays blank. A blank variable is `nil`, or `[]` for `.Categories` and `.Query.Categories`; a
+  set one is `"x"`, or `["x"]`. A template that names more than six such variables, past 64
+  renderings, is not rendered: as a rows, field, `.Result` field, download or `infohash`
+  selector it gets `{:selector, :template_variables}`, which a failed worker's code replaces as
+  below, as a JSON path `{:json, :path}`, and as an XML selector `{:xml_selector, :invalid}`. A
+  name outside the set counts toward no cap. One other than `.True`, `.False` and `.Today.Year`,
+  which `Template.render/4` sets itself, fails a rendering that reaches it. A branch that only a
+  specific value reaches, such as `{{ if eq .Config.sort "seeders" }}`, is not checked.
 
   Each passes through `Cinder.Indexers.Selector.compile/2`, and those that pass run in one worker
   (`Cinder.Indexers.ParserWorker.check_selectors/2`). Each problem adds its code to the copy's
   `unsupported`, after the loader's codes, once, in this order: `{:selector, :comment}`,
-  `{:selector, :escape}`, `{:selector, :structure}`, `{:selector, :template}` and
-  `{:selector, :result_template}`, `{:selector, :refused}` when lexbor refused a part or a whole
+  `{:selector, :escape}`, `{:selector, :structure}`, `{:selector, :template}`,
+  `{:selector, :result_template}` and `{:selector, :template_variables}`,
+  `{:selector, :refused}` when lexbor refused a part or a whole
   selector, then the worker's failure, `{:selector, :crash}`, `{:selector, :timeout}`,
   `{:selector, :memory}` or `{:selector, :output_too_large}`, which stands for every selector of
   the copy, since one worker ran them all. A failed worker's code is then the only selector code:
@@ -87,7 +99,8 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
   #1672 switched on, to 5, the JSON, XML and certificate checks, with what #1678 switched on,
   to 6, and the `.Result` field renderings and the download `remove` checks, with what #1679
   switched on, to 7, and the `login.inputs` keys, with the logins #1680 switched on, to 8, and
-  the template patterns to 12 (#1804), for #1667 to store the answer under.
+  the template patterns to 12 (#1804), and the combinations of blank and set variables to 13
+  (#1839), for #1667 to store the answer under.
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.{
@@ -109,12 +122,17 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
     structure: {:selector, :structure},
     template: {:selector, :template},
     result_template: {:selector, :result_template},
+    template_variables: {:selector, :template_variables},
     refused: {:selector, :refused},
     crash: {:selector, :crash},
     timeout: {:selector, :timeout},
     memory: {:selector, :memory},
     output_too_large: {:selector, :output_too_large}
   ]
+
+  # The most variables a template may name for the check to render it under each combination
+  # of blank and set: 2^6 = 64 renderings (#1839).
+  @max_named 6
 
   @regex_codes [{:regex, :dotnet_only}, {:regex, :invalid}]
   @json_code {:json, :path}
@@ -308,11 +326,13 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
 
   # A selector that holds `{{` is a template the engine renders with the search variables before
   # it runs. One that reads `.Result` is `:result_template`, since its value differs per row. Any
-  # other is rendered with every search variable blank, then with every one set, and each
-  # rendering that is not blank is checked as a selector; a template that does not render under
-  # both is `:template`. A download selector renders the same way under the grab's variables.
-  # Only those selectors render, so a template anywhere else reaches the gate as it stands, which
-  # refuses it as `:template`.
+  # other is rendered under each combination of blank and set for the search variables it names
+  # (`renderings/2`). A template that fails to render under any combination is `:template`, and
+  # none of its renderings is checked; one that names more than `@max_named` of them is
+  # `:template_variables`; otherwise each rendering that is not blank is checked as a selector.
+  # A download selector renders the same way under the grab's variables. Only those selectors
+  # render, so a template anywhere else reaches the gate as it stands, which refuses it as
+  # `:template`.
   defp expand({:template, selector}, definition) do
     if String.contains?(selector, ".Result") do
       [{:outcome, :result_template}]
@@ -322,9 +342,9 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
   end
 
   # A field selector that reads `.Result` renders per row in a later worker round on an HTML
-  # page (#1679): it is rendered with every search variable and every `.Result.<field>` blank,
-  # then with every one set. On a copy with a JSON or XML path, which renders it once, or past
-  # the rounds `Rows.result_rounds/1` allows, it stays `:result_template`.
+  # page (#1679): it is rendered under the search variables and every `.Result.<field>`, each
+  # one it names counting toward `@max_named`. On a copy with a JSON or XML path, which renders
+  # it once, or past the rounds `Rows.result_rounds/1` allows, it stays `:result_template`.
   defp expand({:result_template, selector}, definition) do
     search = definition.search
 
@@ -353,7 +373,38 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
   defp renderings(selector, %{} = definition),
     do: renderings(selector, [Variables.blank(definition), Variables.filled(definition)])
 
-  defp renderings(selector, variable_sets) do
+  # `blank` and `filled` hold the same names. The template renders under each combination of
+  # blank and set for the names it writes that `blank` holds, every other name blank, all-blank
+  # first; past `@max_named` names it renders under none. A name outside `blank` counts toward no
+  # cap; one other than the names `Template.render/4` sets itself fails each render that reaches
+  # it. A template that does not parse renders all-blank only, and that render fails. The first
+  # failed render discards every rendering.
+  defp renderings(selector, [blank, filled]) do
+    named =
+      case Template.variables(selector) do
+        {:ok, names} -> Enum.filter(names, &is_map_key(blank, &1))
+        :error -> []
+      end
+
+    if length(named) > @max_named do
+      [{:outcome, :template_variables}]
+    else
+      named
+      |> subsets()
+      |> Enum.map(&Map.merge(blank, Map.take(filled, &1)))
+      |> render_each(selector)
+    end
+  end
+
+  # Every subset of `names`, the empty one first and the whole list last.
+  defp subsets([]), do: [[]]
+
+  defp subsets([name | rest]) do
+    without = subsets(rest)
+    without ++ Enum.map(without, &[name | &1])
+  end
+
+  defp render_each(variable_sets, selector) do
     now = DateTime.utc_now()
 
     variable_sets
@@ -366,6 +417,7 @@ defmodule Cinder.Indexers.Definitions.LoadCheck do
         {:halt, [{:outcome, :template}]}
     end)
     |> Enum.reverse()
+    |> Enum.uniq()
   end
 
   ## Static codes

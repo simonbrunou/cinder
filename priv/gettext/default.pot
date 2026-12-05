@@ -9997,3 +9997,8 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "Cinder's database was unavailable"
 msgstr ""
+
+#: lib/cinder_web/definition_text.ex
+#, elixir-autogen, elixir-format
+msgid "selector templates that read too many variables"
+msgstr ""

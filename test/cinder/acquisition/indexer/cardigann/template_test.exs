@@ -268,6 +268,42 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.TemplateTest do
     end
   end
 
+  # #1839: the names `Cinder.Indexers.Definitions.LoadCheck` combines blank and set.
+  describe "variables/1" do
+    test "lists each name once, in template order, from every construct and both if branches" do
+      template =
+        ~S'{{ .A }}{{ if .B }}{{ .C }}{{ else }}{{ .D }}{{ end }}' <>
+          ~S'{{ if and .E (or .F "lit") }}x{{ else }}y{{ end }}' <>
+          ~S'{{ if eq .G "v" }}x{{ else }}{{ ne .H .A }}{{ end }}' <>
+          ~S'{{ join .I "," }}{{ re_replace .J "p" "r" }}' <>
+          ~S'{{ range .K }}{{ . }}{{ .L }}{{ end }}{{ range $i, $e := .M }}{{$i}}{{ end }}' <>
+          ~S'{{ or (and .N .O) .B }}'
+
+      assert Template.variables(template) ==
+               {:ok, ~w(.A .B .C .D .E .F .G .H .I .J .K .L .M .N .O)}
+    end
+
+    test "leaves out the names render/4 sets itself, and lists none for plain text" do
+      assert Template.variables("{{ if .True }}{{ .Today.Year }}{{ else }}{{ .False }}{{ end }}") ==
+               {:ok, []}
+
+      assert Template.variables("{{ if eq .X .True }}a{{ else }}b{{ end }}") == {:ok, [".X"]}
+      assert Template.variables("td.title") == {:ok, []}
+    end
+
+    test "a template that does not parse is :error" do
+      for template <- [
+            "{{ .X",
+            "{{ .X }}{{ end }}",
+            "{{ if .A }}a{{ end }}",
+            "{{ printf .X }}",
+            ~S'{{ re_replace .K .Config.x "y" }}'
+          ] do
+        assert {template, Template.variables(template)} == {template, :error}
+      end
+    end
+  end
+
   describe "unknown variables" do
     test "are an error tag naming the construct" do
       for {template, construct} <- [
