@@ -17,7 +17,7 @@ defmodule Cinder.Indexers.Definitions.Loader do
      Prowlarr/Indexers `56b20b19c18f`;
   2. bytes that are not UTF-8 (`:not_utf8`);
   3. on a scan of yamerl's token stream, before any node is built: an anchor (`:yaml_anchor`)
-     or an alias (`:yaml_alias`), which yaml_elixir 2.12.2 accepts and reads wrongly
+     or an alias (`:yaml_alias`), which yaml_elixir 2.13.0 accepts and can read wrongly
      (`a: &x [1, 2]\nb: *x` gives `b => 1`); an explicit tag (`:yaml_tag`), since `!!binary`
      decodes silently; a directive (`:yaml_directive`); a second document
      (`:yaml_second_document`), of which yaml_elixir keeps the last; and a scalar key a mapping
