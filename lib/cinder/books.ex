@@ -331,11 +331,13 @@ defmodule Cinder.Books do
   @doc """
   Parks `target` `:held` with an operator-readable `reason`.
 
-  The one place the acquisition pipeline gives up on a target. Both halves route through it —
-  `Cinder.Download` when a submission is permanently rejected, `Cinder.Download.BookPoller` when
-  a download dies or a payload is refused — so a failure is never left as a `:monitored` target
-  with nothing in flight. That state is indistinguishable from "nobody has picked a release yet",
-  and this slice has no search sweep to look at it again, so a silent failure would be permanent.
+  The one place the acquisition pipeline gives up on a target, with `hold_target_on_claim/4`, its
+  form for the retry cap. Both halves route through them — `Cinder.Download` when a submission is
+  permanently rejected or reaches its retry cap, `Cinder.Download.BookPoller` when a download dies
+  or a payload is refused — so a failure is not left as a `:monitored` target with nothing in
+  flight, unless the hold's write is refused. That state is indistinguishable from "nobody has
+  picked a release yet", and this slice has no search sweep to look at it again, so a silent failure
+  would be permanent.
 
   Guarded on `:monitored`: anything else is a more recent decision than this one — an operator
   unmonitored it, someone already held it, or an import landed — and it stands.
@@ -343,8 +345,9 @@ defmodule Cinder.Books do
   `opts[:replace]` (default `false`) widens the guard to `[:monitored, :available]`. A "Find a
   better match" grab's target is `:available` for its whole download/import cycle — grabs never
   touch `book_targets.status` (see `pause_target/1`'s doc) — so a replace grab's own failure
-  paths (`Download.abandon_reserved/2`, `BookPoller.hold_orphaned_target/5`,
-  `BookPoller.hold/3`) must be able to park an `:available` target, not just a `:monitored` one.
+  paths (`Download.abandon_reserved/2`, `BookPoller.hold_orphaned_target/5`, `BookPoller.hold/3`,
+  and the retry cap through `hold_target_on_claim/4`) must be able to park an `:available`
+  target, not just a `:monitored` one.
   A plain (non-replace) grab's target is `:monitored` for its entire cycle by construction — a
   fresh grab is only ever created for a `:monitored` target — so the guard still refuses to hold
   one that reached `:available` some other way.
@@ -371,28 +374,102 @@ defmodule Cinder.Books do
         transient \\ false,
         opts \\ []
       ) do
-    expected =
-      if Keyword.get(opts, :replace, false), do: [:monitored, :available], else: :monitored
-
-    attrs = %{status: :held, hold_reason: hold_reason(reason), hold_transient: transient}
-
     # A refused transition dooms the frame, which rolls back with its refusal.
     GuardedWrite.transaction(fn ->
-      with {:ok, held} <- transition_target(target, attrs, expect: expected) do
-        maybe_block_release(held, release_title, reason)
-        held
-      end
+      with {:ok, held} <- hold_write(target, reason, release_title, transient, opts), do: held
     end)
     |> notify_held()
   end
 
-  defp notify_held({:ok, %BookTarget{} = held} = ok) do
+  @doc """
+  `hold_target/5`, with no release title and not transient, inside the caller's own
+  `Cinder.GuardedWrite.transaction/2` frame. It re-reads the target `target_id` names there and
+  writes only while the hold's guard would accept its status: `{:ok, held}`. A deleted target
+  answers `{:error, :not_found}` and any other status `{:error, :stale_status}`, neither of which
+  dooms the frame; a write the adapter refuses still does. It sends no notification: call
+  `announce_hold/1` once the outermost frame has committed.
+  """
+  @spec hold_target_in_frame(integer(), term(), keyword()) ::
+          {:ok, BookTarget.t()} | {:error, term()}
+  def hold_target_in_frame(target_id, reason, opts \\ []) do
+    case Repo.get(BookTarget, target_id) do
+      nil ->
+        {:error, :not_found}
+
+      %BookTarget{status: status} = target ->
+        if status in hold_statuses(opts),
+          do: hold_write(target, reason, nil, false, opts),
+          else: {:error, :stale_status}
+    end
+  end
+
+  @doc """
+  Runs `claim`, then, once it answers `:ok`, `hold_target_in_frame/3`, in one
+  `Cinder.GuardedWrite.transaction/2`, and announces the hold once that commits. A raise in either
+  rolls both back. It raises `ArgumentError` inside another transaction, whose commit it cannot
+  wait for. `Cinder.Download`'s retry cap claims the target's intent with it (#1768).
+
+  Answers `{:ok, held}`; `:stale` when `claim` answers anything else, with nothing held; or
+  `{:error, reason}` when the claim committed with no hold, the target being gone or not in a
+  status the hold accepts. A refused hold write (an invalid changeset or a constraint the adapter
+  names) rolls the claim back too, and `claim` runs again alone: `{:error, refusal}` when it
+  answers `:ok`, `:stale` otherwise.
+  """
+  @spec hold_target_on_claim(integer(), term(), (-> term()), keyword()) ::
+          {:ok, BookTarget.t()} | :stale | {:error, term()}
+  def hold_target_on_claim(target_id, reason, claim, opts \\ []) when is_function(claim, 0) do
+    if Repo.in_transaction?(),
+      do: raise(ArgumentError, "hold_target_on_claim/4 must open the outermost transaction")
+
+    fn ->
+      if claim.() == :ok,
+        do: hold_target_in_frame(target_id, reason, opts),
+        else: :stale
+    end
+    |> GuardedWrite.transaction()
+    |> settle_claimed_hold(target_id, claim)
+  end
+
+  defp settle_claimed_hold({:ok, {:ok, held}}, _target_id, _claim) do
+    announce_hold(held)
+    {:ok, held}
+  end
+
+  defp settle_claimed_hold({:ok, stale_or_not_held}, _target_id, _claim), do: stale_or_not_held
+
+  defp settle_claimed_hold({:error, refusal}, target_id, claim) do
+    Logger.warning("book target #{target_id} hold refused: #{inspect(refusal)}")
+    if claim.() == :ok, do: {:error, refusal}, else: :stale
+  end
+
+  @doc """
+  Sends the `{:book_target_held, target}` notification for `held`, a target that
+  `hold_target_in_frame/3` held in a frame that has since committed.
+  """
+  @spec announce_hold(BookTarget.t()) :: :ok
+  def announce_hold(%BookTarget{id: id}) do
     # `held` came from the guarded write's `RETURNING` (`transition_target/3`) — no `:work`
     # preload, so notifying with it directly would leave every transport's book title
     # (`Cinder.Notifier.Email.book_title/1` and its siblings) falling back to "book target #<id>",
-    # dropping the one fact the notification exists to carry. Reload through the same
-    # `get_target/1` every other reader of a held target uses.
-    Notifier.notify({:book_target_held, get_target(held.id)})
+    # dropping the one fact the notification exists to carry. Reload through `get_target/1`,
+    # which preloads the work.
+    Notifier.notify({:book_target_held, get_target(id)})
+  end
+
+  defp hold_statuses(opts),
+    do: if(Keyword.get(opts, :replace, false), do: [:monitored, :available], else: [:monitored])
+
+  defp hold_write(target, reason, release_title, transient, opts) do
+    attrs = %{status: :held, hold_reason: hold_reason(reason), hold_transient: transient}
+
+    with {:ok, held} <- transition_target(target, attrs, expect: hold_statuses(opts)) do
+      maybe_block_release(held, release_title, reason)
+      {:ok, held}
+    end
+  end
+
+  defp notify_held({:ok, %BookTarget{} = held} = ok) do
+    announce_hold(held)
     ok
   end
 

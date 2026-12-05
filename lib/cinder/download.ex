@@ -26,8 +26,8 @@ defmodule Cinder.Download do
 
   alias Cinder.Books.{BookGrab, BookTarget}
   alias Cinder.Catalog.{Grab, MediaProfile, Movie, MovieLifecycle}
-  alias Cinder.Download.{GrabFailure, GrabReserve, Intent, IntentEpisode, PollerProgress}
-  alias Cinder.Download.IntentCompletion
+  alias Cinder.Download.{GrabFailure, GrabReserve, Intent, IntentEpisode, PolicyMarker}
+  alias Cinder.Download.{IntentCompletion, PollerProgress}
 
   # The indexer source that fetches a link, by the source name an intent records.
   @fetch_sources %{"prowlarr" => IndexerSource.Prowlarr, "native" => IndexerSource.Native}
@@ -188,7 +188,7 @@ defmodule Cinder.Download do
   def grab_movie(%Movie{} = movie, %Release{} = release) do
     case Repo.get_by(Intent, kind: :movie, target_id: movie.id) do
       nil ->
-        with {:ok, marked} <- ensure_policy_marker(release, movie) do
+        with {:ok, marked} <- PolicyMarker.ensure(release, movie) do
           reserve_and_reconcile(:movie, movie.id, [], marked)
         end
 
@@ -219,7 +219,7 @@ defmodule Cinder.Download do
   end
 
   defp reserve_episode_intent(release, episode_ids, series, opts) do
-    with {:ok, marked} <- ensure_policy_marker(release, series) do
+    with {:ok, marked} <- PolicyMarker.ensure(release, series) do
       kind = if length(episode_ids) == 1, do: :episode, else: :season_pack
       reserve_and_reconcile(kind, hd(episode_ids), episode_ids, marked, opts)
     end
@@ -234,7 +234,7 @@ defmodule Cinder.Download do
   four adapters to carry fields none of them read. The book-specific evidence stays in the books
   tables, not in the downloader.
 
-  No anime policy marker: `ensure_policy_marker/2` resolves an Anime handling profile, and
+  No anime policy marker: `PolicyMarker.ensure/2` reads a title's Anime handling profile, and
   `Cinder.LibraryKind` gives book kinds `handlings: [:standard]` only. Passing a book target
   through it would ask the video policy engine a question with no meaning here.
 
@@ -331,38 +331,6 @@ defmodule Cinder.Download do
       reconcile_intent(intent)
     end
   end
-
-  defp ensure_policy_marker(%Release{} = release, title) do
-    summary = Catalog.media_profile_summary(title)
-
-    cond do
-      summary.effective == :anime ->
-        mark_anime_policy(release, title)
-
-      MediaProfile.auto_anime_fallback?(summary) and
-          not is_nil(release.release_policy_snapshot) ->
-        mark_anime_policy(release, title)
-
-      true ->
-        {:ok, %{release | release_policy_snapshot: nil}}
-    end
-  end
-
-  defp mark_anime_policy(release, title) do
-    with {:ok, policy} <- AnimePreferences.resolve(title, Settings.anime_defaults()) do
-      put_anime_policy_marker(release, policy)
-    end
-  end
-
-  defp put_anime_policy_marker(%Release{release_policy_snapshot: %{}} = release, _policy),
-    do: {:ok, release}
-
-  defp put_anime_policy_marker(%Release{release_policy_snapshot: nil} = release, policy) do
-    {:ok, %{release | release_policy_snapshot: AnimePreferences.snapshot(policy, release)}}
-  end
-
-  defp put_anime_policy_marker(%Release{}, _policy),
-    do: {:error, :invalid_release_policy_snapshot}
 
   defp overlapping_episode_intent(episode_ids) do
     Repo.one(
@@ -837,8 +805,9 @@ defmodule Cinder.Download do
   # The attempt that reaches the cap drops the grab with no block row. A movie's drop claims the
   # attempt count it read, as a retry does, and its strike, for a movie still in the search pass,
   # shares that transaction; a stale claim drops and counts nothing. A TV intent's episodes and a
-  # movie search again; a book target, with no search pass, is held. Every kind's drop claims the
-  # row first, so an intent a cancel turned into a cleanup during the add stays as it is.
+  # movie search again; a book target, with no search pass, is held, in the claim's transaction.
+  # Every kind's drop claims the row first, so an intent a cancel turned into a cleanup during the
+  # add stays as it is.
   defp exhaust_retries(%Intent{kind: :movie} = intent, reason) do
     Logger.warning("movie #{intent.target_id} grab hit its retry cap after #{inspect(reason)}")
 
@@ -847,6 +816,21 @@ defmodule Cinder.Download do
     end)
 
     {:error, :grab_retries_exhausted}
+  end
+
+  # A book target's claim runs in one transaction with its hold, which is skipped for a target
+  # gone or not holdable (`Books.hold_target_on_claim/4`, #1768). A raise in the hold leaves the
+  # intent `:reserved` at its attempt count for the next pass, where another capped failure reaches
+  # the cap again. A stale claim drops and holds nothing.
+  defp exhaust_retries(%Intent{kind: :book_target} = intent, reason) do
+    Logger.warning("intent #{intent.id} grab hit its retry cap after #{inspect(reason)}")
+    claim = fn -> claim_retry_generation(intent, :delete) end
+    opts = [replace: replace?(intent)]
+
+    case Books.hold_target_on_claim(intent.target_id, :grab_retries_exhausted, claim, opts) do
+      :stale -> {:error, reason}
+      _held_or_dropped -> {:error, :grab_retries_exhausted}
+    end
   end
 
   defp exhaust_retries(intent, reason) do
@@ -1013,7 +997,9 @@ defmodule Cinder.Download do
   # target has no such pass, so a deleted intent with no grab leaves a `:monitored` row that is
   # byte-identical to "nobody picked a release yet" — and `reconcile_pending_intents/1`, which the
   # book poller runs every tick, discards this return value, so the failure would be invisible as
-  # well as permanent. Hold it with the reason instead.
+  # well as permanent. Hold it with the reason instead. The hold runs before the delete, so a raise
+  # in it leaves the intent for the next pass. The retry cap tries to hold a book target in its own
+  # clause of `exhaust_retries/2`, in the transaction of its claim.
   defp abandon_reserved(
          %Intent{kind: :book_target, target_id: target_id, release: release} = intent,
          reason

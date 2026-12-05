@@ -59,12 +59,13 @@ are written only by the catalog's concept modules under `lib/cinder/catalog/`:
   (`Cinder.Catalog.Grabs`), episode adoption (`Cinder.Catalog.Adoption`), deletion
   (`Cinder.Catalog.TitleDeletion`), TMDB refresh (`Cinder.Catalog.MetadataRefresh`).
 
-Books and audiobooks follow the same rule through `Cinder.Books.transition_target/3`, plus their
-audited siblings: `hold_target/5`, `pause_target/1`, `monitor_target/3`, `import_resolution/1`,
-`Files.record_import/3` and `record_import_set/3`. Every `book_grabs` mutation lives in
-`Cinder.Books.Grabs`, except the download-metrics write: `Books.Grabs.track/2` calls
-`Cinder.Catalog.GrabMetrics.write/3`, which TV grabs share. A request's status (an admin's
-approval or denial) is written only by `Cinder.Requests`.
+Books and audiobooks follow the same rule through `Cinder.Books.transition_target/3`, plus
+their audited siblings: `hold_target/5`, `hold_target_in_frame/3`, `hold_target_on_claim/4`,
+`pause_target/1`, `monitor_target/3`, `import_resolution/1`, `Files.record_import/3` and
+`record_import_set/3`. Every `book_grabs` mutation lives in `Cinder.Books.Grabs`, except the
+download-metrics write: `Books.Grabs.track/2` calls `Cinder.Catalog.GrabMetrics.write/3`,
+which TV grabs share. A request's status (an admin's approval or denial) is written only by
+`Cinder.Requests`.
 
 ## Guarded writes have one contract
 

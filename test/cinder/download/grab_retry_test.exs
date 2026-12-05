@@ -14,7 +14,9 @@ defmodule Cinder.Download.GrabRetryTest do
   use Cinder.DataCase, async: false
 
   import Ecto.Query
+  import ExUnit.CaptureLog, only: [with_log: 1]
   import Mox
+  import Cinder.BooksFixtures, only: [book_target_in: 1]
   import Cinder.CatalogFixtures
   import Cinder.PollerHelpers, only: [stub_clean_content: 0]
 
@@ -27,6 +29,7 @@ defmodule Cinder.Download.GrabRetryTest do
   alias Cinder.Download
   alias Cinder.Download.Client.Sabnzbd
   alias Cinder.Download.{ClientMock, GrabFailure, Intent, Poller, TvPoller}
+  alias Cinder.GuardedWrite
   alias Cinder.Repo
 
   @moduletag :capture_log
@@ -394,6 +397,211 @@ defmodule Cinder.Download.GrabRetryTest do
     end
   end
 
+  # The cap's claim of a book target's intent runs in one transaction with the target's hold
+  # (#1768).
+  describe "a book target's hold at the cap" do
+    setup do
+      Cinder.TestNotifier.subscribe()
+      :ok
+    end
+
+    test "a hold that raises keeps the intent at its fourth attempt, and the next pass holds" do
+      {:book_target, book} = target = target(:book_target)
+      intent = target |> reserve() |> with_attempts(4)
+      fetching_client(&Plug.Conn.send_resp(&1, 503, "busy"))
+
+      pass_raising_in_hold()
+
+      assert %Intent{status: :reserved, attempt_count: 4} = Repo.get(Intent, intent.id)
+      assert %BookTarget{status: :monitored} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+
+      Repo.query!("DROP TRIGGER grab_retry_test_hold_raises")
+      assert :ok = Download.reconcile_pending_intents([:book_target])
+
+      assert Repo.get(Intent, intent.id) == nil
+
+      assert %BookTarget{status: :held, hold_reason: "grab_retries_exhausted"} =
+               Repo.reload!(book)
+
+      assert_received {:notify, {:book_target_held, %BookTarget{id: id}}}
+      assert id == book.id
+      refute_received {:notify, {:book_target_held, _}}
+    end
+
+    test "a replace grab's hold that raises keeps the intent, and its target stays available" do
+      book = book_target_in(:available)
+      intent = {:book_target, book} |> reserve_replace() |> with_attempts(4)
+      fetching_client(&Plug.Conn.send_resp(&1, 503, "busy"))
+
+      pass_raising_in_hold()
+
+      assert %Intent{status: :reserved, attempt_count: 4} = Repo.get(Intent, intent.id)
+      assert %BookTarget{status: :available} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+    end
+
+    test "the claim's hold refuses to run inside another transaction" do
+      {:book_target, book} = target(:book_target)
+
+      assert_raise ArgumentError, ~r/outermost/, fn ->
+        GuardedWrite.transaction(fn ->
+          Books.hold_target_on_claim(book.id, :grab_retries_exhausted, fn -> :ok end)
+          Repo.rollback(:after_hold)
+        end)
+      end
+
+      assert %BookTarget{status: :monitored} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+    end
+
+    test "the in-frame hold sends no held notification when its frame rolls back" do
+      {:book_target, book} = target(:book_target)
+
+      assert {:error, :after_hold} =
+               GuardedWrite.transaction(fn ->
+                 assert {:ok, %BookTarget{status: :held}} =
+                          Books.hold_target_in_frame(book.id, :grab_retries_exhausted)
+
+                 Repo.rollback(:after_hold)
+               end)
+
+      assert %BookTarget{status: :monitored} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+
+      assert {:ok, {:ok, held}} =
+               GuardedWrite.transaction(fn ->
+                 Books.hold_target_in_frame(book.id, :grab_retries_exhausted)
+               end)
+
+      refute_received {:notify, {:book_target_held, _}}
+      assert :ok = Books.announce_hold(held)
+      assert_received {:notify, {:book_target_held, %BookTarget{id: id, work: %{title: _}}}}
+      assert id == book.id
+    end
+
+    test "a target unmonitored during the fifth add loses its intent and stays unmonitored" do
+      {:book_target, book} = target = target(:book_target)
+      intent = target |> reserve() |> with_attempts(4)
+      stub(ClientMock, :find_by_operation_key, fn _key -> :not_found end)
+
+      stub(ClientMock, :add, fn _release, _opts ->
+        {1, _} =
+          Repo.update_all(from(t in BookTarget, where: t.id == ^book.id),
+            set: [status: :unmonitored]
+          )
+
+        {:error, {:torrent_fetch_status, 503}}
+      end)
+
+      {result, log} = with_log(fn -> Download.reconcile_pending_intents([:book_target]) end)
+
+      assert result == :ok
+      assert log =~ "grab hit its retry cap"
+      refute log =~ "hold refused"
+      assert Repo.get(Intent, intent.id) == nil
+      assert %BookTarget{status: :unmonitored} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+
+      assert :ok = Download.reconcile_pending_intents([:book_target])
+      assert Repo.all(Intent) == []
+    end
+
+    test "a plain grab's target that became available during the fifth add is not held" do
+      {:book_target, book} = target = target(:book_target)
+      intent = target |> reserve() |> with_attempts(4)
+      stub(ClientMock, :find_by_operation_key, fn _key -> :not_found end)
+
+      stub(ClientMock, :add, fn _release, _opts ->
+        {1, _} =
+          Repo.update_all(from(t in BookTarget, where: t.id == ^book.id),
+            set: [status: :available]
+          )
+
+        {:error, {:torrent_fetch_status, 503}}
+      end)
+
+      assert {:error, :grab_retries_exhausted} = Download.reconcile_intent(intent)
+      assert Repo.get(Intent, intent.id) == nil
+      assert %BookTarget{status: :available} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+    end
+
+    test "a target deleted during the fifth add loses its intent with nothing held" do
+      {:book_target, book} = target = target(:book_target)
+      intent = target |> reserve() |> with_attempts(4)
+      stub(ClientMock, :find_by_operation_key, fn _key -> :not_found end)
+
+      stub(ClientMock, :add, fn _release, _opts ->
+        Repo.delete!(book)
+        {:error, {:torrent_fetch_status, 503}}
+      end)
+
+      assert {:error, :grab_retries_exhausted} = Download.reconcile_intent(intent)
+      assert Repo.get(Intent, intent.id) == nil
+      assert Repo.get(BookTarget, book.id) == nil
+      refute_received {:notify, {:book_target_held, _}}
+    end
+
+    test "another pass that counted the attempt during the fifth add keeps the intent at its count and the target monitored" do
+      {:book_target, book} = target = target(:book_target)
+      intent = target |> reserve() |> with_attempts(4)
+      stub(ClientMock, :find_by_operation_key, fn _key -> :not_found end)
+
+      stub(ClientMock, :add, fn _release, _opts ->
+        {1, _} =
+          Repo.update_all(from(i in Intent, where: i.id == ^intent.id), set: [attempt_count: 5])
+
+        {:error, {:torrent_fetch_status, 503}}
+      end)
+
+      assert {:error, {:torrent_fetch_status, 503}} = Download.reconcile_intent(intent)
+      assert %Intent{status: :reserved, attempt_count: 5} = Repo.get(Intent, intent.id)
+      assert %BookTarget{status: :monitored} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+    end
+
+    test "a replace grab's available target is held at the cap, with one notification" do
+      book = book_target_in(:available)
+      intent = {:book_target, book} |> reserve_replace() |> with_attempts(4)
+      fetching_client(&Plug.Conn.send_resp(&1, 503, "busy"))
+
+      assert :ok = Download.reconcile_pending_intents([:book_target])
+
+      assert Repo.get(Intent, intent.id) == nil
+
+      assert %BookTarget{status: :held, hold_reason: "grab_retries_exhausted"} =
+               Repo.reload!(book)
+
+      assert_received {:notify, {:book_target_held, %BookTarget{id: id}}}
+      assert id == book.id
+      refute_received {:notify, {:book_target_held, _}}
+    end
+
+    # The adapter names only the `book_targets_profile_integrity` triggers, which fire on an insert
+    # or a write of `profile_id` or `media_kind`, never on a hold, so a test trigger raises their
+    # message on the hold's status write.
+    test "a hold the adapter refuses still drops the intent and leaves the target monitored" do
+      {:book_target, book} = target = target(:book_target)
+      intent = target |> reserve() |> with_attempts(4)
+      fetching_client(&Plug.Conn.send_resp(&1, 503, "busy"))
+
+      Repo.query!("""
+      CREATE TRIGGER grab_retry_test_hold_refused BEFORE UPDATE OF status ON book_targets
+      WHEN NEW.status = 'held'
+      BEGIN SELECT RAISE(ABORT, 'CHECK constraint failed: book_targets_profile_integrity'); END
+      """)
+
+      {result, log} = with_log(fn -> Download.reconcile_intent(intent) end)
+
+      assert result == {:error, :grab_retries_exhausted}
+      assert log =~ "hold refused: :invalid_media_profile"
+      assert Repo.get(Intent, intent.id) == nil
+      assert %BookTarget{status: :monitored} = Repo.reload!(book)
+      refute_received {:notify, {:book_target_held, _}}
+    end
+  end
+
   describe "an uncapped failure" do
     test "retries past the cap" do
       target = target(:episode)
@@ -492,6 +700,19 @@ defmodule Cinder.Download.GrabRetryTest do
   end
 
   # --- helpers ---------------------------------------------------------------------------------
+
+  # A test trigger makes the hold's status write raise, with a message the adapter does not name,
+  # and the pending pass raises with it.
+  defp pass_raising_in_hold do
+    Repo.query!("""
+    CREATE TRIGGER grab_retry_test_hold_raises BEFORE UPDATE OF status ON book_targets
+    WHEN NEW.status = 'held' BEGIN SELECT RAISE(ABORT, 'grab_retry_test_hold_raises'); END
+    """)
+
+    assert_raise Exqlite.Error, ~r/grab_retry_test_hold_raises/, fn ->
+      Download.reconcile_pending_intents([:book_target])
+    end
+  end
 
   defp limited(seconds) do
     fn conn ->
@@ -602,8 +823,30 @@ defmodule Cinder.Download.GrabRetryTest do
   defp reserve({:episode, %{episodes: [episode]}}, link, origin),
     do: reserve(:episode, episode.id, [episode.id], release(title(:episode), link, origin))
 
-  defp reserve({:book_target, target}, link, origin) do
-    book = %EbookRelease{
+  defp reserve({:book_target, target}, link, origin),
+    do: reserve(:book_target, target.id, [], book_release(link, origin))
+
+  # A "Find a better match" grab's intent.
+  defp reserve_replace({:book_target, target}),
+    do: reserve(:book_target, target.id, [], book_release(@link, @origin), %{replace: true})
+
+  defp reserve(kind, target_id, episode_ids, release, attrs \\ %{}) do
+    {:ok, intent} =
+      %{
+        kind: kind,
+        target_id: target_id,
+        episode_ids: episode_ids,
+        protocol: :torrent,
+        release: release
+      }
+      |> Map.merge(attrs)
+      |> Download.reserve_intent()
+
+    intent
+  end
+
+  defp book_release(link, origin) do
+    Release.from_book(%EbookRelease{
       title: "Le Guin - The Dispossessed (EPUB)",
       download_url: link,
       download_url_origin: origin,
@@ -611,22 +854,7 @@ defmodule Cinder.Download.GrabRetryTest do
       formats: [:epub],
       indexer_source: "prowlarr",
       indexer_id: 7
-    }
-
-    reserve(:book_target, target.id, [], Release.from_book(book))
-  end
-
-  defp reserve(kind, target_id, episode_ids, release) do
-    {:ok, intent} =
-      Download.reserve_intent(%{
-        kind: kind,
-        target_id: target_id,
-        episode_ids: episode_ids,
-        protocol: :torrent,
-        release: release
-      })
-
-    intent
+    })
   end
 
   defp release(title, link, origin) do

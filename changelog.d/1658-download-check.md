@@ -13,9 +13,10 @@
   answer only when it ends in the first 4 MiB and only blank space follows it there. The grab
   waits until the stated time, or 1 h later when it states none. That time is between 1 min and
   24 h later, or the grab's own retry delay if that ends later. A grab that keeps failing on
-  an HTTP error status not sorted above, a Newznab error 900, or 500 or 501 not about a limit,
-  on an HTTP 200 answer, an HTML page without a login form, a redirect from https to http or
-  too many redirects stops at its fifth attempt, and every earlier attempt but a wait counts. A
-  movie still searching spends one of its search attempts on each of those attempts. A movie, or
-  the episodes of a TV grab, are then searched again until their search attempts run out, and a
-  book still monitored is held with "The indexer kept failing to send this download. Search again."
+  an HTTP error status not sorted above, a Newznab error 900, or 500 or 501 not about a limit, on an
+  HTTP 200 answer, an HTML page without a login form, a redirect from https to http or too many
+  redirects stops at its fifth attempt, or for a book at a later one when an error is raised during
+  the book's hold (#1768), and every earlier attempt but a wait counts. A movie still searching
+  spends one of its search attempts on each of those attempts. A movie, or the episodes of a TV
+  grab, are then searched again until their search attempts run out, and a book still monitored is
+  held with "The indexer kept failing to send this download. Search again."
