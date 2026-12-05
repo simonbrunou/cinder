@@ -245,6 +245,29 @@ defmodule Cinder.Download.PollerSkeletonTest do
     end
   end
 
+  defmodule FirstIntervalTestPoller do
+    @default_interval :timer.hours(1)
+    use Cinder.Download.PollerSkeleton,
+      log_prefix: "first interval poller",
+      stateful: false,
+      first_interval: 50
+
+    defp do_poll do
+      if watcher = Process.whereis(:first_interval_poller_watcher),
+        do: send(watcher, :first_interval_polled)
+
+      :ok
+    end
+  end
+
+  # #2115 moved the boot path of a worker with no pass log; such a worker still runs its first
+  # pass after its `first_interval:`, not after its interval.
+  test "a worker with no pass log runs its first pass after its first_interval" do
+    Process.register(self(), :first_interval_poller_watcher)
+    start_supervised!(FirstIntervalTestPoller)
+    assert_receive :first_interval_polled, 2_000
+  end
+
   test "poll/1 emits [:cinder, :poller, :tick] with the poller module and a duration" do
     start_supervised!({TestPoller, interval: :timer.hours(1)})
 
@@ -291,6 +314,75 @@ defmodule Cinder.Download.PollerSkeletonTest do
             {:indexers_backing_off, :not_a_datetime}
           ] do
         assert PollerSkeleton.search_hold_end(reason, @now, 60) == nil
+      end
+    end
+  end
+
+  # #2115: the subtitle sweep's first pass after a start, with its 12 h interval and 5 min floor.
+  describe "first_delay/4" do
+    @at ~U[2026-12-05 12:00:00Z]
+    @interval 43_200_000
+    @floor 300_000
+
+    defp pass(started_s, finished_s) do
+      %{
+        started_at: started_s && DateTime.add(@at, started_s, :second),
+        finished_at: finished_s && DateTime.add(@at, finished_s, :second)
+      }
+    end
+
+    test "no stored pass arms the floor" do
+      assert PollerSkeleton.first_delay(nil, @at, @interval, @floor) == 300_000
+    end
+
+    test "a pass that finished more than an interval ago arms the floor" do
+      pass = pass(-(13 * 3600 + 600), -13 * 3600)
+      assert PollerSkeleton.first_delay(pass, @at, @interval, @floor) == 300_000
+    end
+
+    test "a pass due sooner than the floor arms the floor" do
+      pass = pass(-(11 * 3600 + 58 * 60 + 600), -(11 * 3600 + 58 * 60))
+      assert PollerSkeleton.first_delay(pass, @at, @interval, @floor) == 300_000
+    end
+
+    test "a pass that finished 1 h ago arms the rest of the interval, 11 h" do
+      pass = pass(-(3600 + 600), -3600)
+      assert PollerSkeleton.first_delay(pass, @at, @interval, @floor) == 39_600_000
+    end
+
+    test "a pass cut short 30 min ago, after one that finished 20 h ago, runs 1 h after its start" do
+      pass = pass(-1800, -20 * 3600)
+      assert PollerSkeleton.first_delay(pass, @at, @interval, @floor) == 1_800_000
+    end
+
+    test "a first pass cut short 20 min ago, with no finish stored, runs 1 h after its start" do
+      assert PollerSkeleton.first_delay(pass(-1200, nil), @at, @interval, @floor) == 2_400_000
+    end
+
+    test "a finish stored 2 h in the future arms one interval, not 14 h" do
+      pass = pass(-600, 2 * 3600)
+      assert PollerSkeleton.first_delay(pass, @at, @interval, @floor) == 43_200_000
+    end
+
+    test "an interval shorter than the floor caps the delay" do
+      assert PollerSkeleton.first_delay(nil, @at, 60_000, @floor) == 60_000
+    end
+  end
+
+  test "pass_log: needs the stateless flavour and a first_interval:" do
+    for opts <- [
+          "stateful: false, pass_log: Cinder.Subtitles.SweepRun",
+          "first_interval: 1, pass_log: Cinder.Subtitles.SweepRun"
+        ] do
+      source = """
+      defmodule Cinder.Download.PollerSkeletonTest.BadPassLog do
+        @default_interval 1_000
+        use Cinder.Download.PollerSkeleton, log_prefix: "bad", #{opts}
+      end
+      """
+
+      assert_raise ArgumentError, "pass_log: needs stateful: false and a first_interval:", fn ->
+        Code.compile_string(source)
       end
     end
   end

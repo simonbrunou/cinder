@@ -2,12 +2,19 @@ defmodule Cinder.Subtitles.Sweeper do
   @moduledoc """
   Periodic subtitle backfill. Each tick, for every imported movie/episode, fetches any missing
   wanted-language sidecar via `Cinder.Subtitles.fetch_missing/3`, halting the tick once a download
-  hits the daily quota (406). Holds no state — re-derives its work from the DB + filesystem, so it
-  recovers cleanly after a crash and catches subtitles uploaded after a release landed. 12h default,
+  hits the daily quota (406). It re-derives its work from the DB + filesystem, so it recovers
+  cleanly after a crash and catches subtitles uploaded after a release landed. 12h default,
   `:start_poller`-gated. A blank `subtitle_languages` setting makes each pass a no-op.
 
-  Lifecycle is `Cinder.Download.PollerSkeleton` (`stateful: false`). The interval is module config:
-  `config :cinder, #{inspect(__MODULE__)}, interval: <ms>`.
+  The one state it keeps is its last pass's start and finish, which it tries to store in
+  `Cinder.Subtitles.SweepRun` (#2115). After a start, the first pass is due at the later of the
+  stored finish plus the interval and the stored start plus 1 hour, at most one interval away
+  and at least 5 minutes away when the interval is longer
+  (`Cinder.Download.PollerSkeleton.first_delay/4`). A pass from the dashboard's button tries to
+  store its times too, and leaves the pass already armed as it was.
+
+  Lifecycle is `Cinder.Download.PollerSkeleton` (`stateful: false`, `pass_log:`). The interval is
+  module config: `config :cinder, #{inspect(__MODULE__)}, interval: <ms>`.
   """
   alias Cinder.{Catalog, Subtitles}
   alias Cinder.Catalog.{Episode, Movie}
@@ -19,7 +26,11 @@ defmodule Cinder.Subtitles.Sweeper do
   # spends at most this long on new own-track work, then carries on with the OpenSubtitles checks
   # alone; the next sweep resumes where it left off, since finished files are stable.
   @own_track_budget :timer.hours(6)
-  use Cinder.Download.PollerSkeleton, log_prefix: "sweeper", stateful: false
+  use Cinder.Download.PollerSkeleton,
+    log_prefix: "sweeper",
+    stateful: false,
+    first_interval: :timer.minutes(5),
+    pass_log: Cinder.Subtitles.SweepRun
 
   defp do_poll do
     if Subtitles.wanted_languages() == [] do

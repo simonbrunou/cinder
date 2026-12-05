@@ -80,3 +80,5 @@ Mox.defmock(Cinder.Books.SecondaryMetadataMock, for: Cinder.Books.Metadata)
 Mox.defmock(Cinder.Subtitles.ProviderMock, for: Cinder.Subtitles.Provider)
 Mox.defmock(Cinder.Subtitles.TranslatorMock, for: Cinder.Subtitles.Translator)
 Mox.defmock(Cinder.Subtitles.Sync.EngineMock, for: Cinder.Subtitles.Sync.Engine)
+# A pass log store that fails, for `Cinder.Subtitles.SweeperTest`'s store failure tests (#2115).
+Mox.defmock(Cinder.Download.PassLogMock, for: Cinder.Download.PollerSkeleton.PassLog)

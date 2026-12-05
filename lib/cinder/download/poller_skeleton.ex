@@ -52,19 +52,36 @@ defmodule Cinder.Download.PollerSkeleton do
   exposed non-blocking via `status/0`. The stamp is VM-global, so it survives a crash but is
   *not* per-test isolated: a test that runs `poll/1` should erase `{module, :last_run}`. The
   stateless flavour's `status/0` feeds the `/activity` sweeps view (`Cinder.Jobs`); the
-  stateful flavour's feeds `/healthz` (`CinderWeb.HealthController`). The stateful flavour also
-  records its tick in flight in `Cinder.Download.PollerProgress`: `run/1` flags the tick from its
-  start to its end, and `isolate/2` stamps progress as each unit starts and finishes, nested and
-  raising units included. `/healthz` judges a tick in flight by that progress (unhealthy after
-  10 minutes with none), and an idle poller by its last tick (unhealthy once it ended more than
-  3 intervals ago). `init/1` clears the in-flight state on every (re)start, so a poller killed
-  mid-tick falls back to the idle rule. A test that erases `{module, :last_run}` and
-  `{module, :started_at}` for `/healthz` also calls `PollerProgress.reset/1`.
+  stateful flavour's feeds `/healthz` (`CinderWeb.HealthController`).
+
+  A stateless worker can also keep its passes in a store that outlives a restart of the VM,
+  by passing `pass_log:`, a `Cinder.Download.PollerSkeleton.PassLog` module. `first_interval:`,
+  which sets the first delay of a worker without a pass log, is then the `floor` of `first_delay/4`
+  instead, and the macro refuses `pass_log:` without it. `Cinder.Subtitles.Sweeper` does this,
+  with `Cinder.Subtitles.SweepRun` (#2115). Each pass, scheduled or through `poll/1`, tries
+  to store its start before it runs and its start and finish once it returns. When the worker
+  starts, it reads the store once, puts the stored finish into the `{module, :last_run}` stamp
+  when the stamp is empty, and arms its first pass after `first_delay/4`. A store call that
+  raises, throws or exits logs a warning and the worker carries on; a failed read counts as
+  no stored pass. The start options `:pass_log` and `:schedule` (a 2-arity function given the
+  delay in ms and `:poll`) let a test swap the store and see each delay the worker arms.
+
+  The stateful flavour also records its tick in flight in `Cinder.Download.PollerProgress`:
+  `run/1` flags the tick from its start to its end, and `isolate/2` stamps progress as each unit
+  starts and finishes, nested and raising units included. `/healthz` judges a tick in flight by
+  that progress (unhealthy after 10 minutes with none), and an idle poller by its last tick
+  (unhealthy once it ended more than 3 intervals ago). `init/1` clears the in-flight state on
+  every (re)start, so a poller killed mid-tick falls back to the idle rule. A test that erases
+  `{module, :last_run}` and `{module, :started_at}` for `/healthz` also calls
+  `PollerProgress.reset/1`.
 
   The interval is module config (`config :cinder, <module>, interval: <ms>`), not a
   `/settings` field — there's no string→int coercion seam there.
   """
   alias Cinder.Download.PollerProgress
+  alias Cinder.Download.PollerSkeleton.PassLog
+
+  require Logger
 
   # How long a search hold lasts when every indexer was skipped and the search's `retry_at` is
   # not in the future by the time the poller holds the units (#2108).
@@ -91,11 +108,49 @@ defmodule Cinder.Download.PollerSkeleton do
 
   def search_hold_end(_reason, _now, _no_indexers_hold), do: nil
 
+  # How soon after a pass started a worker with a pass log runs again when that pass never
+  # returned, as when a deploy cut it short (#2115).
+  @cut_pass_retry :timer.hours(1)
+
+  @doc """
+  The first delay, in ms, that a worker with a pass log arms after it starts, read at `now`
+  (#2115). The first pass is due at the later of the stored finish plus `interval` and the stored
+  start plus 1 hour, and at `now` when `pass` is `nil` or holds neither time. The delay is the time
+  left until then, at most `interval`, and at least `floor` when `interval` is longer.
+  """
+  @spec first_delay(PassLog.pass() | nil, DateTime.t(), pos_integer(), non_neg_integer()) ::
+          non_neg_integer()
+  def first_delay(pass, now, interval, floor) do
+    due =
+      [
+        pass_time(pass, :finished_at, interval),
+        pass_time(pass, :started_at, @cut_pass_retry)
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.max(DateTime, fn -> now end)
+
+    min(interval, max(floor, DateTime.diff(due, now, :millisecond)))
+  end
+
+  defp pass_time(%{} = pass, key, after_ms) do
+    case Map.get(pass, key) do
+      %DateTime{} = at -> DateTime.add(at, after_ms, :millisecond)
+      nil -> nil
+    end
+  end
+
+  defp pass_time(nil, _key, _after_ms), do: nil
+
   defmacro __using__(opts) do
     prefix = Keyword.fetch!(opts, :log_prefix)
     stateful = Keyword.get(opts, :stateful, true)
     first_interval = Keyword.get(opts, :first_interval)
     search_backoff = Keyword.get(opts, :search_backoff, true)
+    pass_log = Keyword.get(opts, :pass_log)
+
+    if pass_log && (stateful || is_nil(first_interval)) do
+      raise ArgumentError, "pass_log: needs stateful: false and a first_interval:"
+    end
 
     # Only a stateful poller's tick is judged by /healthz, so only its units record progress.
     mark_progress =
@@ -268,48 +323,23 @@ defmodule Cinder.Download.PollerSkeleton do
           unquote(search_backoff_defs)
         end
       else
+        if pass_log,
+          do: pass_log_lifecycle(prefix, pass_log, first_interval),
+          else: stateless_lifecycle()
+      end
+
+    # A worker with a pass log arms its passes through its `:schedule` option and its first pass
+    # from the stored times instead (#2115).
+    continue_def =
+      unless pass_log do
         quote do
-          @doc "Runs one pass synchronously (tests). The scheduled timer path is asynchronous."
-          def poll(server \\ __MODULE__), do: GenServer.call(server, :poll, :infinity)
-
-          @doc """
-          Non-blocking last-run + schedule snapshot for the activity view. Reads
-          `:persistent_term` (never the busy worker process), so it returns instantly even mid-
-          sweep. `last_run_at` is `nil` until the first pass completes.
-          """
-          def status do
-            %{
-              module: __MODULE__,
-              last_run_at: :persistent_term.get({__MODULE__, :last_run}, nil),
-              interval: config_interval()
-            }
-          end
-
           @impl true
-          def init(opts) do
-            interval = Keyword.get(opts, :interval, config_interval())
-            {:ok, %{interval: interval}, {:continue, :schedule}}
-          end
-
-          @impl true
-          def handle_info(:poll, state) do
-            run()
-            schedule(state.interval)
+          def handle_continue(:schedule, state) do
+            schedule(unquote(first_interval) || state.interval)
             {:noreply, state}
           end
 
-          @impl true
-          def handle_call(:poll, _from, state) do
-            run()
-            {:reply, :ok, state}
-          end
-
-          # Stamp completion so the status can show "last run" without calling the busy process.
-          defp run do
-            result = emit_tick(fn -> do_poll() end)
-            :persistent_term.put({__MODULE__, :last_run}, DateTime.utc_now())
-            result
-          end
+          defp schedule(interval), do: Process.send_after(self(), :poll, interval)
         end
       end
 
@@ -324,11 +354,7 @@ defmodule Cinder.Download.PollerSkeleton do
 
       unquote(lifecycle)
 
-      @impl true
-      def handle_continue(:schedule, state) do
-        schedule(unquote(first_interval) || state.interval)
-        {:noreply, state}
-      end
+      unquote(continue_def)
 
       # Per-unit isolation: an unexpected raise OR exit (e.g. a DBConnection checkout timeout under
       # two-poller write contention — not rescue-able) skips that one unit (leaving it for next-tick
@@ -371,8 +397,6 @@ defmodule Cinder.Download.PollerSkeleton do
         result
       end
 
-      defp schedule(interval), do: Process.send_after(self(), :poll, interval)
-
       defp config_interval do
         :cinder
         |> Application.get_env(__MODULE__, [])
@@ -380,4 +404,170 @@ defmodule Cinder.Download.PollerSkeleton do
       end
     end
   end
+
+  defp stateless_lifecycle do
+    quote do
+      @doc "Runs one pass synchronously (tests). The scheduled timer path is asynchronous."
+      def poll(server \\ __MODULE__), do: GenServer.call(server, :poll, :infinity)
+
+      @doc """
+      Non-blocking last-run + schedule snapshot for the activity view. Reads
+      `:persistent_term` (never the busy worker process), so it returns instantly even mid-
+      sweep. `last_run_at` is `nil` until the first pass completes.
+      """
+      def status do
+        %{
+          module: __MODULE__,
+          last_run_at: :persistent_term.get({__MODULE__, :last_run}, nil),
+          interval: config_interval()
+        }
+      end
+
+      @impl true
+      def init(opts) do
+        interval = Keyword.get(opts, :interval, config_interval())
+        {:ok, %{interval: interval}, {:continue, :schedule}}
+      end
+
+      @impl true
+      def handle_info(:poll, state) do
+        run()
+        schedule(state.interval)
+        {:noreply, state}
+      end
+
+      @impl true
+      def handle_call(:poll, _from, state) do
+        run()
+        {:reply, :ok, state}
+      end
+
+      # Stamp completion so the status can show "last run" without calling the busy process.
+      defp run do
+        result = emit_tick(fn -> do_poll() end)
+        :persistent_term.put({__MODULE__, :last_run}, DateTime.utc_now())
+        result
+      end
+    end
+  end
+
+  # The stateless flavour with a pass log (#2115): each pass tries to store its start and finish,
+  # and the first pass after a start is armed from the stored times by `first_delay/4`.
+  defp pass_log_lifecycle(prefix, pass_log, floor) do
+    quote do
+      @doc "Runs one pass synchronously. The scheduled timer path is asynchronous."
+      def poll(server \\ __MODULE__), do: GenServer.call(server, :poll, :infinity)
+
+      @doc """
+      Non-blocking last-run + schedule snapshot for the activity view. Reads `:persistent_term`
+      (never the busy worker process), so it returns instantly even mid-sweep. `last_run_at` is
+      the end of the last pass that returned in this VM, or else the finish the worker read from
+      its pass log when it started, and `nil` until one of those exists.
+      """
+      def status do
+        %{
+          module: __MODULE__,
+          last_run_at: :persistent_term.get({__MODULE__, :last_run}, nil),
+          interval: config_interval()
+        }
+      end
+
+      # Options, for tests: `:pass_log` (the store, default the `pass_log:` module) and
+      # `:schedule` (a 2-arity function given the delay in ms and the message to send the worker
+      # then).
+      @impl true
+      def init(opts) do
+        state = %{
+          interval: Keyword.get(opts, :interval, config_interval()),
+          pass_log: Keyword.get(opts, :pass_log, unquote(pass_log)),
+          schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &2, &1))
+        }
+
+        {:ok, state, {:continue, :schedule}}
+      end
+
+      # The read sits here rather than in init/1, so PollerSupervisor's start of the later
+      # workers never waits on it.
+      @impl true
+      def handle_continue(:schedule, state) do
+        pass = pass_log_call(state, :load, [])
+        unquote(__MODULE__).stamp_stored_finish(__MODULE__, pass)
+
+        delay =
+          unquote(__MODULE__).first_delay(
+            pass,
+            DateTime.utc_now(),
+            state.interval,
+            unquote(floor)
+          )
+
+        state.schedule.(delay, :poll)
+        {:noreply, state}
+      end
+
+      @impl true
+      def handle_info(:poll, state) do
+        run(state)
+        state.schedule.(state.interval, :poll)
+        {:noreply, state}
+      end
+
+      @impl true
+      def handle_call(:poll, _from, state) do
+        run(state)
+        {:reply, :ok, state}
+      end
+
+      # Tries to store the start, then stamps the finish and tries to store it. A pass that raises
+      # stores no finish and crashes the worker, as without a pass log; its stored start then
+      # counts in the first delay that the restart arms (first_delay/4).
+      defp run(state) do
+        started_at = DateTime.truncate(DateTime.utc_now(), :second)
+        pass_log_call(state, :record_start, [started_at])
+        result = emit_tick(fn -> do_poll() end)
+        finished_at = DateTime.truncate(DateTime.utc_now(), :second)
+        :persistent_term.put({__MODULE__, :last_run}, finished_at)
+        pass_log_call(state, :record_finish, [started_at, finished_at])
+        result
+      end
+
+      defp pass_log_call(state, fun, args),
+        do: unquote(__MODULE__).call_pass_log(unquote(prefix), state.pass_log, fun, args)
+    end
+  end
+
+  @doc false
+  # The guard around each pass log call of a worker with a pass log (#2115): a call that raises,
+  # throws or exits logs a warning and returns nil, so a broken store never stops the worker, and
+  # a failed read counts as no stored pass.
+  def call_pass_log(prefix, pass_log, fun, args) do
+    apply(pass_log, fun, args)
+  rescue
+    e ->
+      Logger.warning(
+        "#{prefix} pass log #{fun} failed: " <> Exception.format(:error, e, __STACKTRACE__)
+      )
+
+      nil
+  catch
+    kind, value ->
+      Logger.warning(
+        "#{prefix} pass log #{fun} failed: " <> Exception.format(kind, value, __STACKTRACE__)
+      )
+
+      nil
+  end
+
+  @doc false
+  # Puts a stored finish into `module`'s `:last_run` stamp at start (#2115). A stamp already set
+  # is this VM's own, at least as new as the stored finish, so the stored one fills only an empty
+  # stamp.
+  def stamp_stored_finish(module, %{finished_at: %DateTime{} = finished_at}) do
+    unless :persistent_term.get({module, :last_run}, nil),
+      do: :persistent_term.put({module, :last_run}, finished_at)
+
+    :ok
+  end
+
+  def stamp_stored_finish(_module, _pass), do: :ok
 end

@@ -138,6 +138,8 @@ exceptions each own the tables named here and nothing derived:
   `indexer_definition_*` tables.
 - `lib/cinder/indexers/definitions/updater.ex` (`Cinder.Indexers.Definitions.Updater`) is the one
   writer of `definitions_update_run`, its runs' outcome.
+- `lib/cinder/subtitles/sweep_run.ex` (`Cinder.Subtitles.SweepRun`) is the one writer of
+  `subtitle_sweep_run`, the subtitle sweep's last pass, for `Cinder.Subtitles.Sweeper` (#2115).
 
 A new exception is legitimate only when a plan calls it out. When it lands, add it to this list.
 
