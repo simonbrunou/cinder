@@ -592,6 +592,19 @@ defmodule Cinder.Acquisition.AnimeParserTest do
              AnimeParser.parse("[DB] Koyomimonogatari - 05 [1080p]", context)
   end
 
+  # An alias with no scene title counts as the series' own name, even when it names a later arc
+  # (#1958). Only a scene title gives an arc alias its own numbering.
+  test "reads a range after an arc alias with no scene title as the series' absolute episodes" do
+    context = %{kind: :series, titles: ["Monogatari", "Nisemonogatari"], year: 2009}
+
+    assert %{
+             coordinates: [%{scheme: "absolute", values: values}],
+             role: :story
+           } = AnimeParser.parse("[X] Nisemonogatari - 01 ~ 11 [1080p]", context)
+
+    assert values == Enum.map(1..11, &Integer.to_string/1)
+  end
+
   test "rejects absolute ranges wider than one hundred values" do
     context = %{kind: :series, titles: ["Show"], year: 2020}
     assert %{coordinates: [], role: :unknown} = AnimeParser.parse("Show - 1-101", context)
@@ -740,6 +753,23 @@ defmodule Cinder.Acquisition.AnimeParserTest do
 
       assert AnimeParser.parse("[Group] Show Arc S01 - 01 ~ 12 [1080p]", context) ==
                %{group: "Group", role: :unknown, coordinates: [], invalid_coordinate: true}
+    end
+
+    # An alias with no scene title counts as the series' own name, even when it names a later arc
+    # (#1958), so the range reads as season 1's episodes.
+    test "reads a range after an arc alias with no scene title as season 1" do
+      context = %{
+        kind: :series,
+        titles: ["Monogatari", "Nisemonogatari"],
+        year: 2009,
+        allow_unscoped_standard: true,
+        read_season_one_range: true
+      }
+
+      expected = Enum.map(1..11, &"S01E#{String.pad_leading(Integer.to_string(&1), 2, "0")}")
+
+      assert %{coordinates: [%{scheme: "standard", values: ^expected}], role: :story} =
+               AnimeParser.parse("[X] Nisemonogatari S01 - 01 ~ 11 [1080p]", context)
     end
 
     test "keeps a range unread when another season token follows it", %{bebop: context} do

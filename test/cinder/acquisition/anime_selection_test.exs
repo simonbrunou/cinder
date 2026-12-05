@@ -10,6 +10,7 @@ defmodule Cinder.Acquisition.AnimeSelectionTest do
   alias Cinder.Acquisition.IndexerMock
   alias Cinder.Acquisition.Release
   alias Cinder.Acquisition.Scorer
+  alias Cinder.Catalog.Episode
   alias Cinder.Catalog.TitleAlias
   alias Cinder.Download.Intent
 
@@ -205,6 +206,43 @@ defmodule Cinder.Acquisition.AnimeSelectionTest do
 
     assert [%Release{role: :story, resolved_episode_ids: [11, 12]}] =
              Anime.episode_candidates([release], context, [11, 12])
+  end
+
+  # An alias with no scene title counts as the series' own name, even when it names a later arc
+  # (#1958). With only canonical standard mappings, the `S01` batch takes season 1's first
+  # episodes, and the bare batch's absolute numbers resolve to nothing.
+  test "a batch named by an arc alias with no scene title reads as the series' own numbering (#1958)" do
+    season_one = Enum.to_list(101..115)
+    season_two = Enum.to_list(201..211)
+
+    context = %{
+      kind: :series,
+      title: "Monogatari",
+      year: 2009,
+      tvdb_id: 99,
+      aliases: [%{title: "Nisemonogatari", kind: :alternative, precedence: :manual}],
+      episodes:
+        Enum.map(season_one, &episode(&1, 1, &1 - 100)) ++
+          Enum.map(season_two, &episode(&1, 2, &1 - 200)),
+      mappings:
+        Enum.map(season_one, &standard_mapping(1, &1 - 100, &1)) ++
+          Enum.map(season_two, &standard_mapping(2, &1 - 200, &1))
+    }
+
+    wanted = season_one ++ season_two
+    season_one_batch = Release.new(raw("[X] Nisemonogatari S01 - 01 ~ 11 [1080p]", "s01-batch"))
+    bare_batch = Release.new(raw("[X] Nisemonogatari - 01 ~ 11 [1080p]", "bare-batch"))
+
+    assert [%Release{role: :story, resolved_episode_ids: resolved}] =
+             Anime.episode_candidates([season_one_batch], context, wanted)
+
+    assert resolved == Enum.to_list(101..111)
+
+    assert [%Release{role: :story, coordinates: [bare_coordinate], resolved_episode_ids: nil}] =
+             Anime.episode_candidates([bare_batch], context, wanted)
+
+    assert %{scheme: "absolute", values: bare_values} = bare_coordinate
+    assert bare_values == Enum.map(1..11, &Integer.to_string/1)
   end
 
   test "a batch with Nyaa.si's inserted S01 beside the series' own year resolves to season 1 (#1959)" do
@@ -1873,6 +1911,9 @@ defmodule Cinder.Acquisition.AnimeSelectionTest do
       evidence: %{"kind" => "fixture"}
     }
   end
+
+  defp standard_mapping(season, number, episode_id),
+    do: mapping("cinder", "standard", "canonical", Episode.code(season, number), [episode_id])
 
   defp raw(title, download_url, attrs \\ []) do
     Map.merge(

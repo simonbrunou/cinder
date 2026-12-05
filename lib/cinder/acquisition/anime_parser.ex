@@ -4,6 +4,21 @@ defmodule Cinder.Acquisition.AnimeParser do
 
   Bare absolute coordinates are accepted only after a known Unicode title.
   Typed specials remain unresolved until Catalog supplies an explicit mapping.
+
+  An alias in the context's `titles` that is no scene title counts as the series' own name
+  (#1958). A bare number the parser accepts after it is an absolute episode of the series. In a
+  context with `read_season_one_range: true`, a range the parser accepts after Nyaa.si's
+  inserted `S01` is season 1's. So under the titles "Monogatari" and "Nisemonogatari", with no
+  scene title, "[X] Nisemonogatari - 01 ~ 11" reads absolute 1 to 11 and
+  "[X] Nisemonogatari S01 - 01 ~ 11" reads S01E01 to S01E11, though Nisemonogatari is a later
+  arc. The context gives each alias as a bare string, so the parser cannot tell an arc name from
+  a translated name of the whole series. In that context, "[X] Shingeki no Kyojin S01 - 01 ~ 25"
+  reads S01E01 to S01E25 under the titles "Attack on Titan" and "Shingeki no Kyojin", and
+  nothing under "Attack on Titan" alone. An arc alias gets its own numbering only as a scene title.
+  `Cinder.Catalog.MediaProfiles` makes an alias a scene title when a subgroup of the series'
+  scene numbering group carries the alias's name and that name points at one season. When the
+  scene title is the matched title, a bare number the parser accepts after it is an episode of
+  that season, and a range after its `S01` reads nothing.
   """
 
   alias Cinder.Catalog.TitleAlias
