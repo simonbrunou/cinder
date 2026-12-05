@@ -403,11 +403,53 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateFromUnknownTest do
       assert DotnetDate.from_unknown(text, @now) == :error
     end
 
+    test "now padded with x to the template output cap reads, blanks around it included" do
+      # 65,536 bytes, a literal so a moved cap fails here too. The merge base reads both.
+      assert Template.output_cap() == 65_536
+      at_cap = "now" <> String.duplicate("x", 65_533)
+      assert byte_size(at_cap) == 65_536
+
+      assert DotnetDate.from_unknown(at_cap, @now) == {:ok, @now}
+      assert DotnetDate.from_unknown(" \t\n" <> at_cap <> "\u{A0} \r\n", @now) == {:ok, @now}
+    end
+
+    test "now padded with x to one byte past the template output cap is :error" do
+      over = "now" <> String.duplicate("x", 65_534)
+      assert byte_size(over) == Template.output_cap() + 1
+
+      assert DotnetDate.from_unknown(over, @now) == :error
+    end
+
+    test "a text past the template output cap costs at most twice its UTF-8 check and trim" do
+      # The bound answers before any pattern runs. The merge base's code, which runs every
+      # pattern, cost each text here 13 to 37 times its UTF-8 check and trim, in reductions,
+      # which the host's load leaves alone.
+      size = 1_048_576
+
+      cost = fn fun ->
+        Task.async(fn ->
+          {:reductions, before} = Process.info(self(), :reductions)
+          result = fun.()
+          {:reductions, later} = Process.info(self(), :reductions)
+          {result, later - before}
+        end)
+        |> Task.await(:infinity)
+      end
+
+      for unit <- ["q", "T1:11 ", "1 hour ago ", "Jan 1 ", "now "] do
+        text = String.duplicate(unit, div(size, byte_size(unit)))
+        {_trimmed, check} = cost.(fn -> String.valid?(text) and String.trim(text) end)
+        {result, reductions} = cost.(fn -> DotnetDate.from_unknown(text, @now) end)
+        assert {unit, result, reductions <= 2 * check} == {unit, :error, true}
+      end
+    end
+
     test "a pattern's start repeated costs at most 3 times the reductions of text with none" do
       # `:re.run/3` counts its matching work as reductions, which the host's load leaves alone.
       # With PCRE2's start optimizations, 1 MiB of `T1:11 ` cost the day-name pattern 716M
-      # reductions, against 0.7M without them.
-      size = 262_144
+      # reductions, against 0.7M without them. A text longer than the template output cap once
+      # trimmed runs no pattern, so these texts stop at the cap.
+      size = Template.output_cap()
 
       cost = fn unit ->
         text = String.duplicate(unit, div(size, byte_size(unit)))

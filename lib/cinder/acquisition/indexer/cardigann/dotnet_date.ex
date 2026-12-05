@@ -33,16 +33,18 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDate do
 
   The `dateparse` filter writes a parsed time as `canonical/1`, which `from_unknown/2` reads
   back. `from_unknown/2` reads a date field as Prowlarr's `DateTimeUtil.FromUnknown` does
-  (#1802), with two bounds. After `today`, `yesterday`, `tomorrow` or a day name with `at`, it
+  (#1802), with three bounds. After `today`, `yesterday`, `tomorrow` or a day name with `at`, it
   reads only blank text, as midnight, or `H:mm`, `H:mm:ss`, and `H` or `H:mm` with `AM` or
   `PM`, each followed by at most one `+HH:mm` or `-HH:mm` offset up to 14:00, where .NET's
   `DateTime.Parse` reads more (the issue's choice). A text on which a pattern hits its match
-  limit is `:error`, where .NET reads on. Every function is pure: `now` is a UTC `DateTime` the
-  caller passes.
+  limit is `:error`, where .NET reads on. A text longer than `Template.output_cap/0` bytes once
+  trimmed is `:error` before any pattern runs, where Prowlarr's `FromUnknown` checks no length
+  (#1919). Every function is pure: `now` is a UTC `DateTime` the caller passes.
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.DotnetText
   alias Cinder.Acquisition.Indexer.Cardigann.FuzzyDate
+  alias Cinder.Acquisition.Indexer.Cardigann.Template
 
   @tokens ~w(yyyy yy MMMM MMM MM M dddd ddd dd d HH hh h mm ss tt zzz)
   @format_letters ~c"dfFghHKmMstyz"
@@ -133,11 +135,19 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDate do
     `+HH:mm` or `-HH:mm` offset up to 14:00 (the issue's choice), where .NET reads more.
 
   It is `:error` where .NET throws, where no branch reads the text, where a pattern hits its
-  match limit, and on text that is not UTF-8.
+  match limit, on text that is not UTF-8, and on a trimmed text longer than
+  `Cinder.Acquisition.Indexer.Cardigann.Template.output_cap/0` bytes, which no branch reads
+  (#1919).
   """
   @spec from_unknown(String.t(), DateTime.t()) :: {:ok, DateTime.t()} | :error
   def from_unknown(text, %DateTime{} = now) when is_binary(text) do
-    if String.valid?(text), do: read_unknown(String.trim(text), now), else: :error
+    with true <- String.valid?(text),
+         trimmed = String.trim(text),
+         true <- byte_size(trimmed) <= Template.output_cap() do
+      read_unknown(trimmed, now)
+    else
+      false -> :error
+    end
   end
 
   def from_unknown(_text, _now), do: :error

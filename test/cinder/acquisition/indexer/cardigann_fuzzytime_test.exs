@@ -9,6 +9,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannFuzzytimeTest do
 
   import Cinder.CardigannFixtures
 
+  alias Cinder.Acquisition.Indexer.Cardigann.Template
   alias Cinder.Acquisition.IndexerSource.Native
   alias Cinder.ConfigCase
 
@@ -66,23 +67,23 @@ defmodule Cinder.Acquisition.Indexer.CardigannFuzzytimeTest do
              ]
   end
 
+  # Shaped like mikan.yml's date: the fuzzytime field, then a date that falls back without it.
+  @fuzzytime_fields [
+    {"date_day",
+     %{
+       "selector" => "td:nth-child(5)",
+       "optional" => true,
+       "filters" => [%{"name" => "fuzzytime"}]
+     }},
+    {"date",
+     %{
+       "text" =>
+         "{{ if .Result.date_day }}{{ .Result.date_day }}{{ else }}2026-11-20T08:00:00Z{{ end }}"
+     }}
+  ]
+
   test "an optional fuzzytime field whose text fails reads nil, and the row goes on" do
-    # Shaped like mikan.yml's date: the fuzzytime field, then a date that falls back without it.
-    nyaa!(
-      with_fields([
-        {"date_day",
-         %{
-           "selector" => "td:nth-child(5)",
-           "optional" => true,
-           "filters" => [%{"name" => "fuzzytime"}]
-         }},
-        {"date",
-         %{
-           "text" =>
-             "{{ if .Result.date_day }}{{ .Result.date_day }}{{ else }}2026-11-20T08:00:00Z{{ end }}"
-         }}
-      ])
-    )
+    nyaa!(with_fields(@fuzzytime_fields))
 
     assert dates(nyaa_page(frieren(["Yesterday 14:22 +08:00", "Today 14h22", "12:25am"]))) ==
              [
@@ -118,6 +119,107 @@ defmodule Cinder.Acquisition.Indexer.CardigannFuzzytimeTest do
                {"[Group] Frieren - 01 [1080p]", nil},
                {"[Group] Frieren - 02 [1080p]", ~U[2026-11-26 06:22:00Z]}
              ]
+  end
+
+  test "an HTML date field, a date header, an optional fuzzytime field and a JSON ..date read a text one byte past the template output cap as no date, and one at the cap as now" do
+    # `now` padded to 65,536 bytes, the cap, which `from_unknown/2` reads as now, and one byte
+    # more, which it reads as :error. Past the cap, the HTML `date` field reads nil, the
+    # `dateheaders` header drops its undated row, the optional `fuzzytime` field reads nil so its
+    # fallback takes the else branch, and a JSON `rows.multiple` page's `..date`, read from each
+    # row's parent, reads nil on each row. Each of the four gets its own definition and host, and
+    # each row its own title and download link.
+    at_cap = "now" <> String.duplicate("x", 65_533)
+    over = at_cap <> "x"
+    assert byte_size(at_cap) == Template.output_cap()
+
+    nyaa_on = fn host, name, edit ->
+      definition = nyaa_like(&(&1 |> Map.put("links", ["https://#{host}/"]) |> edit.()))
+      {{name, definition}, {name, "https://#{host}/", %{}}}
+    end
+
+    header = %{"selector" => "td[colspan] > b", "optional" => true, "filters" => []}
+
+    multiple = fn definition ->
+      rows = %{"selector" => "groups", "attribute" => "torrents", "multiple" => true}
+
+      definition
+      |> put_in(["search", "rows"], rows)
+      |> update_in(
+        ["search", "fields"],
+        &obj(replace_date(&1.values, [{"date", %{"selector" => "..date"}}]))
+      )
+    end
+
+    entries = [
+      nyaa_on.(
+        "field.test",
+        "field.yml",
+        with_fields([{"date", %{"selector" => "td:nth-child(5)"}}])
+      ),
+      nyaa_on.("header.test", "header.yml", fn definition ->
+        definition
+        |> with_fields([]).()
+        |> put_in(["search", "rows", "dateheaders"], header)
+      end),
+      nyaa_on.("fuzzy.test", "fuzzy.yml", with_fields(@fuzzytime_fields)),
+      {{"api.yml", api_like(multiple)}, {"api.yml", api_base(), %{"apikey" => "k3y"}}}
+    ]
+
+    setup!(Enum.map(entries, &elem(&1, 0)), Enum.map(entries, &elem(&1, 1)))
+
+    html_row = fn prefix, i, date ->
+      ~s(<tr class="default"><td><a href="/?c=1_2">c</a></td>) <>
+        ~s(<td><a href="/view/#{i}">[#{prefix}] Frieren - 0#{i} [1080p]</a></td>) <>
+        ~s(<td><a href="magnet:?xt=urn:btih:#{prefix}#{String.duplicate("#{i}", 39)}">m</a></td>) <>
+        ~s(<td>1.0 GiB</td><td>#{date}</td></tr>)
+    end
+
+    html_page = fn prefix, first_header, second_header, first_date, second_date ->
+      """
+      <!doctype html><html><body><table class="torrent-list"><tbody>
+      <tr class="h"><td colspan="6"><b>#{first_header}</b></td></tr>
+      #{html_row.(prefix, 1, first_date)}
+      <tr class="h"><td colspan="6"><b>#{second_header}</b></td></tr>
+      #{html_row.(prefix, 2, second_date)}
+      </tbody></table></body></html>
+      """
+    end
+
+    torrent = fn i ->
+      obj([{"name", "[J] Frieren - 0#{i} [1080p]"}, {"download_link", "https://api.test/d/#{i}"}])
+    end
+
+    json_page =
+      Jason.encode!(
+        obj([
+          {"groups",
+           [
+             obj([{"date", at_cap}, {"torrents", [torrent.(1), torrent.(2)]}]),
+             obj([{"date", over}, {"torrents", [torrent.(3), torrent.(4)]}])
+           ]}
+        ])
+      )
+
+    route(%{
+      "field.test" => fn _conn, _query -> html_page.("F", "", "", at_cap, over) end,
+      "header.test" => fn _conn, _query -> html_page.("H", at_cap, over, "", "") end,
+      "fuzzy.test" => fn _conn, _query -> html_page.("Z", "", "", at_cap, over) end,
+      "api.test" => fn _conn, _query -> {200, "application/json", json_page} end
+    })
+
+    assert {:ok, rows, _report} = Native.search_tv_query("frieren", [])
+
+    assert rows |> Enum.map(&{&1.title, &1.published_at}) |> Enum.sort() == [
+             {"[F] Frieren - 01 [1080p]", @now},
+             {"[F] Frieren - 02 [1080p]", nil},
+             {"[H] Frieren - 01 [1080p]", @now},
+             {"[J] Frieren - 01 [1080p]", @now},
+             {"[J] Frieren - 02 [1080p]", @now},
+             {"[J] Frieren - 03 [1080p]", nil},
+             {"[J] Frieren - 04 [1080p]", nil},
+             {"[Z] Frieren - 01 [1080p]", @now},
+             {"[Z] Frieren - 02 [1080p]", ~U[2026-11-20 08:00:00Z]}
+           ]
   end
 
   test "a date header outside the decided time bound drops its rows that have no date" do
