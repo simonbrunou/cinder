@@ -141,8 +141,10 @@ defmodule Cinder.Acquisition.Indexer do
   - `{:skipped, {:backoff, until}}` or `{:failed, :rejected_credentials}`: the gate's answer.
 
   `gate: false` skips that read, for a Test's caps refetch (#1657), which asks an indexer
-  whatever its state. `delay_ms:` is the indexer's own spacing, which wins over the lease's
-  when longer (a Cardigann definition's `requestDelay`, #1671).
+  whatever its state. `delay_ms:` is the indexer's own delay (a Cardigann definition's
+  `requestDelay`, #1671). The lease spaces the next slot by it when it is longer than the
+  lease's own spacing. It does not reach a retry inside this slot: that retry waits it only
+  when `fun` also passes it to `request/3` as `delay_ms:` (#1772).
   """
   @spec leased(ConfiguredIndexer.t(), context(), (-> value), keyword()) ::
           {:ran, value} | {:not_run, Report.outcome()}
@@ -181,10 +183,14 @@ defmodule Cinder.Acquisition.Indexer do
   adapter reads it as the cut it already handles, and records nothing for it.
 
   Unless `retry: false` or `keep:` (below) declines it, an HTTP 502, 503, 504 or 408 answer gets
-  one retry, sent `retry_delay_ms` after it (2 s unless `config :cinder, #{inspect(__MODULE__)}`
-  sets it), and the retry's answer is the answer. When that delay is not shorter than the time
-  left before the deadline, the retry is never sent and the request answers `{:error,
-  :deadline}`. No other status is retried.
+  one retry, and the retry's answer is the answer. The retry is sent after the longer of
+  `retry_delay_ms` (2 s unless `config :cinder, #{inspect(__MODULE__)}` sets it) and
+  `opts[:delay_ms]`, the indexer's own delay, which the caller passes as its slot's `delay_ms:`
+  in `leased/4` (a Cardigann definition's `requestDelay`, #1772), 0 when not given. The wait
+  runs inside the caller's slot when it holds one (the definitions canary holds none). When it
+  is not shorter than the time left before the deadline,
+  the retry is never sent and the request answers `{:error, :deadline}` at once. No other
+  status is retried.
 
   Answers `{:ok, response}` or `{:error, tag}`, a closed tag that never carries a URL, a header or
   a body:
@@ -230,10 +236,11 @@ defmodule Cinder.Acquisition.Indexer do
     end
   end
 
-  # The one retry: sent `retry_delay_ms` after the first answer when more time than that is left
-  # before the deadline; otherwise it is never sent and reads as the deadline.
+  # The one retry: sent the longer of `retry_delay_ms` and the indexer's own delay after the first
+  # answer when more time than that is left before the deadline; otherwise it is never sent and
+  # reads as the deadline.
   defp retry(%{deadline_at: deadline_at} = context, request_options, opts) do
-    delay_ms = retry_delay_ms()
+    delay_ms = max(retry_delay_ms(), Keyword.get(opts, :delay_ms, 0))
 
     if deadline_at - System.monotonic_time(:millisecond) > delay_ms do
       Process.sleep(delay_ms)

@@ -6,9 +6,10 @@
   its indexer's slot (`Indexer.leased/4`) and holds it while it is sent and its answer recorded
   in the backoff state (a caps fetch that succeeds records nothing). The slot frees then, or when
   that process dies. The next request to that indexer starts at least 2 s after the previous one
-  ended. The one retry that `Indexer.request/3` gives an HTTP 502, 503, 504 or 408 is sent inside
+  ended. A Newznab or Torznab request's one retry after an HTTP 502, 503, 504 or 408 is sent inside
   the same hold, `retry_delay_ms` (2 s) after the first answer, when the deadline leaves more time
-  than that and a parity run's request budget allows it. A request granted the slot reads
+  than that and a parity run's request budget allows it, and none follows an `<error>` answer
+  of rejected credentials or a limit (#1759). A request granted the slot reads
   the backoff state again before it is sent, so one queued behind a failure or a credentials
   rejection sends nothing and reports that backoff or rejection. The manual-search panels run
   their search inside `IndexerSource.interactive/1`, so their requests are granted before every

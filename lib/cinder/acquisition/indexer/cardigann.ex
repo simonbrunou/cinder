@@ -33,7 +33,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann do
     (`Cinder.Acquisition.Indexer.Cardigann.Query`'s "Paths"), holding the indexer's slot
     (`Cinder.Acquisition.Indexer.leased/4`) with the definition's `requestDelay` as the slot's
     spacing when it is above 2 s (at most 60 s), and its redirect hops inside the same slot
-    (`Cinder.Acquisition.Indexer.Cardigann.Fetch`). The page is read inside the slot too
+    (`Cinder.Acquisition.Indexer.Cardigann.Fetch`). A request's one retry after a 502, 503, 504
+    or 408 waits inside the slot for the longer of that spacing and `retry_delay_ms`
+    (`Cinder.Acquisition.Indexer.request/3`, #1772). The page is read inside the slot too
     (`Cinder.Acquisition.Indexer.Cardigann.Rows`), so its answer is recorded before the slot
     frees. The loop stops after a page with fewer rows than the first page, counted before the
     row filter, and after a first page with none, as Prowlarr's `IsFullPage` does;
@@ -167,6 +169,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann do
     secrets = indexer.secrets || %{}
     base_url = CredentialHosts.effective_base_url(definition, indexer.base_url)
     secret_values = secret_values(definition, secrets)
+    # The slot's spacing and the retry's wait inside it (#1772), from one value.
+    delay_ms = delay_ms(definition.request_delay)
 
     %{
       definition: definition,
@@ -193,10 +197,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann do
           now: now,
           charset: Charset.of_definition(definition),
           certificate_pins: Fetch.certificate_pins(definition, base_url),
-          flaresolverr: flaresolverr(indexer, base_url)
+          flaresolverr: flaresolverr(indexer, base_url),
+          delay_ms: delay_ms
         }
       end,
-      delay_ms: delay_ms(definition.request_delay)
+      delay_ms: delay_ms
     }
   end
 

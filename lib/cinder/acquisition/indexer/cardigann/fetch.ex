@@ -29,7 +29,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
   a POST with an `application/x-www-form-urlencoded` body (#1679) or a login's
   `multipart/form-data` one (#1680), with `accept-encoding: identity`, a 30 s timeout of its
   own, Req's redirects and retry off, and its one retry after a 502, 503, 504 or 408, which a
-  login's request turns off (`retry: false`). The definition's headers (`site_headers`,
+  login's request turns off (`retry: false`). The retry waits the longer of `request/3`'s
+  `retry_delay_ms` and the request map's `delay_ms`, the copy's `requestDelay` spacing, 0 when
+  the map has none (#1772). The definition's headers (`site_headers`,
   `Cinder.Acquisition.Indexer.Cardigann.Headers`) go only on a hop to a credential host, a
   `cookie` among them joined with Cinder's own. A login session's request (`send_session/3`)
   carries the jar's cookies the same way and keeps each hop's `Set-Cookie` from a credential
@@ -96,7 +98,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
           optional(:resolver) => HTTPPolicy.resolver() | nil,
           optional(:req_options) => keyword() | nil,
           optional(:flaresolverr) => FlareSolverr.config() | nil,
-          optional(:login?) => boolean()
+          optional(:login?) => boolean(),
+          optional(:delay_ms) => non_neg_integer()
         }
 
   @doc "The largest body in bytes one request reads: 2 MiB."
@@ -482,7 +485,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
   (the definition's headers, sent only when `target`'s host is a credential host), `headers`
   (Cinder's own, such as a jar's cookies), `max_bytes` (`max_bytes/0` by default), `timeout_ms`
   (`request_timeout_ms/0` by default) and `retry` (`request/3`'s one retry, true by default).
-  The plug is the request's `req_options` when it holds them, else the adapter config's.
+  `request`'s `delay_ms`, 0 when absent, goes to `request/3` as the indexer's own delay, which
+  the retry waits when longer than `retry_delay_ms`. The plug is the request's `req_options`
+  when it holds them, else the adapter config's.
   """
   @spec send_get(HTTPPolicy.request_target(), request(), keyword()) ::
           {:ok, Req.Response.t()} | {:error, atom()}
@@ -521,7 +526,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Fetch do
       max_bytes: Keyword.get(opts, :max_bytes, @max_bytes),
       timeout_ms: Keyword.get(opts, :timeout_ms, @request_timeout_ms),
       redact_path: true,
-      retry: Keyword.get(opts, :retry, true)
+      retry: Keyword.get(opts, :retry, true),
+      delay_ms: Map.get(request, :delay_ms, 0)
     )
   end
 

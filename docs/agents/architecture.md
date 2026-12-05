@@ -438,8 +438,8 @@ Every call a poller makes has a bound:
   asks; `Cinder.Acquisition.Indexer.request/3` budgets each request inside. Each request waits
   for its indexer's slot (`Cinder.Acquisition.Indexer.leased/4`, whose `Native.Lease` moduledoc
   gives the spacing and the priority), and a wait that reaches the deadline sends nothing. The
-  one retry `Cinder.Acquisition.Indexer.request/3` gives goes out inside the same hold,
-  `retry_delay_ms` after the first answer, not the spacing.
+  one retry `Cinder.Acquisition.Indexer.request/3` gives goes out inside the same hold, after
+  the longer of `retry_delay_ms` and the indexer's own delay, not the lease's spacing.
 - A child `erl` writes to its own stdout from C, so a protocol on a child VM's output reads
   another descriptor, as the `Cinder.Indexers.ParserWorker` moduledoc says. A host `mix release`
   runs nix's ERTS, which writes nothing there, so prove such a protocol in the image. Build and
