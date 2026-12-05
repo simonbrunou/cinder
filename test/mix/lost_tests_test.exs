@@ -275,6 +275,15 @@ defmodule Cinder.LostTestsTest do
     ChildVM.run(code, dir, Path.dirname(:code.which(LostTests)), on_line: &on_line(case, &1, &2))
   end
 
+  # Each test of a `:sigterm` child sleeps `2 * ChildVM.timeout_ms()`, and the test's SIGTERM ends
+  # the child sooner. A test that fails before it sends SIGTERM can leave the child running, so
+  # this clause registers the kill when the child prints its pid, and `on_exit` runs it once the
+  # test process exits. A test that fails before that line registers no kill. A child already
+  # gone makes `kill` exit 1, which the callback ignores.
+  defp on_line(_case, "os pid " <> os_pid, _lines) do
+    on_exit(fn -> System.cmd("kill", ["-KILL", os_pid], stderr_to_stdout: true) end)
+  end
+
   defp on_line(:sigterm, "running", lines) do
     {:ok, os_pid} = os_pid(lines)
     {_, 0} = System.cmd("kill", ["-TERM", os_pid])
