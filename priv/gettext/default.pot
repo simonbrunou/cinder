@@ -10002,3 +10002,18 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "selector templates that read too many variables"
 msgstr ""
+
+#: lib/cinder_web/live_helpers.ex
+#, elixir-autogen, elixir-format
+msgid "Cinder couldn't search the indexers or hand a release to the download client. An admin can retry it."
+msgstr ""
+
+#: lib/cinder_web/live_helpers.ex
+#, elixir-autogen, elixir-format
+msgid "No release matched your size/quality rules yet. An admin can retry it."
+msgstr ""
+
+#: lib/cinder_web/live_helpers.ex
+#, elixir-autogen, elixir-format
+msgid "The download finished but couldn't be imported. An admin can retry it."
+msgstr ""

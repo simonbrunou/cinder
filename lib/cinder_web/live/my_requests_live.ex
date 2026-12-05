@@ -13,7 +13,7 @@ defmodule CinderWeb.MyRequestsLive do
     only: [
       request_title: 2,
       book_badge_state: 2,
-      pipeline_hint: 1,
+      pipeline_hint: 2,
       anime_hold_reason: 1,
       relative_time: 1,
       find_by_id: 2
@@ -423,11 +423,14 @@ defmodule CinderWeb.MyRequestsLive do
             {anime_hold_reason(movie.anime_hold_reason)}
           </p>
           <p
-            :if={movie && Attention.classify(movie).reason != :anime_hold && pipeline_hint(movie)}
+            :if={
+              movie && Attention.classify(movie).reason != :anime_hold &&
+                pipeline_hint(movie, @current_scope.user.role)
+            }
             id={"request-#{r.id}-hint"}
             class="mt-1 text-sm text-base-content/70"
           >
-            {pipeline_hint(movie)}
+            {pipeline_hint(movie, @current_scope.user.role)}
           </p>
           <p
             :if={season_incomplete?(t.season_progress)}

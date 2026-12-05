@@ -212,6 +212,76 @@ defmodule CinderWeb.MyRequestsLiveTest do
            )
   end
 
+  # The first sentence of each parked status's hint, as `pipeline_hint/1` words it. Only an admin
+  # can open `/movies/:id` (#1752), so a requester's hint drops the "Open it" sentence.
+  @parked_causes [
+    no_match: "No release matched your size/quality rules yet.",
+    search_failed:
+      "Cinder couldn't search the indexers or hand a release to the download client.",
+    import_failed: "The download finished but couldn't be imported."
+  ]
+
+  for {status, cause} <- @parked_causes do
+    test "a requester's hint for a movie at #{status} keeps its first sentence and says an admin can retry it, not to open it",
+         %{conn: conn} do
+      user = Cinder.AccountsFixtures.user_fixture()
+      request = park_requested_movie(user, unquote(status))
+
+      {:ok, lv, _html} = live(log_in_user(conn, user), ~p"/my-requests")
+
+      hint = "#request-#{request.id}-hint"
+      assert has_element?(lv, hint, unquote(cause))
+      assert has_element?(lv, hint, "An admin can retry it.")
+      refute has_element?(lv, hint, "Open it")
+    end
+  end
+
+  test "an admin's own request for a parked movie keeps the hint that says to open it",
+       %{conn: conn} do
+    admin = Cinder.AccountsFixtures.admin_fixture()
+
+    # With no movie row for its TMDB id yet, the setup's TMDB stub makes `create_request/2` fail
+    # for an admin, so a requester creates each request and the admin takes it over.
+    hints =
+      for {status, open_it} <- [
+            no_match: "Open it to retry or adjust.",
+            search_failed: "Open it to retry.",
+            import_failed: "Open it to retry."
+          ] do
+        request = park_requested_movie(Cinder.AccountsFixtures.user_fixture(), status)
+
+        request
+        |> Ecto.Changeset.change(user_id: admin.id)
+        |> Cinder.Repo.update!()
+
+        {"#request-#{request.id}-hint", open_it}
+      end
+
+    {:ok, lv, _html} = live(log_in_user(conn, admin), ~p"/my-requests")
+
+    for {hint, open_it} <- hints do
+      assert has_element?(lv, hint, open_it)
+      refute has_element?(lv, hint, "An admin can retry it.")
+    end
+  end
+
+  defp park_requested_movie(user, status) do
+    tmdb_id = System.unique_integer([:positive])
+    title = "Parked at #{status}"
+
+    {:ok, request} =
+      Requests.create_request(user, %{
+        target_type: "movie",
+        target_id: tmdb_id,
+        title: title,
+        year: 1972
+      })
+
+    {:ok, movie} = Cinder.Catalog.add_movie(%{tmdb_id: tmdb_id, title: title, year: 1972})
+    {:ok, _movie} = seed_movie_state(movie, %{status: status})
+    request
+  end
+
   test "a requester can cancel their own pending request", %{conn: conn} do
     user = Cinder.AccountsFixtures.user_fixture()
 

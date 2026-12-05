@@ -264,4 +264,42 @@ defmodule CinderWeb.LiveHelpersTest do
   after
     Gettext.put_locale(CinderWeb.Gettext, "en")
   end
+
+  test "pipeline_hint/2 tells a requester an admin can retry each parked status, in en and fr" do
+    assert pipeline_hint(%{status: :no_match}, :user) ==
+             "No release matched your size/quality rules yet. An admin can retry it."
+
+    assert pipeline_hint(%{status: :search_failed}, :user) ==
+             "Cinder couldn't search the indexers or hand a release to the download client. " <>
+               "An admin can retry it."
+
+    assert pipeline_hint(%{status: :import_failed}, :user) ==
+             "The download finished but couldn't be imported. An admin can retry it."
+
+    Gettext.put_locale(CinderWeb.Gettext, "fr")
+
+    assert pipeline_hint(%{status: :no_match}, :user) ==
+             "Aucune version ne correspond encore à vos règles de taille/qualité. " <>
+               "Un administrateur peut réessayer."
+
+    assert pipeline_hint(%{status: :search_failed}, :user) ==
+             "Cinder n’a pas pu interroger les indexeurs ni transmettre une version au client " <>
+               "de téléchargement. Un administrateur peut réessayer."
+
+    assert pipeline_hint(%{status: :import_failed}, :user) ==
+             "Le téléchargement s'est terminé mais n'a pas pu être importé. " <>
+               "Un administrateur peut réessayer."
+  after
+    Gettext.put_locale(CinderWeb.Gettext, "en")
+  end
+
+  test "pipeline_hint/2 gives an admin the pipeline_hint/1 text for each parked status, and a requester the searching hint and none for an available movie" do
+    for status <- [:no_match, :search_failed, :import_failed] do
+      assert pipeline_hint(%{status: status}, :admin) == pipeline_hint(%{status: status})
+    end
+
+    searching = %{status: :searching, search_attempts: 1}
+    assert pipeline_hint(searching, :user) == "Searching indexers (attempt 2)"
+    assert pipeline_hint(%{status: :available}, :user) == nil
+  end
 end

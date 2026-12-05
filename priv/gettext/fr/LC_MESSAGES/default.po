@@ -10349,3 +10349,18 @@ msgstr "La base de données de Cinder était indisponible"
 #, elixir-autogen, elixir-format
 msgid "selector templates that read too many variables"
 msgstr "les modèles de sélecteur qui lisent trop de variables"
+
+#: lib/cinder_web/live_helpers.ex
+#, elixir-autogen, elixir-format
+msgid "Cinder couldn't search the indexers or hand a release to the download client. An admin can retry it."
+msgstr "Cinder n’a pas pu interroger les indexeurs ni transmettre une version au client de téléchargement. Un administrateur peut réessayer."
+
+#: lib/cinder_web/live_helpers.ex
+#, elixir-autogen, elixir-format
+msgid "No release matched your size/quality rules yet. An admin can retry it."
+msgstr "Aucune version ne correspond encore à vos règles de taille/qualité. Un administrateur peut réessayer."
+
+#: lib/cinder_web/live_helpers.ex
+#, elixir-autogen, elixir-format
+msgid "The download finished but couldn't be imported. An admin can retry it."
+msgstr "Le téléchargement s'est terminé mais n'a pas pu être importé. Un administrateur peut réessayer."

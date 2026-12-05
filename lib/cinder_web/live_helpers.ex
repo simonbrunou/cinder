@@ -144,8 +144,9 @@ defmodule CinderWeb.LiveHelpers do
   @doc """
   A plain-English line under an in-flight/parked movie card: what phase it's in (with the
   search attempt count) or why it's stuck and what to do. Complements the badge, which
-  names the state. Shared by `/activity` (every parked movie) and `/my-requests` (a
-  requester's own movie rows).
+  names the state. `/activity` falls back to it when a movie has no `failure_reason`.
+  `/my-requests` renders it through `pipeline_hint/2`, which keeps its text except for a parked
+  movie that a viewer who is not an admin requested.
   """
   def pipeline_hint(%{status: :searching, search_attempts: n}),
     do: gettext("Searching indexers (attempt %{n})", n: n + 1)
@@ -166,6 +167,27 @@ defmodule CinderWeb.LiveHelpers do
     do: gettext("The download finished but couldn't be imported. Open it to retry.")
 
   def pipeline_hint(_movie), do: nil
+
+  @doc """
+  `pipeline_hint/1` for a viewer of the given role on `/my-requests`. An admin gets it as it is.
+  Any other role cannot open `/movies/:id` (#1752), so for a parked movie it keeps the first
+  sentence and says an admin can retry it in place of the sentence that says to open it.
+  """
+  def pipeline_hint(movie, :admin), do: pipeline_hint(movie)
+
+  def pipeline_hint(%{status: :no_match}, _role),
+    do: gettext("No release matched your size/quality rules yet. An admin can retry it.")
+
+  def pipeline_hint(%{status: :search_failed}, _role),
+    do:
+      gettext(
+        "Cinder couldn't search the indexers or hand a release to the download client. An admin can retry it."
+      )
+
+  def pipeline_hint(%{status: :import_failed}, _role),
+    do: gettext("The download finished but couldn't be imported. An admin can retry it.")
+
+  def pipeline_hint(movie, _role), do: pipeline_hint(movie)
 
   @doc """
   Plain-English hold reason: which safety check failed, plus the offending file names or
