@@ -974,12 +974,14 @@
   deadline. Its elapsed bound sits well under that later end ([ci.md](ci.md) "Wall-clock
   tests"). `Cinder.Acquisition.Indexer.CardigannGrabTest` "a link that holds its request past
   the time left ends at the grab's one deadline" starts its parser worker through an `erl` stub
-  that sleeps 2 s, runs a 5 s deadline and asserts the elapsed time from 5,000 to 6,500 ms. A
-  fresh deadline for the link's chain would end past 7 s. On #1672 (PR #1858) its first form
-  added no delay before the link's chain. With a 1.5 s deadline and a 5 s bound, it would have
-  passed with a fresh deadline per chain. Its second form started the worker 1 s late under a
-  4 s deadline, with a 4,900 ms bound 100 ms under a fresh deadline's end. A Spec finding and
-  a re-check each took a fix commit.
+  that sleeps 8 s, runs a 20 s deadline and asserts the elapsed time from 20,000 to 24,000 ms.
+  A fresh deadline for the link's chain would end past 28 s. The real worker gets at most 12
+  s, as headroom: on #2097 a sibling test that left the page's answer and the real worker 5
+  s of a 10 s deadline failed at a load average of about 58 on 16 CPUs. On #1672 (PR #1858)
+  its first form added no delay before the link's chain. With a 1.5 s deadline and a 5 s bound,
+  it would have passed with a fresh deadline per chain. Its second form started the worker 1 s
+  late under a 4 s deadline, with a 4,900 ms bound 100 ms under a fresh deadline's end. A Spec
+  finding and a re-check each took a fix commit.
 - A task that a shrunk deadline kills can die before its stub runs, since a loaded runner can
   start it past the deadline. A test that reads that stub's report (its pid, a message) passes
   without it. `Cinder.HTTPPolicyTest` proves the kill through the pid a telemetry event gives it,

@@ -590,11 +590,12 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
     @tag :tmp_dir
     test "a link that holds its request past the time left ends at the grab's one deadline",
          %{tmp_dir: tmp} do
-      grab_deadline!(5_000)
+      grab_deadline!(20_000)
       indexer = t9!(&selectors(&1, [@link_selector]))
-      # The worker starts 2 s late, then reads the page with the real `erl`, so the link's chain
-      # starts at least 2 s into the grab: a fresh 5 s for that chain would end past 7 s.
-      erl_stub!(tmp, "sleep 2\nexec '#{ParserWorker.erl_path()}' \"$@\"")
+      # The worker starts 8 s late, then reads the page with the real `erl`, so the link's chain
+      # starts at least 8 s into the grab: a fresh 20 s for that chain would end past 28 s. At most
+      # 12 s are left: headroom for the real worker's start and read on a loaded host (#2097).
+      erl_stub!(tmp, "sleep 8\nexec '#{ParserWorker.erl_path()}' \"$@\"")
 
       route(%{
         "t9.test" => fn conn, _query ->
@@ -607,10 +608,13 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
       started = System.monotonic_time(:millisecond)
       assert grab(indexer) == {:error, {:cardigann_grab, :deadline}}
       elapsed = System.monotonic_time(:millisecond) - started
+      paths = Enum.map(sent(), & &1.path)
 
-      assert [%{path: "/torrent/1"}, %{path: "/dl/x.torrent"}] = sent()
-      assert elapsed >= 5_000
-      assert elapsed < 6_500
+      assert paths == ["/torrent/1", "/dl/x.torrent"],
+             "the grab sent #{inspect(paths)} and ended after #{elapsed} ms"
+
+      assert elapsed >= 20_000
+      assert elapsed < 24_000
       assert GrabFailure.retry_class({:cardigann_grab, :deadline}) == :capped
     end
 
@@ -648,7 +652,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
 
     @tag :tmp_dir
     test "the details page's login check gets only the time left too", %{tmp_dir: tmp} do
-      grab_deadline!(10_000)
+      grab_deadline!(20_000)
       indexer = t9!(&selectors(&1, [@link_selector]))
       WorkerPorts.trace!()
 
@@ -661,23 +665,28 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
 
       route(%{"t9.test" => fn _conn, _query -> torrent9_details(extra: @bytes_login) end})
 
-      # The details page's send spends 5 s first, and the grab's own worker more, so the login
-      # check starts at least 5 s into the grab: a fresh 10 s for its worker would end past 15 s.
+      # The details page's send spends 8 s first, and the grab's own worker more, so the login
+      # check starts at least 8 s into the grab: a fresh 20 s for its worker would end past 28 s.
+      # At most 12 s are left: headroom for the page's answer and the grab's own real worker on a
+      # loaded host (#2097).
       budget = fn ->
-        Process.sleep(5_000)
+        Process.sleep(8_000)
         :ok
       end
 
       started = System.monotonic_time(:millisecond)
-      assert grab(indexer, @details, budget: budget) == {:error, :indexer_auth_failed}
+      answer = grab(indexer, @details, budget: budget)
       elapsed = System.monotonic_time(:millisecond) - started
+
+      assert answer == {:error, :indexer_auth_failed},
+             "the grab answered #{inspect(answer)} after #{elapsed} ms"
 
       assert [%{path: "/torrent/1"}] = sent()
       # The grab's own worker and the details page's login check; the final check, with no
       # time left, starts none.
       assert WorkerPorts.started() == 2
-      assert elapsed >= 10_000
-      assert elapsed < 12_500
+      assert elapsed >= 20_000
+      assert elapsed < 24_000
     end
 
     @tag :tmp_dir
