@@ -15,11 +15,27 @@ defmodule Cinder.Acquisition.Indexer.Newznab.XML do
   declaration outside one, as malformed. No declared entity is ever expanded: Saxy expands only
   character references and the five predefined entities, and keeps any other entity reference
   as its text (`expand_entity: :keep`).
+
+  ## The XML declaration's encoding
+
+  Saxy reads UTF-8 alone and refuses a document whose XML declaration names any other
+  `encoding`. `declared_encoding/1` reads that name and `declare_utf8/1` rewrites it to `UTF-8`,
+  for a caller that has decoded the body itself: `Cinder.Acquisition.Indexer.NewznabAnswer` and
+  `Cinder.Acquisition.Indexer.Cardigann.XmlRows`. Both read the declaration as one pattern on
+  bytes, so a body that is not UTF-8 never raises: an optional UTF-8 byte order mark and blank
+  space at the start of the body, `<?xml`, a blank, any bytes but `>`, then `encoding`, blanks
+  allowed around `=`, and the value in double or single quotes. Only the body's first 1,024 bytes
+  are read, so the pattern costs the same on a 4 MiB body: a declaration whose closing quote sits
+  past them is not read, and the body is parsed as it is. Saxy refuses a byte order mark or blank
+  space before `<?xml`, so a body that opens with either and then an XML declaration never
+  parses, whatever that declaration names.
   """
 
   @type element :: {String.t(), [{String.t(), String.t()}], [element() | String.t()]}
 
   @declaration "<!DOCTYPE"
+  @prolog ~r/\A((?:\xEF\xBB\xBF)?\s*<\?xml\s[^>]*?\bencoding\s*=\s*)(["'])([^"']*)\2/
+  @prolog_bytes 1024
 
   @doc "Parses `body` as one XML document; see the moduledoc."
   @spec parse(term()) :: {:ok, element()} | {:error, :bad_response}
@@ -58,6 +74,29 @@ defmodule Cinder.Acquisition.Indexer.Newznab.XML do
   end
 
   def root(_body), do: {:error, :bad_response}
+
+  @doc "The `encoding` value of the XML declaration that opens `body`, or nil; see the moduledoc."
+  @spec declared_encoding(binary()) :: String.t() | nil
+  def declared_encoding(body) when is_binary(body) do
+    case Regex.run(@prolog, prolog_head(body), capture: :all_but_first) do
+      [_head, _quote, name] -> name
+      nil -> nil
+    end
+  end
+
+  @doc """
+  `text` with the `encoding` value of the XML declaration that opens it rewritten to `UTF-8`,
+  and whole when it has none; see the moduledoc.
+  """
+  @spec declare_utf8(binary()) :: binary()
+  def declare_utf8(text) when is_binary(text) do
+    head = prolog_head(text)
+    rest = binary_part(text, byte_size(head), byte_size(text) - byte_size(head))
+    Regex.replace(@prolog, head, "\\1\\2UTF-8\\2", global: false) <> rest
+  end
+
+  # The bytes the declaration is read from; see the moduledoc.
+  defp prolog_head(body), do: binary_part(body, 0, min(byte_size(body), @prolog_bytes))
 
   defp stream_root(body) do
     case Saxy.parse_string(body, __MODULE__.RootHandler, nil, expand_entity: :keep) do

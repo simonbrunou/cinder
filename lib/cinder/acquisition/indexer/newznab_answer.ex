@@ -33,6 +33,21 @@ defmodule Cinder.Acquisition.Indexer.NewznabAnswer do
   Every body is read through `Cinder.Acquisition.Indexer.Newznab.XML`, which refuses a document
   type declaration.
 
+  ## A declared legacy charset
+
+  A body whose XML declaration names one of `windows-1250`, `windows-1251`, `windows-1252`,
+  `windows-1255`, `windows-1256`, `windows-874`, `tis-620`, `iso-8859-1` or `iso-8859-2`, in any
+  letter case, is decoded in that charset by `Cinder.Acquisition.Indexer.Cardigann.Charset`
+  before it is parsed, and its declaration then names UTF-8 (#1754). `tis-620` reads as
+  `windows-874`. `Newznab.XML`'s moduledoc says how the declaration is read, and that a body
+  opening with a byte order mark never parses. Any other body is parsed as it arrives, so one
+  with no declaration, a `utf-8` one or one that names another charset (`latin1`, `Shift_JIS`)
+  does not parse when it holds a byte that is not UTF-8, and rule 8 gives its class unless an
+  earlier rule matched. The declaration alone names the charset: a `Content-Type` charset is
+  never read, and on the search and caps paths `Cinder.Acquisition.Indexer.request/3` keeps that
+  header out of `headers`. Rule 0 measures the body before it is decoded, so a body of 4 MiB in a
+  legacy charset is read even when its UTF-8 text is longer.
+
   ## The stated wait
 
   `wait` is a `DateTime` or nil, never the header or the description text: the `Retry-After`
@@ -52,6 +67,7 @@ defmodule Cinder.Acquisition.Indexer.NewznabAnswer do
   """
 
   alias Cinder.Acquisition.Indexer
+  alias Cinder.Acquisition.Indexer.Cardigann.Charset
   alias Cinder.Acquisition.Indexer.Newznab.XML
 
   @max_wait_s 366 * 24 * 60 * 60
@@ -174,13 +190,25 @@ defmodule Cinder.Acquisition.Indexer.NewznabAnswer do
   end
 
   defp document(body) when is_binary(body) do
-    case XML.parse(body) do
+    case XML.parse(decoded(body)) do
       {:ok, element} -> element
       {:error, :bad_response} -> nil
     end
   end
 
   defp document(_body), do: nil
+
+  # A body whose declaration names a legacy charset, as UTF-8 text that declares UTF-8; any
+  # other body as it is. See the moduledoc. The declaration is ASCII, so it is rewritten before
+  # the decode, which then builds the one copy of the longer text.
+  defp decoded(body) do
+    with name when is_binary(name) <- XML.declared_encoding(body),
+         {:ok, charset} when charset != :utf8 <- Charset.fetch(name) do
+      body |> XML.declare_utf8() |> Charset.decode(charset)
+    else
+      _utf8_or_unknown -> body
+    end
+  end
 
   defp status_class(401, _document, _headers, _now),
     do: {:rejected_credentials, {:http_status, 401}}

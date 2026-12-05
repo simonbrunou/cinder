@@ -13,7 +13,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
      declaration. Saxy then expands only character references and the five predefined entities
      (`&amp;` and its kin), and keeps any other reference as its text;
   2. the page is already text in the definition's charset, so an `encoding` the XML declaration
-     names is read as UTF-8, as AngleSharp ignores it in a string; then
+     names is read as UTF-8, as AngleSharp ignores it in a string, where
+     `Cinder.Acquisition.Indexer.Newznab.XML.declare_utf8/1` finds the declaration; then
      `Cinder.Acquisition.Indexer.Cardigann.XmlTree.parse/1` reads the body's Saxy events into its
      numbered elements, and a body Saxy refuses is `{:error, :invalid_xml}`;
   3. the rows selector and each field's selector and `case` keys are rendered with the search
@@ -36,12 +37,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.{Template, XmlSelector, XmlTree}
-  alias Cinder.Acquisition.Indexer.Newznab.Items
+  alias Cinder.Acquisition.Indexer.Newznab.{Items, XML}
 
   @type values :: [%{String.t() => String.t() | {:case, String.t()} | nil}]
 
   @declarations ["<!DOCTYPE", "<!ENTITY"]
-  @prolog ~r/\A(\x{FEFF}?\s*<\?xml\s[^>]*?\bencoding\s*=\s*)(["'])[^"']*\2/u
 
   @doc """
   The field values of each row of `text`, a page already decoded in the definition's charset,
@@ -66,7 +66,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
   # Saxy answers a malformed document with an error; the rescue keeps any raise on input it did
   # not expect from crashing the search.
   defp parse(text) do
-    text = Regex.replace(@prolog, text, "\\1\\2UTF-8\\2", global: false)
+    text = XML.declare_utf8(text)
 
     case XmlTree.parse(text) do
       {:ok, tree} -> {:ok, tree}

@@ -286,6 +286,34 @@ defmodule Cinder.Acquisition.Indexer.NewznabSearchTest do
                  {[], {:failed, :rejected_credentials}}
       end
 
+      test "caps and a search answer in the ISO-8859-1 their declaration names read as text (#1754)" do
+        indexer = indexer!(@type_name, "a.example")
+
+        latin1 = fn body ->
+          body
+          |> String.replace(~s(encoding="UTF-8"), ~s(encoding="ISO-8859-1"))
+          |> :unicode.characters_to_binary(:utf8, :latin1)
+        end
+
+        body = rss([item("Amélie.2001.1080p", link(@type_name, "https://a.example/1"))])
+
+        route(%{
+          "a.example" => fn _conn, query ->
+            answer = if query["t"] == "caps", do: caps(), else: body
+            # The header's charset is never read: the declaration alone names it.
+            {200, [{"content-type", "application/xml; charset=utf-8"}], latin1.(answer)}
+          end
+        })
+
+        assert {[row], :asked} = @adapter.search(indexer, {:search, "tt0211915"}, context())
+        assert row.title == "Amélie.2001.1080p"
+        # The per-indexer Test refetches the caps, then sends its own search.
+        assert @adapter.test(indexer, context(), & &1) == {:ran, :test_success}
+        # The control: the wire body holds the byte 0xE9, which is not UTF-8.
+        assert latin1.(body) =~ <<0xE9>>
+        refute String.valid?(latin1.(body))
+      end
+
       test "the key-echo case: neither the error, the report nor the log holds the key" do
         indexer = indexer!(@type_name, "a.example")
         test_pid = self()

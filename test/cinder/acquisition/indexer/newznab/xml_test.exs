@@ -50,4 +50,34 @@ defmodule Cinder.Acquisition.Indexer.Newznab.XMLTest do
       assert XML.parse(body) == {:error, :bad_response}, inspect(body)
     end
   end
+
+  # #1754: the one declaration reader that `NewznabAnswer` and Cardigann's `XmlRows` share.
+  test "the declared encoding reads from bytes that are not UTF-8, after a byte order mark too" do
+    latin1 = ~s(<?xml version="1.0" encoding="ISO-8859-1"?><caps title="Cl\xE9"/>)
+    assert XML.declared_encoding(latin1) == "ISO-8859-1"
+    assert XML.declared_encoding(<<0xEF, 0xBB, 0xBF>> <> latin1) == "ISO-8859-1"
+    assert XML.declared_encoding(~s(<?xml version="1.0"?><caps/>)) == nil
+    assert XML.declared_encoding("<caps/>") == nil
+
+    bom = <<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0" encoding="windows-1251"?><caps/>)
+
+    assert XML.declare_utf8(bom) ==
+             <<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0" encoding="UTF-8"?><caps/>)
+
+    assert XML.declare_utf8("<caps/>") == "<caps/>"
+  end
+
+  test "the declaration is read from the first 1,024 bytes, its closing quote included" do
+    tail = ~s(encoding="ISO-8859-1")
+    padded = fn blanks -> "<?xml" <> String.duplicate(" ", blanks) <> tail <> "?><caps/>" end
+    fits = padded.(1024 - byte_size("<?xml") - byte_size(tail))
+
+    assert binary_part(fits, 1023, 1) == ~s(")
+    assert XML.declared_encoding(fits) == "ISO-8859-1"
+    assert XML.declare_utf8(fits) == String.replace(fits, "ISO-8859-1", "UTF-8")
+
+    past = padded.(1025 - byte_size("<?xml") - byte_size(tail))
+    assert XML.declared_encoding(past) == nil
+    assert XML.declare_utf8(past) == past
+  end
 end

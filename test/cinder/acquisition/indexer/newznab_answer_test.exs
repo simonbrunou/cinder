@@ -4,6 +4,7 @@ defmodule Cinder.Acquisition.Indexer.NewznabAnswerTest do
   # in `newznab_search_test.exs`, which also asserts the report reason.
   use ExUnit.Case, async: true
 
+  alias Cinder.Acquisition.Indexer
   alias Cinder.Acquisition.Indexer.NewznabAnswer
 
   @now ~U[2026-11-26 12:00:00Z]
@@ -237,6 +238,102 @@ defmodule Cinder.Acquisition.Indexer.NewznabAnswerTest do
                {:error, {:limit, ~U[2026-11-26 12:01:00Z]}}
 
       assert NewznabAnswer.classify_caps(503, %{}, caps, @now) == {:error, {:http_status, 503}}
+    end
+  end
+
+  # #1754: an RSS answer of one item titled `title` (by default `Amélie`, its `é` the ISO-8859-1
+  # byte 0xE9), under `prolog`.
+  defp titled_rss(prolog, title \\ <<"Am", 0xE9, "lie">>),
+    do:
+      prolog <>
+        ~s(<rss version="2.0"><channel><item><title>#{title}</title></item></channel></rss>)
+
+  defp title({:ok, [{"item", [], [{"title", [], [title]}]}]}), do: title
+
+  describe "a declared legacy charset" do
+    test "an ISO-8859-1 answer is decoded, the name read in any letter case" do
+      for name <- ["ISO-8859-1", "iso-8859-1", "Iso-8859-1"] do
+        prolog = ~s(<?xml version="1.0" encoding="#{name}"?>)
+        assert {name, title(classify(200, titled_rss(prolog)))} == {name, "Amélie"}
+      end
+
+      ascii = titled_rss(~s(<?xml version="1.0" encoding="ISO-8859-1"?>), "Amelie")
+      assert title(classify(200, ascii)) == "Amelie"
+    end
+
+    test "a windows-1251 answer reads its byte 0xC0 as А, and tis-620 reads as windows-874" do
+      prolog = ~s(<?xml version="1.0" encoding="windows-1251"?>)
+      assert title(classify(200, titled_rss(prolog, <<0xC0>>))) == "А"
+
+      # 0xA1 is ก (U+0E01) in code page 874.
+      prolog = ~s(<?xml version="1.0" encoding="TIS-620"?>)
+      assert title(classify(200, titled_rss(prolog, <<0xA1>>))) == "ก"
+    end
+
+    test "a caps answer and an <error> answer in ISO-8859-1 read with their text decoded" do
+      caps = ~s(<?xml version="1.0" encoding="ISO-8859-1"?><caps><server title="Cl\xE9"/></caps>)
+
+      assert {:ok, {"caps", [], [{"server", [{"title", "Clé"}], []}]}} =
+               NewznabAnswer.classify_caps(200, %{}, caps, @now)
+
+      # Single quotes and blanks around `=`, as XML 1.0 allows them.
+      body =
+        ~s(<?xml version='1.0' encoding = 'iso-8859-1'?><error code="100" description="Cl\xE9 invalide"/>)
+
+      assert classify(200, body) == {:error, {:rejected_credentials, {:code, 100}}}
+    end
+
+    test "a byte that is not UTF-8 with no declaration is a bad response" do
+      assert classify(200, titled_rss("")) == {:error, :bad_response}
+    end
+
+    test "a byte that is not UTF-8 under a UTF-8 declaration is a bad response" do
+      for name <- ["UTF-8", "utf-8"] do
+        prolog = ~s(<?xml version="1.0" encoding="#{name}"?>)
+        assert {name, classify(200, titled_rss(prolog))} == {name, {:error, :bad_response}}
+      end
+    end
+
+    test "a byte that is not UTF-8 under another charset's name is a bad response" do
+      for name <- ["latin1", "Shift_JIS"] do
+        prolog = ~s(<?xml version="1.0" encoding="#{name}"?>)
+        assert {name, classify(200, titled_rss(prolog))} == {name, {:error, :bad_response}}
+      end
+    end
+
+    test "a declaration whose quotes differ, one that does not open the body, or one after a byte order mark is a bad response" do
+      mismatched = titled_rss(~s(<?xml version="1.0" encoding="ISO-8859-1'?>))
+      assert classify(200, mismatched) == {:error, :bad_response}
+
+      # The declaration's text inside a CDATA section, in a body with no declaration of its own.
+      inner = ~s(<![CDATA[<?xml version="1.0" encoding="ISO-8859-1"?>]]>)
+
+      assert classify(200, titled_rss("", inner <> <<"Am", 0xE9, "lie">>)) ==
+               {:error, :bad_response}
+
+      # Saxy refuses a byte order mark before `<?xml`, whatever the declaration names.
+      bom = <<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0" encoding="ISO-8859-1"?>)
+      assert classify(200, titled_rss(bom, "Amelie")) == {:error, :bad_response}
+    end
+
+    test "a document type declaration in a decoded body is still refused" do
+      body = titled_rss(~s(<?xml version="1.0" encoding="ISO-8859-1"?><!DOCTYPE rss>))
+      assert classify(200, body) == {:error, :bad_response}
+    end
+
+    test "the 4 MiB cap measures the body before it is decoded, not its longer UTF-8 text" do
+      empty = titled_rss(~s(<?xml version="1.0" encoding="ISO-8859-1"?>), "")
+
+      exact =
+        titled_rss(
+          ~s(<?xml version="1.0" encoding="ISO-8859-1"?>),
+          :binary.copy(<<0xE9>>, 4 * 1024 * 1024 - byte_size(empty))
+        )
+
+      assert byte_size(exact) == Indexer.max_response_bytes()
+      assert {:ok, [{"item", [], [{"title", [], [text]}]}]} = classify(200, exact)
+      assert text == String.duplicate("é", 4 * 1024 * 1024 - byte_size(empty))
+      assert classify(200, exact <> " ") == {:error, :too_large}
     end
   end
 

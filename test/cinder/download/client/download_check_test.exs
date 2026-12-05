@@ -556,6 +556,14 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
       assert fetch() == {:error, :indexer_auth_failed}
     end
 
+    test "a Newznab error 100 from the source origin in the ISO-8859-1 its declaration names is :indexer_auth_failed (#1754)" do
+      body =
+        ~s(<?xml version="1.0" encoding="ISO-8859-1"?><error code="100" description="Cl\xE9 invalide"/>)
+
+      from_source(200, body)
+      assert fetch() == {:error, :indexer_auth_failed}
+    end
+
     test "errors 101, 102 and 910 from the source origin are :indexer_auth_failed" do
       for code <- [101, 102, 910] do
         from_source(200, error_body(code, "Account suspended"))
