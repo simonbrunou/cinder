@@ -38,6 +38,11 @@ type), `Cinder.Download.Client`, `Cinder.Library.MediaServer`, `Cinder.Books.Met
   uses the `Cinder.Test.UnstartedMailbox` storage driver, which leaves the mailbox running. On
   #1551 (for #1546) the triage brief's `local: false` recipe still delivered `{:ok, ...}` in the
   Spec reviewer's probe.
+- An adapter that reads a service's body into a list that admits or refuses someone, such as the
+  plex.tv share list, refuses the whole answer with `{:error, :unexpected_response}` when a name
+  it reads is missing or renamed, as the comment above `share_user_ids/1` in
+  `Cinder.Accounts.PlexAuth.HTTP` says. A dropped entry reads as someone refused, and the caller
+  acts on it (#1407).
 - Search a standard movie by IMDb id. `Catalog.get_movie/1` carries `imdb_id` through for
   this. For a movie with an IMDb id, the Built-in source sends the `"Title Year"` text only to an
   indexer whose movie-search takes no `imdbid`, and `Cinder.Acquisition.judge_movie/3` judges
@@ -325,8 +330,7 @@ Writers set the columns only through
 `columns/2`, the schemas cast `column_names/2`, and the import and upgrade decisions read a row
 through `of/1`; only display code and queries read a single column directly. Movies and episodes
 have the same columns. A new column is one field in that module, plus a migration and a `field`
-in each schema; `test/cinder/library/imported_quality_test.exs` fences the
-list against both schemas and runs probe → quality → row → quality through each import writer.
+in each schema.
 
 ## Operator attention has one owner
 
@@ -336,9 +340,7 @@ series on an anime hold) and `Cinder.Books.Attention.classify/2` (book targets).
 badges, buttons, fix links and counts from it; they never decide attention or an action from raw
 status fields or status sets. Each anime hold reason maps to its phase and fix in one place in
 `Attention`. Each operator function refuses an item that does not
-offer its action. `test/cinder/catalog/offered_actions_test.exs` (movies, grabs) and
-`test/cinder/books/attention_test.exs` (book targets) run every action against every state, so a
-new operator action is one classification entry, its guard, and a row in the matching test.
+offer its action, so a new operator action is one classification entry and its guard.
 
 The exception is a residual-files grab's per-file decisions: they render from
 `Grabs.unresolved_grab_files/1`, and `Cinder.Download.TvPoller` claims each file.
@@ -398,7 +400,8 @@ itself.
 ## Background work is supervised and bounded
 
 Download polling, import and the book/audiobook pollers run under the supervision tree, not in
-the request path. Crash recovery is a feature: prove it with a test.
+the request path. Crash recovery is a feature, and [testing.md](testing.md) "When a test is owed"
+keeps a test of each recovery path.
 
 A guard that keeps a worker alive catches a throw and an exit beside a raise, since `rescue` alone
 lets both through, and its tests raise, throw and exit. A `Task.async_stream` child that raises,

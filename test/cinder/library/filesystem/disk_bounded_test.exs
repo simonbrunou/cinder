@@ -94,8 +94,8 @@ defmodule Cinder.Library.Filesystem.DiskBoundedTest do
 
     # The deadline fires on schedule even under a continuous stream of data. A deadline the
     # stream starved would never return, and the test would fail at its 15 s timeout. The
-    # ceiling sits 5 s past the bound, as in the `FfprobeTest` test this one mirrors and in
-    # `EngineWorkspaceBoundedTest`'s copy of it (docs/agents/ci.md "Wall-clock tests").
+    # ceiling sits 5 s past the bound, as in the `FfprobeTest` test this one mirrors
+    # (docs/agents/ci.md "Wall-clock tests").
     assert elapsed >= @bound_ms
     assert elapsed < @bound_ms + 5_000
 

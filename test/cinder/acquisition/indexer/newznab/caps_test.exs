@@ -1,7 +1,7 @@
 defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
   # The `t=caps` parser and the two questions the request planner asks of its result (#1652).
   # A caps answer decides which searches an indexer is asked, so a name the parser reads that
-  # comes back renamed fails the whole answer rather than leaving the indexer out (testing.md).
+  # comes back renamed fails the whole answer rather than leaving the indexer out.
   use ExUnit.Case, async: true
 
   alias Cinder.Acquisition.Indexer.Newznab.Caps

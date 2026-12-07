@@ -21,9 +21,9 @@ defmodule Cinder.Indexers.Selector do
 
   The gate is an early check only. lazy_html ends the VM with a segmentation fault on a parse
   error inside `:has()`, `:is()` or `:where()`, and raises on a parse error elsewhere (#1615 on
-  0.1.15; `mix.lock` holds 0.1.13, which `parser_worker_test.exs` crashes the same way). So a
-  selector that passes comes back split into parts that hold none of those three pseudo-classes:
-  the skeleton, where each outermost one becomes a placeholder attribute, and each item of each
+  0.1.15; on 0.1.13 `td:has(b[border=1])` ends the worker as a crash). So a selector that passes
+  comes back split into parts that hold none of those three pseudo-classes: the skeleton, where
+  each outermost one becomes a placeholder attribute, and each item of each
   argument, split on its top-level commas and checked the same way. A relative item in `:has()`
   runs as `* <item>`. The worker runs every part alone, then the whole, so lexbor meets a parse
   error in a part that cannot crash it. Through `ParserWorker.check_selectors/2`, the 2,793

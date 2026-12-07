@@ -71,7 +71,7 @@ landed.
   lane by its blocking edges. Read what each issue changes from its Agent Brief's **Desired
   behavior** and **Key interfaces**, not only from the paths its body names, and plan an issue
   added mid-run against the threads still running. Count test files too: two briefs that name
-  the same entry point each add a test to its test file. Compare first each pair of queued or
+  the same entry point can each edit its test file. Compare first each pair of queued or
   running issues where one's body or brief names the other, since the triage that wrote the
   reference found both on one code path. On 2026-10-31, #1007 and #1028 ran in parallel and
   both widened `Cinder.LibraryStubs.await_subtitle_tasks/0`; the second to merge spent 23 minutes
@@ -95,8 +95,7 @@ every brief carries it. The `{{HOW}}` block depends on the issue:
   written alternative replaces the design sub-agents. Both designs keep the issue's design
   preferences.
 - For a question with a decision comment, the thread implements the decision as written.
-- For a rename or a test-only change, name the proof, such as an empty `rg` for the old names or
-  one replacement test per deleted test.
+- For a rename or a test-only change, name the proof, such as an empty `rg` for the old names.
 
 Each `{{HOW}}` copies any design preference the issue's body or a decision comment states (one
 shared definition, a named seam) in the issue's words, since the Spec review checks the thread

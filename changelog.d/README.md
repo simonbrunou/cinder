@@ -15,10 +15,6 @@ only `test/`, `.forgejo/workflows/`, `scripts/`, `.gitignore`, `AGENTS.md`, `doc
   line starting with a Markdown heading (`#` to `######` then a space) or with `##` sits at
   column 0.
 - Wrap its prose at 100 columns, an entry's later lines indented two spaces under its `- `.
-  `test/code_health/agent_doc_line_length_test.exs` fails a longer prose line; its header names
-  the lines it skips, such as a line holding a URL. When an edit lengthens a line, rewrap the
-  whole entry with the `fmt` command of [workflow.md](../docs/agents/workflow.md) "Agent docs".
-  On #1780 hand rewraps of one fragment ran past 100 columns three times.
 
 ```markdown
 ### Fixed
@@ -198,8 +194,8 @@ out its deadline: three review rounds, about 35 minutes from the first finding t
 A sentence about what Cinder did before the fix ("raised an error", "failed") holds on the merge
 base for every input the sentence covers. List the input classes from the sentence's own words,
 not from the fix's tests, and pair the bad input with each thing the merge base drops or rejects
-first, in its own code or in a library call it makes. Run each through the merge base's code,
-loaded as [testing.md](../docs/agents/testing.md)'s Elixir-upgrade bullet loads it, and write
+first, in its own code or in a library call it makes. Run each through the merge base's code
+with `scripts/test-at-base` ([testing.md](../docs/agents/testing.md) "Running tests"), and write
 "could" when one took another path. On #1178 the fragment said a magnet holding a byte that is
 not valid UTF-8 raised an error before. On the merge base, a tracker holding `@` and a
 percent-encoded `%FF` was dropped by the `@` check before `URI.new/1` parsed the tracker, and

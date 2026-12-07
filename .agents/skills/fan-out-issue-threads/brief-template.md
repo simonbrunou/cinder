@@ -58,8 +58,11 @@ write.
 ## How
 
 {{HOW}}
-- Build test-first with the `tdd` skill. Pick the test seam yourself and record it in the PR
-  body.
+- In cinder, prove the change as `docs/agents/testing.md` "When a test is owed" says: a run of
+  the app on the branch's last commit, and a test only for a kept class. Where you build
+  test-first with the `tdd` skill, delete the tests outside the kept classes before the PR opens.
+  In another repo, build test-first with the `tdd` skill, pick the test seam yourself and record
+  it in the PR body.
 - Review before the first push with the `code-review` skill (Standards and Spec){{REVIEWERS}}.
   {{REVIEW_RULES}} Fix the findings, re-review the fix diff once, and post the review summary as
   a PR comment.
@@ -133,6 +136,9 @@ session. `/retro` is user-only, so Read `~/.config/skillshare/skills/retro/SKILL
 its steps by hand. No user reads this thread, so skip its "present to the user" step and apply
 every candidate, one PR per fix.
 
+- In cinder, a candidate that asks for a new test rule, a new trap bullet or a new fence follows
+  `docs/agents/testing.md` "When a test is owed": the incident goes in the PR body or the issue,
+  and the candidate becomes an issue labelled `ready-for-human`, with no PR.
 - A fix goes in the repo that owns the file. {{REPO}} owns its `AGENTS.md`, `docs/agents/`,
   `CODING_STANDARDS.md`, skills, lint and CI. The nix flake (git.sbrn.eu/simonbrunou/nix) owns
   the global CLAUDE.md (`claude/CLAUDE.md`) and the global skills (`agents/skills/`).

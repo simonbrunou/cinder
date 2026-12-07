@@ -135,15 +135,17 @@ from the first routed run to the rerun without it.
 
 ## Changing a workflow
 
-- A `run:` step with logic of its own (a guard, a loop, a branch on a value) that you add, or
-  whose logic you change, gets a test under `test/code_health/` that runs the step's text from
-  the YAML under the runner's shell flags, as `test/code_health/ci_container_attempt_test.exs`
-  does (its `@bash_flags`). The test puts a stub first on `PATH` for each external command whose
-  result the step acts on, and fails each of those calls in turn. On #1223 the step's red runs
-  lived in a scratch harness until the Standards review, about 20 minutes from that finding to the
-  pushed test. That test's stub then failed every call, which stopped the removal step at its
-  first `docker ps`, and the re-check found three later `docker` calls whose failure no test
-  reached.
+- A `run:` step with logic of its own (a guard, a loop, a branch on a value) that you add, or whose
+  logic you change, is proven by a throwaway harness, with its output in the PR body
+  ([testing.md](testing.md) "When a test is owed": a CI step adds no test). The harness runs the
+  step's text from the YAML as the runner does. forgejo-runner v13.2.1 and v13.3.0 run a
+  `shell: bash` step file as `bash --noprofile --norc -e -o pipefail <file>` (`shellCommand` in
+  `act/runner/step_run.go`), and the comment above the `mix test` step of
+  `.forgejo/workflows/ci.yml` says what a step with no `shell:` runs under. The harness puts a stub
+  first on `PATH` for each external command whose result the step acts on, and fails each of those
+  calls in turn, one call at a time. On #1223 a stub that failed every call stopped the removal
+  step at its first `docker ps`, and the re-check found three later `docker` calls whose failure
+  nothing reached.
 
 ## Reading a run
 
@@ -285,26 +287,10 @@ Calls below use the token and `$API` from [issue-tracker.md](issue-tracker.md).
   bound on the runner most likely came from a Python start that missed that bound (#1024, #1372).
   `Cinder.Subtitles.Sync.EngineWorkspaceBoundedTest` serves every helper spawn from a `/bin/sh`
   stub found on `PATH` as `python3`, because on the runner Python's start most likely missed
-  the 1 s bound in its `hold` and before its `seal` stub's pid write (#1043). After a 3260
-  ms run on `main` (run 1040, #1274), its "seal/1 still times out when the helper emits data
-  faster than any poll tick" asserts the elapsed time under 5 s past its 1 s bound instead
-  of 2 s, and so does the `DiskBoundedTest` test it mirrors, "run_rooted still times out when
-  the helper emits data faster than any poll tick". Each test's emitter writes forever, so a
-  deadline its output starves still fails at the 15 s test timeout. After a 6425 ms run on PR
-  #1086 (run 676, #1091), `Cinder.BoundedCommandTest` "run/4 with :check a check that halts
-  kills the OS process and returns its reason" asserts the elapsed time under 9 s instead of
-  3 s, since its window times the stub's start. The bound stays below the call's 10 s timeout,
-  so a halt that waits for that timeout before it kills the stub still fails it. After a 5336
-  ms run on PR #1214 (run 900, #1216), "run/4 with :check a check interval longer than the
-  timeout does not extend the deadline" asserts the elapsed time under 9 s instead of 3 s. The
-  bound stays below its 10 s check interval, which a deadline extended by that interval waits
-  for. After a 12863 ms run on PR #1259 (run 1005, #1260) that still returned the check's halt,
-  "run/4 with :check continuous output cannot starve the check" times only the check's own window
-  against its 9 s bound, from the start of the check's first call to the return of its third. The
-  stub's start and the kill fall outside that window. ExUnit's test timeout still counts them,
-  so the test has no tag timeout and runs under the 60 s default. The bound stays below the
-  call's 10 s timeout, so a second or third check that comes late, with the third starting 9 s
-  or more after the first but before that timeout, still fails it. The test environment widens
+  the 1 s bound in its `hold` and before its `seal` stub's pid write (#1043). `DiskBoundedTest`
+  "run_rooted still times out when the helper emits data faster than any poll tick" asserts the
+  elapsed time under 5 s past its 1 s bound instead of 2 s (#1280). Its emitter writes forever,
+  so a deadline its output starves still fails at the 15 s test timeout. The test environment widens
   `Cinder.Library.Filesystem.Disk`'s `:disk_subprocess_timeout_ms` to 20 s (#945), four times
   the production bound, to give a slow start on a loaded runner headroom. In a test that does
   not set its own bound, a Disk timeout such as `{:error, :rooted_helper_timeout}` therefore
@@ -454,9 +440,6 @@ Calls below use the token and `$API` from [issue-tracker.md](issue-tracker.md).
     Cinder's use reaches the vulnerable code (checked against the flags
     `Cinder.Subtitles.Sync.Ffsubsync` builds), and name the condition that removes the entry, as
     the comments above `ignore_advisories` in `mix.exs` do.
-    `test/code_health/trivyignore_entries_test.exs` fails an entry that is not a bare CVE or GHSA
-    ID, has no comment line right above it, or has comment lines that run on from the file's
-    header with no blank line between.
 - **Dependency rebuild.** A `mix.lock`, OTP or Elixir change misses the compiled-deps caches,
   so `test` and `dependency-audit` rebuild every dependency and download precompiled NIFs from
   GitHub releases. The `container` job's image build redoes that work from its `mix deps.get`

@@ -17,16 +17,12 @@ service config value gets a setting definition in `Cinder.Settings.Registry`, ne
 
 A setting definition (`Cinder.Settings.Definition`) carries everything about one key: its shape,
 group, label, rejection message, env target and bootstrap fallback. A plain text, secret or
-positive-integer setting is one `field/3` entry, its French msgstr after
-`mix gettext.extract --merge`, and its key in each literal list of
-`test/cinder/settings/definition_test.exs` that it belongs to: every key (`@keys`), the keys
-`save_form/1` can reject (`@validated`) and the secret keys. Those lists are written out by hand
-on purpose, as a truth independent of the registry. The `field/3` entry renders in its group,
-validates, saves, overlays the env, joins `Cinder.Settings.env_keys/0` (which the test env
-snapshots derive from) and registers its strings in `CinderWeb.DomainLabels.known/0`. Edit
-`settings_components.ex` only when the setting needs custom rendering (`render: :custom`; the
-`/settings` page test fails until its input is named after its key), and `Cinder.Settings.Shape`
-only for a new shape. A new shape that can reject a value also joins `Shape.validates?/1`:
+positive-integer setting is one `field/3` entry and its French msgstr after
+`mix gettext.extract --merge`. The `field/3` entry renders in its group, validates, saves,
+overlays the env, joins `Cinder.Settings.env_keys/0` (which the test env snapshots derive from)
+and registers its strings in `CinderWeb.DomainLabels.known/0`. Edit `settings_components.ex` only
+when the setting needs custom rendering (`render: :custom`), and `Cinder.Settings.Shape` only for
+a new shape. A new shape that can reject a value also joins `Shape.validates?/1`:
 `Shape`'s own `@validated` list for an atom shape, the tag list of its first clause for a tagged
 tuple. `save_form/1` checks only a definition that `Definition.validated?/1` passes: one saved
 with the form (`save: :form` or `:always`) whose shape `validates?/1` accepts or that names a
@@ -114,6 +110,10 @@ site:
   reason's atom tag. Its reason can hold the SMTP password or the whole email with its
   confirm-link token, as the comment above `Cinder.Accounts.UserNotifier`'s `deliver/3` says, and
   `HTTPPolicy.sanitize_log/1` only removes line breaks and cuts the text at 500 bytes (#1544).
+- A page that shows what a save will do before it runs, such as the new credential hosts the
+  Switch form lists, builds those values with the function the save calls on the same input, as
+  `CinderWeb.CardigannDialog` does through `Cinder.Indexers.switch_hosts/4`. On #1676 a host list
+  read from the stored values left out hosts the save then sent a credential to (#1876).
 - Session and LiveView signing salts are derived from `secret_key_base` at runtime in
   `config/runtime.exs`, so nothing crypto-related is committed. `signing_salt` is a salt, not a
   secret; the secret is `secret_key_base`.

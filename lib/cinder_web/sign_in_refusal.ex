@@ -110,8 +110,7 @@ defmodule CinderWeb.SignInRefusal do
   `Assent.Strategy.OAuth2`, `Assent.JWTAdapter` and `Assent.JWTAdapter.AssentJWT`), each value it
   interpolates written as `<value>`. A string reason prints only as one of these, without the
   values: they come off the provider's ID token or token response (`Invalid issuer "<iss>"`), and
-  a claim can hold anything, an email included. `CinderWeb.SignInRefusalTest` reads Assent's
-  sources and fails on a message this list lacks.
+  a claim can hold anything, an email included.
   """
   def assent_messages do
     [

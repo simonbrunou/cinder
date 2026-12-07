@@ -639,7 +639,7 @@ defmodule Cinder.Settings do
   end
 
   # Only a validated definition can reject a value, so every rejected key has the group, label and
-  # message `describe/1` promises (the cross-product test in definition_test fences this).
+  # message `describe/1` promises.
   defp invalid_values(params) do
     for %Definition{key: key} = definition <- definitions(),
         Definition.validated?(definition),
