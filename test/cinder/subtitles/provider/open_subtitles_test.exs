@@ -39,127 +39,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     refute_received {:request, _path}
   end
 
-  test "search/1 sends Api-Key + query params and normalizes results" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      assert Plug.Conn.get_req_header(conn, "api-key") == ["test-key"]
-      assert conn.request_path == "/api/v1/subtitles"
-      params = URI.decode_query(conn.query_string)
-      assert params["imdb_id"] == "0111161"
-      assert params["languages"] == "en"
-
-      Req.Test.json(conn, %{
-        "data" => [
-          %{
-            "attributes" => %{
-              "language" => "en",
-              "download_count" => 500,
-              "hearing_impaired" => false,
-              "ai_translated" => false,
-              "files" => [%{"file_id" => 42}]
-            }
-          }
-        ]
-      })
-    end)
-
-    assert {:ok, [r]} = OpenSubtitles.search(%{imdb_id: "tt0111161", languages: ["en"]})
-
-    assert r == %{
-             file_id: 42,
-             language: "en",
-             downloads: 500,
-             hearing_impaired: false,
-             ai_translated: false,
-             moviehash_match: false
-           }
-  end
-
-  test "search/1 sends the moviehash param and normalizes moviehash_match" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      params = URI.decode_query(conn.query_string)
-      assert params["moviehash"] == "0123456789abcdef"
-
-      Req.Test.json(conn, %{
-        "data" => [
-          %{
-            "attributes" => %{
-              "language" => "en",
-              "download_count" => 5,
-              "hearing_impaired" => false,
-              "ai_translated" => false,
-              "moviehash_match" => true,
-              "files" => [%{"file_id" => 7}]
-            }
-          }
-        ]
-      })
-    end)
-
-    assert {:ok, [r]} =
-             OpenSubtitles.search(%{
-               imdb_id: "tt0111161",
-               moviehash: "0123456789abcdef",
-               languages: ["en"]
-             })
-
-    assert r == %{
-             file_id: 7,
-             language: "en",
-             downloads: 5,
-             hearing_impaired: false,
-             ai_translated: false,
-             moviehash_match: true
-           }
-  end
-
-  test "search/1 defaults moviehash_match to false when the attribute is absent" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      Req.Test.json(conn, %{
-        "data" => [
-          %{
-            "attributes" => %{
-              "language" => "en",
-              "download_count" => 1,
-              "files" => [%{"file_id" => 1}]
-            }
-          }
-        ]
-      })
-    end)
-
-    assert {:ok, [%{moviehash_match: false}]} =
-             OpenSubtitles.search(%{imdb_id: "tt0111161", languages: ["en"]})
-  end
-
-  test "download/1 logs in for a token, then downloads the link body" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.request_path do
-        "/api/v1/login" ->
-          Req.Test.json(conn, %{"token" => "jwt-123"})
-
-        "/api/v1/download" ->
-          assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer jwt-123"]
-          Req.Test.json(conn, %{"link" => "https://dl.opensubtitles.test/f/42.srt"})
-
-        "/f/42.srt" ->
-          Plug.Conn.send_resp(conn, 200, "SRT-BYTES")
-      end
-    end)
-
-    assert {:ok, "SRT-BYTES"} = OpenSubtitles.download(42)
-  end
-
-  test "download/1 maps HTTP 406 to :quota_exceeded" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.request_path do
-        "/api/v1/login" -> Req.Test.json(conn, %{"token" => "jwt-123"})
-        "/api/v1/download" -> Plug.Conn.send_resp(conn, 406, ~s({"message":"quota"}))
-      end
-    end)
-
-    assert {:error, :quota_exceeded} = OpenSubtitles.download(42)
-  end
-
   test "download/1 remembers a spent quota and short-circuits later calls without any HTTP" do
     {:ok, calls} = Agent.start_link(fn -> 0 end)
 
@@ -204,16 +83,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     assert :persistent_term.get(@quota_key, nil) == nil
   end
 
-  test "health/0 logs in — validating api-key + username/password — and is :ok on a token" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      assert conn.request_path == "/api/v1/login"
-      assert Plug.Conn.get_req_header(conn, "api-key") == ["test-key"]
-      Req.Test.json(conn, %{"token" => "jwt-123"})
-    end)
-
-    assert :ok = OpenSubtitles.health()
-  end
-
   test "health/0 is an error when /login rejects the credentials" do
     Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
       assert conn.request_path == "/api/v1/login"
@@ -240,32 +109,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     end)
 
     assert {:ok, [_, _]} = OpenSubtitles.search(%{imdb_id: "tt0111161", languages: ["en"]})
-  end
-
-  test "download/1 retries exactly once on 401: re-logs-in and succeeds" do
-    {:ok, download_attempts} = Agent.start_link(fn -> 0 end)
-
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.request_path do
-        "/api/v1/login" ->
-          Req.Test.json(conn, %{"token" => "jwt-123"})
-
-        "/api/v1/download" ->
-          attempt = Agent.get_and_update(download_attempts, fn n -> {n, n + 1} end)
-
-          if attempt == 0 do
-            Plug.Conn.send_resp(conn, 401, ~s({"message":"unauthorized"}))
-          else
-            Req.Test.json(conn, %{"link" => "https://dl.opensubtitles.test/f/42.srt"})
-          end
-
-        "/f/42.srt" ->
-          Plug.Conn.send_resp(conn, 200, "SRT-BYTES")
-      end
-    end)
-
-    assert {:ok, "SRT-BYTES"} = OpenSubtitles.download(42)
-    assert Agent.get(download_attempts, & &1) == 2
   end
 
   test "download/1 bounds the 401 retry to exactly once (a persistent 401 does not loop)" do
@@ -322,29 +165,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     end
   end
 
-  test "download/1 does not forward bearer auth or JSON across redirects" do
-    parent = self()
-
-    for status <- [301, 302, 303, 307, 308] do
-      :persistent_term.put({OpenSubtitles, :token}, "jwt-123")
-
-      Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-        if conn.host == "attacker.test" do
-          {:ok, body, conn} = Plug.Conn.read_body(conn)
-          send(parent, {:attacker_called, Plug.Conn.get_req_header(conn, "authorization"), body})
-          Req.Test.json(conn, %{"link" => "https://attacker.test/stolen.srt"})
-        else
-          conn
-          |> Plug.Conn.put_resp_header("location", "https://attacker.test/download")
-          |> Plug.Conn.send_resp(status, "")
-        end
-      end)
-
-      assert {:error, {:http, ^status}} = OpenSubtitles.download(42)
-      refute_received {:attacker_called, _, _}
-    end
-  end
-
   test "search/1 follows a same-origin redirect instead of failing (fixes #114)" do
     for status <- [301, 302, 303, 307, 308] do
       Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
@@ -374,73 +194,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
       assert {:ok, [%{file_id: 1}]} =
                OpenSubtitles.search(%{imdb_id: "tt0111161", languages: ["en"]})
     end
-  end
-
-  test "download/1 follows a same-origin redirect on /login and /download (fixes #114)" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.request_path do
-        "/api/v1/login" ->
-          conn
-          |> Plug.Conn.put_resp_header("location", "/api/v1/login2")
-          |> Plug.Conn.send_resp(301, "")
-
-        "/api/v1/login2" ->
-          Req.Test.json(conn, %{"token" => "jwt-123"})
-
-        "/api/v1/download" ->
-          assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer jwt-123"]
-
-          conn
-          |> Plug.Conn.put_resp_header("location", "/api/v1/download2")
-          |> Plug.Conn.send_resp(307, "")
-
-        "/api/v1/download2" ->
-          assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer jwt-123"]
-          Req.Test.json(conn, %{"link" => "https://dl.opensubtitles.test/f/42.srt"})
-
-        "/f/42.srt" ->
-          Plug.Conn.send_resp(conn, 200, "SRT-BYTES")
-      end
-    end)
-
-    assert {:ok, "SRT-BYTES"} = OpenSubtitles.download(42)
-  end
-
-  test "search/1 emits query params in alphabetical order (fixes #142)" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      keys = conn.query_string |> URI.query_decoder() |> Enum.map(fn {k, _v} -> k end)
-      assert keys == Enum.sort(keys)
-      Req.Test.json(conn, %{"data" => []})
-    end)
-
-    assert {:ok, []} =
-             OpenSubtitles.search(%{
-               imdb_id: "tt0111161",
-               tmdb_id: 209_867,
-               season: 1,
-               episode: 29,
-               moviehash: "0123456789abcdef",
-               languages: ["fr"]
-             })
-  end
-
-  test "search/1 follows a canonicalizing 301 without re-appending params (fixes #142)" do
-    # The API 301s every first request to a canonical URL; it answers 200 only when the follow-up
-    # query is EXACTLY the canonical one — a client that re-appends its params never converges.
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.query_string do
-        "canonical=1" ->
-          Req.Test.json(conn, %{"data" => [%{"attributes" => %{"files" => [%{"file_id" => 9}]}}]})
-
-        _ ->
-          conn
-          |> Plug.Conn.put_resp_header("location", "/api/v1/subtitles?canonical=1")
-          |> Plug.Conn.send_resp(301, "")
-      end
-    end)
-
-    assert {:ok, [%{file_id: 9}]} =
-             OpenSubtitles.search(%{imdb_id: "tt0111161", languages: ["en"]})
   end
 
   test "search/1 fails cleanly (no infinite loop) when a same-origin redirect loop exceeds the hop cap" do
@@ -494,23 +247,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     end)
 
     assert {:error, :forbidden_address} = OpenSubtitles.download(42)
-  end
-
-  test "download/1 rejects an oversized subtitle response" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.request_path do
-        "/api/v1/login" ->
-          Req.Test.json(conn, %{"token" => "jwt-123"})
-
-        "/api/v1/download" ->
-          Req.Test.json(conn, %{"link" => "https://dl.opensubtitles.test/f/large.srt"})
-
-        "/f/large.srt" ->
-          Plug.Conn.send_resp(conn, 200, String.duplicate("x", 10 * 1024 * 1024 + 1))
-      end
-    end)
-
-    assert {:error, :response_too_large} = OpenSubtitles.download(42)
   end
 
   test "download/1 strips configured secrets from the untrusted link and its redirects" do

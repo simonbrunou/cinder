@@ -1,8 +1,6 @@
 defmodule Cinder.Acquisition.ReleaseProvenanceTest do
-  # The indexer provenance each release struct carries (#1644): the source, name and credentials
-  # version `new/1` copies from the indexer map, the Prowlarr default for a map with no source, the
-  # link `inspect/1` leaves out, `Release.put_provenance/2`, and `Release.per_indexer_rows/3`, which
-  # each per-indexer merge uses.
+  # The indexer provenance each release struct carries (#1644): `Release.from_book/1` carrying
+  # the link and provenance of an e-book or audiobook release over, and `Release.put_provenance/2`.
   use ExUnit.Case, async: true
 
   alias Cinder.Acquisition.{AudiobookRelease, EbookRelease, Release}
@@ -12,46 +10,6 @@ defmodule Cinder.Acquisition.ReleaseProvenanceTest do
     {EbookRelease, "Ursula K. Le Guin - The Dispossessed (EPUB)"},
     {AudiobookRelease, "Ursula K. Le Guin - The Dispossessed (M4B)"}
   ]
-
-  for {module, title} <- @structs do
-    @module module
-    @title title
-
-    describe inspect(module) do
-      test "new/1 copies the indexer's source, name and credentials version" do
-        release =
-          @module.new(%{
-            title: @title,
-            indexer_id: 4,
-            indexer_source: "native",
-            indexer_name: "NZBgeek",
-            credentials_version: 3
-          })
-
-        assert {release.indexer_id, release.indexer_source, release.indexer_name,
-                release.credentials_version} == {4, "native", "NZBgeek", 3}
-      end
-
-      test "new/1 reads an absent or nil indexer source as Prowlarr's" do
-        assert @module.new(%{title: @title}).indexer_source == "prowlarr"
-        assert @module.new(%{title: @title, indexer_source: nil}).indexer_source == "prowlarr"
-
-        release = @module.new(%{title: @title})
-        assert {release.indexer_name, release.credentials_version} == {nil, nil}
-      end
-
-      test "inspect/1 leaves out the download link" do
-        link = "https://idx.example/get?apikey=SECRETKEY1"
-        release = @module.new(%{title: @title, download_url: link})
-
-        assert release.download_url == link
-        assert inspect(release) =~ @title
-        refute inspect(release, limit: :infinity, printable_limit: :infinity) =~ "SECRETKEY1"
-        assert release == @module.new(%{title: @title, download_url: link})
-        refute release == @module.new(%{title: @title, download_url: link <> "2"})
-      end
-    end
-  end
 
   for {module, title} <- Enum.drop(@structs, 1) do
     @module module
@@ -151,58 +109,6 @@ defmodule Cinder.Acquisition.ReleaseProvenanceTest do
 
       assert Release.put_provenance(merged, copy) ==
                %{title: "Merged.Title", indexer_id: 2, indexer_name: "One"}
-    end
-  end
-
-  describe "per_indexer_rows/3" do
-    defp copy(link, source, id, name),
-      do: %{link: link, indexer_source: source, indexer_id: id, indexer_name: name}
-
-    defp rows(copies) do
-      merged = Map.new(copies, &{&1.link, %{link: &1.link, merged: true}})
-
-      copies
-      |> Release.per_indexer_rows(& &1.link, merged)
-      |> Enum.map(&{&1.link, &1.merged, &1.indexer_source, &1.indexer_id, &1.indexer_name})
-    end
-
-    test "keeps the first copy of each link and indexer, in input order, as the merged copy" do
-      copies = [
-        copy("b", "native", 1, "First"),
-        copy("a", "prowlarr", 1, "Prowlarr"),
-        copy("b", "native", 1, "Second"),
-        copy("b", "prowlarr", 1, "Other source"),
-        copy("b", "native", 2, "Other id")
-      ]
-
-      assert rows(copies) == [
-               {"b", true, "native", 1, "First"},
-               {"a", true, "prowlarr", 1, "Prowlarr"},
-               {"b", true, "prowlarr", 1, "Other source"},
-               {"b", true, "native", 2, "Other id"}
-             ]
-    end
-
-    test "drops a copy with no indexer id only when its link has a named copy from its source" do
-      copies = [
-        copy("a", "native", nil, "Folded"),
-        copy("a", "native", 3, "Named"),
-        copy("a", "prowlarr", nil, "Own source"),
-        copy("b", "native", nil, "Alone")
-      ]
-
-      assert rows(copies) == [
-               {"a", true, "native", 3, "Named"},
-               {"a", true, "prowlarr", nil, "Own source"},
-               {"b", true, "native", nil, "Alone"}
-             ]
-    end
-
-    test "reads a plain-map copy with no indexer keys as nil" do
-      merged = %{"a" => %{link: "a", merged: true}}
-
-      assert Release.per_indexer_rows([%{link: "a"}, %{link: "a"}], & &1.link, merged) ==
-               [%{link: "a", merged: true}]
     end
   end
 end

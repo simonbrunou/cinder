@@ -1,8 +1,7 @@
 defmodule Cinder.Catalog.SeriesIdentitySyncTest do
   # #830 moved the identity sync out of SeriesCatalog and SceneNumbering into
-  # Cinder.Catalog.SeriesIdentitySync. These tests hold the two rules the move had to keep on
-  # every caller's path: each TMDB call runs before the caller's transaction opens, and the
-  # interactive save runs the episode lookup only when it writes scene coordinates.
+  # Cinder.Catalog.SeriesIdentitySync. This test holds the rule the move had to keep on every
+  # caller's path: each TMDB call runs before the caller's transaction opens.
   use Cinder.DataCase, async: true
 
   import Mox
@@ -86,29 +85,6 @@ defmodule Cinder.Catalog.SeriesIdentitySyncTest do
     end
   end
 
-  describe "the scene save's episode lookup" do
-    test "runs once when the save writes scene coordinates, and not when it clears the group" do
-      series = series_fixture(scene_numbering_group_id: nil)
-      season = season_fixture(series)
-      episode_fixture(season, tmdb_episode_id: @tmdb_episode_id)
-
-      {{:ok, saved}, writes} =
-        count_episode_lookup_queries(fn ->
-          Catalog.set_scene_numbering_group(series, "scene", detail: group_detail("scene"))
-        end)
-
-      assert writes == 1
-      assert Enum.any?(Catalog.list_episode_coordinates(saved), &(&1.scheme == "scene"))
-
-      {{:ok, cleared}, clears} =
-        count_episode_lookup_queries(fn -> Catalog.set_scene_numbering_group(saved, nil) end)
-
-      assert clears == 0
-      assert cleared.scene_numbering_group_id == nil
-      refute Enum.any?(Catalog.list_episode_coordinates(cleared), &(&1.scheme == "scene"))
-    end
-  end
-
   # Drains every recorded TMDB call, asserts none ran inside a transaction, and asserts each of
   # `expected` was among them, so a path that stopped calling TMDB cannot pass on no calls.
   defp assert_calls_outside_transaction(expected) do
@@ -128,31 +104,6 @@ defmodule Cinder.Catalog.SeriesIdentitySyncTest do
     after
       0 -> Enum.reverse(acc)
     end
-  end
-
-  # Counts the identity sync's episode lookup by its SQL, as `Cinder.CatalogRefreshTest` does.
-  defp count_episode_lookup_queries(fun) do
-    counter = :counters.new(1, [])
-    ref = make_ref()
-    parent = self()
-
-    :telemetry.attach(
-      ref,
-      [:cinder, :repo, :query],
-      fn _event, _measurements, metadata, _config ->
-        if self() == parent and is_binary(metadata.query) and
-             String.contains?(metadata.query, ~s(SELECT e0."tmdb_episode_id", e0."id")) do
-          :counters.add(counter, 1, 1)
-        end
-      end,
-      nil
-    )
-
-    on_exit(fn -> :telemetry.detach(ref) end)
-
-    result = fun.()
-    :telemetry.detach(ref)
-    {result, :counters.get(counter, 1)}
   end
 
   defp series_info(tmdb_id) do

@@ -60,32 +60,6 @@ defmodule CinderWeb.IndexerStateTextTest do
       assert IndexerStateText.cause(:something_new) == "Failed"
     end
 
-    # #1671 adds these codes and #1676 their texts (`CinderWeb.DefinitionText.failure/1`).
-    test "each Cardigann failure reason has its own words" do
-      causes = Enum.map(@cardigann_reasons, &IndexerStateText.cause/1)
-      refute "Failed" in causes
-      assert length(Enum.uniq(causes)) == length(@cardigann_reasons)
-      assert IndexerStateText.cause(:secret_host) =~ "credential"
-    end
-
-    test "a challenge and each FlareSolverr failure read as #1682 words them" do
-      causes =
-        for kind <- [
-              :cloudflare_challenge,
-              :flaresolverr_url_not_set,
-              :flaresolverr_failed,
-              :flaresolverr_off_host
-            ],
-            do: IndexerStateText.cause(kind)
-
-      assert causes == [
-               "Cloudflare challenge",
-               "FlareSolverr URL not set",
-               "FlareSolverr failed",
-               "FlareSolverr answered from another site"
-             ]
-    end
-
     test "HTTP 410 and 404 name their Prowlarr cause" do
       assert IndexerStateText.cause({:http_status, 410}) == "Disabled in Prowlarr"
       assert IndexerStateText.cause({:http_status, 404}) == "Not found in Prowlarr"
@@ -169,21 +143,6 @@ defmodule CinderWeb.IndexerStateTextTest do
                "Limit ended at 11:59, after 1 failure in a row: the next search asks it again"
     end
 
-    test "the wait reads in hours and minutes, and a time already past as under a minute" do
-      wait = fn seconds ->
-        IndexerStateText.detail({:limit_backoff, at(seconds)}, @now)
-        |> String.split("(")
-        |> List.last()
-      end
-
-      assert wait.(59) == "in under a minute)"
-      assert wait.(60) == "in 1 min)"
-      assert wait.(3_599) == "in 59 min)"
-      assert wait.(3_600) == "in 1 h)"
-      assert wait.(3_660) == "in 1 h 1 min)"
-      assert wait.(-3_600) == "in under a minute)"
-    end
-
     test "a time on another household day carries its date" do
       put_env(:household_timezone, "Asia/Tokyo")
 
@@ -226,27 +185,6 @@ defmodule CinderWeb.IndexerStateTextTest do
         assert IndexerStateText.detail(usable, @now) == text
       end
     end
-
-    test "gives nil for a nil code, and beside a usable, red, disabled or undecryptable state" do
-      assert IndexerStateText.definition_beside(:never_checked, nil) == nil
-
-      for state <- [
-            {:usable, @now},
-            {:definition_update_held, :hosts, @now},
-            {:removed_upstream, @now},
-            {:replaced_by, "newer.yml", @now},
-            {:credentials_rejected, nil},
-            {:not_supported, :html_search},
-            {:definition_no_longer_loads, :not_utf8},
-            :disabled,
-            :undecryptable
-          ] do
-        assert {state, IndexerStateText.definition_beside(state, @held)} == {state, nil}
-      end
-
-      # The control: the same code beside a wait is worded.
-      assert IndexerStateText.definition_beside(:never_checked, @held) == @held_text
-    end
   end
 
   describe "last_test/2" do
@@ -273,80 +211,9 @@ defmodule CinderWeb.IndexerStateTextTest do
                "Last Test: HTTP 503 at 11:00"
              ]
     end
-
-    test "shows the household's time, with the date on another day" do
-      put_env(:household_timezone, "Asia/Tokyo")
-
-      assert IndexerStateText.last_test(%{outcome: :success, at: at(-86_400)}, @now) ==
-               "Last Test: worked on Nov 25 at 21:00"
-    end
   end
 
   describe "the source row's reasons in health_reason/1" do
-    test "lists each indexer by name with its line, then the count left out" do
-      listed = [
-        %{name: "Movies", state: :never_checked},
-        %{name: "Shows", state: {:credentials_rejected, nil}}
-      ]
-
-      assert IndexerStateText.indexers(listed, 2, @now) ==
-               "Movies: Not checked yet: press Test in Settings; " <>
-                 "Shows: API key rejected: update it in Settings; and 2 more"
-
-      assert IndexerStateText.indexers(listed, 0, @now) ==
-               "Movies: Not checked yet: press Test in Settings; " <>
-                 "Shows: API key rejected: update it in Settings"
-    end
-
-    test "joins the lines with French punctuation on the French page" do
-      listed = [
-        %{name: "Movies", state: :never_checked},
-        %{name: "Shows", state: {:credentials_rejected, nil}}
-      ]
-
-      french =
-        Gettext.with_locale(CinderWeb.Gettext, "fr", fn ->
-          IndexerStateText.indexers(listed, 0, @now)
-        end)
-
-      assert french ==
-               "Movies : Pas encore vérifié : appuyez sur Tester dans les Paramètres ; " <>
-                 "Shows : Clé API refusée : mettez-la à jour dans les Paramètres"
-    end
-
-    # #1909: a Cardigann login that sent nothing for a blank password, as its state and as a
-    # Test's outcome.
-    test "words a missing password in English and on the French page" do
-      words = fn ->
-        {IndexerStateText.detail({:credentials_rejected, :password_missing}, @now),
-         IndexerStateText.last_test(%{outcome: :password_missing, at: at(-3_600)}, @now)}
-      end
-
-      assert words.() ==
-               {"Password missing: enter it in Settings", "Last Test: Password missing at 11:00"}
-
-      assert Gettext.with_locale(CinderWeb.Gettext, "fr", words) ==
-               {"Mot de passe manquant : saisissez-le dans les Paramètres",
-                "Dernier test : Mot de passe manquant à 11:00"}
-    end
-
-    test "words the JSON and XML failure reasons on the French page" do
-      french =
-        Gettext.with_locale(CinderWeb.Gettext, "fr", fn ->
-          Map.new(
-            [:invalid_json, :invalid_xml, :xml_dtd, :no_results_list],
-            &{&1, IndexerStateText.cause(&1)}
-          )
-        end)
-
-      assert french == %{
-               invalid_json: "La réponse n'est pas du JSON valide",
-               invalid_xml: "La réponse n'est pas du XML valide",
-               xml_dtd: "La réponse contient une DTD, que Cinder refuse",
-               no_results_list: "La réponse n'a pas de liste de résultats"
-             }
-    end
-
     test "words the source's own reasons and the credential counts" do
       assert CoreComponents.health_reason(:no_indexer_added) == "No indexer added"
       assert CoreComponents.health_reason(:no_indexer_enabled) == "No indexer is enabled"

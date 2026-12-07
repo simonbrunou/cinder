@@ -46,11 +46,9 @@ defmodule Cinder.CaptureServerGuard do
       removal report: `logger_server:do_internal_log/5` sends the report on such an event to
       `logger_simple_h`, not to the handlers;
     * a run that unsets the `:logger_backend` module level, such as one that calls
-      `Logger.delete_all_module_levels/0`. Only `Cinder.CaptureServerGuardTest`'s `install/1`
-      test unsets it, while it runs, and sets it back in `on_exit`;
+      `Logger.delete_all_module_levels/0`;
     * the raw `Logger - error:` line, which `:logger` prints with `erlang:display/1`. It still
-      prints, also in `Cinder.CaptureServerGuardTest`, which removes the handler on purpose, so
-      search a run's output for this guard's own line, not for that one.
+      prints, so search a run's output for this guard's own line, not for that one.
   """
 
   @id __MODULE__

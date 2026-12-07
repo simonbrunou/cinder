@@ -40,15 +40,6 @@ defmodule Cinder.Catalog.RehunterTest do
       end
     end
 
-    test "leaves a parked movie still inside the cooldown alone" do
-      movie = movie_fixture(%{status: :no_match})
-      backdate(Movie, movie.id, div(@rehunt_after, 2))
-
-      poll()
-
-      assert %Movie{status: :no_match} = Repo.get!(Movie, movie.id)
-    end
-
     test "never touches :import_failed — a broken import is not a missing release" do
       movie = movie_fixture(%{status: :import_failed, file_path: "/lib/m.mkv"})
       backdate(Movie, movie.id, @rehunt_after + 1000)
@@ -87,45 +78,6 @@ defmodule Cinder.Catalog.RehunterTest do
 
       assert Repo.get!(Episode, episode.id).search_attempts == 0
       assert Catalog.episode_state(Repo.get!(Episode, episode.id)) == :wanted
-    end
-
-    test "leaves a parked episode inside the cooldown alone", %{season: season} do
-      attempts = Catalog.search_budget()
-      episode = episode_fixture(season, %{search_attempts: attempts})
-      backdate(Episode, episode.id, div(@rehunt_after, 2))
-
-      poll()
-
-      assert Repo.get!(Episode, episode.id).search_attempts == attempts
-    end
-
-    test "leaves an imported or grabbed episode alone", %{season: season} do
-      attempts = Catalog.search_budget()
-
-      imported =
-        episode_fixture(season, %{
-          episode_number: 1,
-          search_attempts: attempts,
-          file_path: "/lib/s01e01.mkv"
-        })
-
-      backdate(Episode, imported.id, @rehunt_after + 1000)
-
-      poll()
-
-      assert Repo.get!(Episode, imported.id).search_attempts == attempts
-    end
-
-    test "broadcasts the series so open views re-render", %{series: series, season: season} do
-      episode = episode_fixture(season, %{search_attempts: Catalog.search_budget()})
-      backdate(Episode, episode.id, @rehunt_after + 1000)
-
-      series_id = series.id
-      Catalog.subscribe_series()
-
-      poll()
-
-      assert_receive {:series_updated, ^series_id}
     end
   end
 

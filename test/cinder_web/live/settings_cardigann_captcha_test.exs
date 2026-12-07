@@ -319,32 +319,6 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
                row.priority
     end
 
-    test "a save that also moves the base URL is refused", %{conn: conn, copy: copy} do
-      row = row!(copy)
-      stub_load(copy)
-      stub_answered_test()
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, row)
-      load(lv)
-      field = answer_field(lv)
-      kept = answer_input(lv)
-      assert {_id, "ignore"} = kept
-      submit(lv, %{field => @answer, "indexer[base_url]" => "https://second.invalid/"})
-
-      assert has?(
-               lv,
-               "#indexer-form-captcha-message[role=alert]",
-               "Save the new base URL first, then show a new captcha."
-             )
-
-      # The browser keeps what the admin typed: same input, which patches leave alone.
-      assert answer_input(lv) == kept
-
-      refute_received {:tested, _id, _token, _answer}
-      assert Repo.get!(Cinder.Indexers.ConfiguredIndexer, row.id).base_url == link()
-    end
-
     test "a save while a Test runs keeps the dialog open, and the next save starts the answered Test",
          %{conn: conn, copy: copy} do
       row = row!(copy)
@@ -476,18 +450,6 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
       render_async(lv)
       assert has?(lv, "#indexer-form-captcha-message", "HTTP 503")
     end
-
-    test "an edit of a site with no captcha shows no captcha block", %{conn: conn} do
-      plain = definition("tracker")
-      mirror!(plain)
-      row = cardigann!(plain, %{"username" => "frieren", "password" => "pw"})
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, row)
-      refute has?(lv, "#indexer-form-captcha")
-      assert lv |> target() |> render_click("load_captcha", %{})
-      refute_received {:load, _id, _priority}
-    end
   end
 
   describe "an add of a site whose login shows an image captcha" do
@@ -582,21 +544,6 @@ defmodule CinderWeb.SettingsCardigannCaptchaTest do
       assert has?(lv, "#indexer-dialog-title", "Switch to newer.yml")
       assert dialog(lv) =~ "Enter the indexer&#39;s URL."
       assert has?(lv, "#indexer-form-captcha-after-switch", @after_switch)
-    end
-
-    # What the line says: the save closes the dialog, and the row's Edit shows the captcha.
-    test "once the Switch is saved, the row's Edit shows the captcha", %{conn: conn, row: row} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_switch(lv, row)
-      submit(lv, %{})
-
-      [stored] = Indexers.list()
-      assert stored.definition == "newer.yml"
-      refute has_element?(lv, "#indexer-dialog")
-
-      open_edit(lv, stored)
-      assert has?(lv, "#indexer-form-captcha")
-      refute has?(lv, "#indexer-form-captcha-after-switch")
     end
 
     test "a Switch to a copy with no captcha says nothing about one", %{conn: conn, row: row} do

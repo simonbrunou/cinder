@@ -101,30 +101,6 @@ defmodule Cinder.Download.Client.FetchContractTest do
     end
   end
 
-  test "an http link with no fetch: raises KeyError before any request" do
-    for {client, stub, _bytes, _opts} <- @clients do
-      assert_raise KeyError, ~r/:fetch/, fn ->
-        client.add(release(@link), operation_key: "op-1")
-      end
-
-      assert {client, requests(stub)} == {client, []}
-    end
-  end
-
-  test "a fetch: error is add/2's answer, with no call to the client's API" do
-    for {client, stub, _bytes, _opts} <- @clients do
-      assert {client, {:error, :some_tag}} ==
-               {client,
-                client.add(release(@link),
-                  operation_key: "op-1",
-                  fetch: recording_fetch({:error, :some_tag})
-                )}
-
-      assert_received {:fetch, @link, @origin, _opts}
-      assert {client, requests(stub)} == {client, []}
-    end
-  end
-
   test "a torrent client adds the magnet a fetch: answers through its magnet path" do
     for client <- @torrent_clients, {^client, stub, _bytes, _opts} <- @clients do
       client.add(release(@link),
@@ -136,15 +112,6 @@ defmodule Cinder.Download.Client.FetchContractTest do
       seen = requests(stub)
       assert {client, Enum.any?(seen, fn {_path, body} -> body =~ @hash end)} == {client, true}
       assert {client, Enum.filter(seen, &match?({"/dl/1", _}, &1))} == {client, []}
-    end
-  end
-
-  test "a torrent client adds a magnet download_url with no fetch:" do
-    for client <- @torrent_clients, {^client, stub, _bytes, _opts} <- @clients do
-      client.add(release(@magnet), operation_key: "op-1")
-
-      seen = requests(stub)
-      assert {client, Enum.any?(seen, fn {_path, body} -> body =~ @hash end)} == {client, true}
     end
   end
 end

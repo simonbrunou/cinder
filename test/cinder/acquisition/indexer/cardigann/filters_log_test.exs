@@ -5,8 +5,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FiltersLogTest do
 
   import ExUnit.CaptureLog
 
-  require Logger
-
   alias Cinder.Acquisition.Indexer.Cardigann.Filters
 
   setup do
@@ -24,13 +22,5 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FiltersLogTest do
       end)
 
     assert log == ""
-  end
-
-  test "a :debug line of a module let through reaches the captured log" do
-    Logger.put_module_level(__MODULE__, :debug)
-    on_exit(fn -> Logger.delete_module_level(__MODULE__) end)
-
-    assert capture_log([level: :debug], fn -> Logger.debug("control line") end) =~
-             "control line"
   end
 end

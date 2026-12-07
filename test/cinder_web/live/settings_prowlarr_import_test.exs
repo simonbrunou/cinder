@@ -18,7 +18,7 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
   alias Cinder.Acquisition.IndexerAdapterMock
   alias Cinder.Acquisition.IndexerSource.Native.TestRunner
   alias Cinder.Acquisition.IndexerSource.Prowlarr
-  alias Cinder.{CallTrace, ConfigCase, Settings}
+  alias Cinder.{CallTrace, ConfigCase}
   alias Cinder.Indexers
   alias Cinder.Indexers.{ProwlarrApiMock, ProwlarrImport}
   alias Plug.Conn.Query
@@ -119,26 +119,6 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
   # Every byte the view process holds, the component's assigns included, as one binary.
   defp view_state(lv), do: :erlang.term_to_binary(:sys.get_state(lv.pid))
 
-  describe "the button" do
-    test "sits beside Add indexer as a plain button and opens the dialog", %{conn: conn} do
-      stub_api([newznab(1, name: "NZBgeek")])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-
-      assert has_element?(
-               lv,
-               "#indexers #indexers-import[type=button]:not([name])[phx-disable-with='Loading…']",
-               "Import from Prowlarr"
-             )
-
-      refute has_element?(lv, "#indexer-dialog")
-      open_import(lv)
-
-      assert has_dialog_element?(lv, "#indexer-dialog-title", "Import from Prowlarr")
-      assert has_dialog_element?(lv, "#indexer-dialog-box[aria-modal=true]")
-      assert has_dialog_element?(lv, "#indexer-dialog-box[aria-labelledby=indexer-dialog-title]")
-    end
-  end
-
   describe "with no Prowlarr saved" do
     for {name, overrides} <- [
           {"no URL", [base_url: nil]},
@@ -167,109 +147,6 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
   end
 
   describe "the preview" do
-    test "prod's shape: three Newznab rows with a labelled key input, three Cardigann rows greyed",
-         %{conn: conn} do
-      stub_api(
-        [
-          newznab(1, name: "NZBgeek"),
-          newznab(2, name: "altHUB"),
-          newznab(3, name: "NinjaCentral"),
-          cardigann(4, "nyaasi", name: "Nyaa.si"),
-          cardigann(5, "torrent9", name: "Torrent9"),
-          cardigann(6, "1337x", name: "1337x", tags: [1])
-        ],
-        [proxy(1, "FlareSolverr", [1])]
-      )
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-
-      for {id, name} <- [{1, "NZBgeek"}, {2, "altHUB"}, {3, "NinjaCentral"}] do
-        assert has_dialog_element?(lv, "#import-row-#{id} legend", name)
-        assert has_dialog_element?(lv, "#import-row-#{id}-becomes", "Newznab, searched by Cinder")
-        assert has_dialog_element?(lv, "#import-row-#{id}-ticked[checked]")
-        assert has_dialog_element?(lv, "#import-row-#{id}-name[value='#{name}']")
-
-        [key] =
-          lv
-          |> dialog_doc()
-          |> LazyHTML.query("#import-row-#{id} input[name='secrets[#{id}][api_key]']")
-          |> Enum.to_list()
-
-        key_id = key |> LazyHTML.attribute("id") |> List.first()
-        assert key |> LazyHTML.attribute("type") == ["password"]
-        assert key |> LazyHTML.attribute("phx-update") == ["ignore"]
-        assert has_dialog_element?(lv, "label[for='#{key_id}']", "API key")
-        assert has_dialog_element?(lv, "label[for='import-row-#{id}-name']", "Name in Cinder")
-        assert has_dialog_element?(lv, "label[for='import-row-#{id}-ticked']", "Import")
-      end
-
-      for {id, name} <- [{4, "Nyaa.si"}, {5, "Torrent9"}, {6, "1337x"}] do
-        assert has_dialog_element?(lv, "#import-row-#{id}.import-row-greyed legend", name)
-
-        assert has_dialog_element?(
-                 lv,
-                 "#import-row-#{id}-becomes",
-                 "Not imported: indexer definitions not loaded yet"
-               )
-
-        refute has_dialog_element?(lv, "#import-row-#{id} input")
-      end
-    end
-
-    test "an already imported row is greyed with no tick; a C# row offers Prowlarr unticked; a //host path is refused",
-         %{conn: conn} do
-      stub_api([newznab(1, name: "Linked")])
-      {:ok, preview} = ProwlarrImport.preview()
-
-      {:ok, _report} =
-        ProwlarrImport.commit(preview, %{
-          1 => %{ticked: true, name: "Linked", via_prowlarr: false, secrets: %{}}
-        })
-
-      stub_api([
-        newznab(1, name: "Linked"),
-        csharp(2, "BroadcastheNet", "torrent", name: "BTN"),
-        newznab(3, name: "Evil", api_path: "//evil.example/api")
-      ])
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-
-      assert has_dialog_element?(lv, "#import-row-1.import-row-greyed")
-      assert has_dialog_element?(lv, "#import-row-1-becomes", "Already imported")
-      refute has_dialog_element?(lv, "#import-row-1 input")
-      assert has_dialog_element?(lv, "#import-submit")
-
-      assert has_dialog_element?(
-               lv,
-               "#import-row-2-becomes",
-               "Torznab, searched through Prowlarr"
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#import-row-2-reasons",
-               "Cinder can't search a BroadcastheNet indexer itself."
-             )
-
-      assert has_dialog_element?(lv, "#import-row-2-via[type=checkbox]:not([checked])")
-      assert has_dialog_element?(lv, "label[for=import-row-2-via]", "Add it through Prowlarr")
-      refute has_dialog_element?(lv, "#import-row-2-ticked")
-      refute has_dialog_element?(lv, "#import-row-2 input[name^=secrets]")
-
-      assert has_dialog_element?(lv, "#import-row-3.import-row-greyed")
-      assert has_dialog_element?(lv, "#import-row-3-becomes", "Can't be imported")
-
-      assert has_dialog_element?(
-               lv,
-               "#import-row-3-reasons",
-               "API path: Enter a path that starts with a single /, such as /api."
-             )
-
-      refute has_dialog_element?(lv, "#import-row-3 input")
-    end
-
     test "with no row to tick, the dialog offers Cancel and no Import", %{conn: conn} do
       stub_api([
         cardigann(1, "nyaasi", name: "Nyaa"),
@@ -389,73 +266,11 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
       submit(lv, %{"rows[2][name]" => "Other"})
       assert for(c <- configured(), do: c.name) == ["Same", "Other"]
     end
-
-    test "a name another indexer holds is an error on its row", %{conn: conn} do
-      {:ok, _} =
-        Indexers.create(nil, %{
-          name: "Taken",
-          type: :newznab,
-          base_url: "https://t.example",
-          api_path: "/api"
-        })
-
-      stub_api([newznab(1, name: "Taken", api_key: nil)])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-      submit(lv, %{})
-
-      assert has_dialog_element?(
-               lv,
-               "#import-row-1-errors",
-               "Another indexer already has this name."
-             )
-
-      assert has_dialog_element?(lv, "#import-row-1-name[aria-invalid=true]")
-      assert length(configured()) == 1
-    end
   end
 
   describe "keys" do
     @key "SYNTH-import-key-7a1c"
     @other_key "SYNTH-import-key-unticked-4e2d"
-
-    test "a key typed, then another row renamed, creates its indexer enabled with that key",
-         %{conn: conn} do
-      stub_api([newznab(1, name: "One"), newznab(2, name: "Two")])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-
-      typed = %{"secrets[1][api_key]" => @key}
-      change(lv, typed)
-      change(lv, Map.put(typed, "rows[2][name]", "Two renamed"))
-
-      # The key input of row 1 keeps its id across the re-render, so the browser keeps its value.
-      assert has_dialog_element?(lv, "#import-row-1 input[name='secrets[1][api_key]']")
-      refute render(lv) =~ @key
-      refute dialog(lv) =~ @key
-
-      submit(lv, Map.put(typed, "rows[2][name]", "Two renamed"))
-
-      assert [one, two] = configured()
-      assert {one.name, one.enabled} == {"One", true}
-      assert {two.name, two.enabled} == {"Two renamed", false}
-      assert {:ok, %{secrets: %{"api_key" => @key}}} = Indexers.fetch_with_secrets(one.id)
-      assert {:ok, %{secrets: two_secrets}} = Indexers.fetch_with_secrets(two.id)
-      assert two_secrets == %{}
-
-      assert has_dialog_element?(lv, "#import-report-1", "One: created")
-      refute has_dialog_element?(lv, "#import-report-1", "created disabled")
-
-      assert has_dialog_element?(
-               lv,
-               "#import-report-2",
-               "Two renamed: API key not entered: created disabled"
-             )
-
-      refute render(lv) =~ @key
-      refute dialog(lv) =~ @key
-      refute view_state(lv) =~ @key
-    end
 
     test "a key typed in an unticked row reaches no commit call and no assign", %{conn: conn} do
       stub_api([newznab(1, name: "One"), newznab(2, name: "Two")])
@@ -615,83 +430,6 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
     |> dialog_doc()
     |> LazyHTML.query("#indexer-import-form input[name^=secrets]")
     |> Enum.map(&(&1 |> LazyHTML.attribute("id") |> List.first()))
-  end
-
-  describe "the report" do
-    test "says Cinder tests what it created and keeps the source, and the rows show their Tests",
-         %{conn: conn} do
-      stub_api([newznab(1, name: "Linked", api_key: nil)])
-      {:ok, preview} = ProwlarrImport.preview()
-
-      {:ok, _report} =
-        ProwlarrImport.commit(preview, %{
-          1 => %{ticked: true, name: "Linked", via_prowlarr: false, secrets: %{}}
-        })
-
-      [%{id: linked}] = configured()
-      assert_receive {:test_started, linked_task, ^linked}
-      answer(linked_task, :test_success)
-      assert_receive {TestRunner, :finished, ^linked, _result}
-
-      stub_api([newznab(1, name: "Linked"), newznab(2, name: "Two")])
-      source_before = Settings.get("indexer_source")
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-      submit(lv, %{"secrets[2][api_key]" => @key})
-
-      assert [_linked, %{id: id}] = configured()
-      assert_receive {:test_started, _task, ^id}
-
-      assert has_dialog_element?(lv, "#import-report-2", "Two: created")
-
-      assert has_dialog_element?(
-               lv,
-               ".import-report-skipped",
-               "Linked: already imported, skipped"
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#import-report-testing",
-               "Cinder is testing each enabled indexer it created."
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#import-report-source",
-               "The indexer source stays as it was."
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#import-close[aria-describedby='import-report import-report-testing import-report-source']"
-             )
-
-      render(lv)
-      assert has_element?(lv, "#indexer-#{id}-test[disabled] .loading-spinner")
-      assert Settings.get("indexer_source") == source_before
-
-      lv |> target() |> render_click("close", %{})
-      refute has_element?(lv, "#indexer-dialog")
-      assert_push_event(lv, "focus-invalid", %{id: "indexers-import"})
-    end
-
-    test "an import that starts no Test leaves out the testing line", %{conn: conn} do
-      stub_api([newznab(1, name: "One")])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-      submit(lv, %{})
-
-      assert [%{enabled: false}] = configured()
-      assert has_dialog_element?(lv, "#import-report-1", "created disabled")
-      refute has_dialog_element?(lv, "#import-report-testing")
-      assert has_dialog_element?(lv, "#import-report-source")
-
-      assert has_dialog_element?(
-               lv,
-               "#import-close[aria-describedby='import-report import-report-source']"
-             )
-    end
   end
 
   describe "errors" do

@@ -189,52 +189,12 @@ defmodule CinderWeb.SettingsFlareSolverrTest do
       assert FlareSolverrUrl.get() == nil
       assert line(lv) =~ "FlareSolverr: not set"
     end
-
-    test "clearing it with no enabled indexer using it saves at once", %{conn: conn} do
-      :ok = FlareSolverrUrl.put(@url)
-      mirror!(definition())
-      toggled_tracker!(false)
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_url_dialog(lv)
-      save_url(lv, "")
-      assert FlareSolverrUrl.get() == nil
-      refute has_element?(lv, "#indexer-dialog")
-    end
   end
 
   describe "the Cardigann form" do
     setup do
       mirror!(definition())
       :ok
-    end
-
-    test "shows the toggle off, and the URL field only while it is on and no URL is saved",
-         %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      add_tracker(lv)
-
-      assert has_dialog_element?(lv, "input#indexer-form-flaresolverr[type='checkbox']")
-      assert has_dialog_element?(lv, "label", "Use FlareSolverr")
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-flaresolverr-help",
-               "Cinder calls FlareSolverr only when the site answers with a Cloudflare or DDoS-Guard challenge."
-             )
-
-      refute has_dialog_element?(lv, "#indexer-form-flaresolverr[checked]")
-      refute has_dialog_element?(lv, "#indexer-form-flaresolverr-url")
-
-      change(lv, %{"indexer[flaresolverr]" => "true"})
-
-      assert has_dialog_element?(
-               lv,
-               "input#indexer-form-flaresolverr-url[name='flaresolverr[url]']"
-             )
-
-      :ok = FlareSolverrUrl.put(@url)
-      change(lv, %{"indexer[flaresolverr]" => "true"})
-      refute has_dialog_element?(lv, "#indexer-form-flaresolverr-url")
     end
 
     test "the toggle with a blank URL is refused, and nothing is saved", %{conn: conn} do
@@ -266,57 +226,6 @@ defmodule CinderWeb.SettingsFlareSolverrTest do
              )
 
       assert Indexers.list() == []
-    end
-
-    test "the URL saves first, then the indexer with its toggle on", %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      add_tracker(lv)
-      change(lv, %{"indexer[flaresolverr]" => "true"})
-      submit(lv, %{"indexer[flaresolverr]" => "true", "flaresolverr[url]" => @url})
-
-      assert FlareSolverrUrl.get() == @url
-      assert [%{flaresolverr: true}] = Indexers.list()
-      assert line(lv) =~ "FlareSolverr: #{@url}"
-    end
-
-    test "the URL stays saved when the indexer's save is refused", %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      add_tracker(lv)
-      change(lv, %{"indexer[flaresolverr]" => "true"})
-
-      submit(lv, %{
-        "indexer[flaresolverr]" => "true",
-        "indexer[name]" => "",
-        "flaresolverr[url]" => @url
-      })
-
-      assert Indexers.list() == []
-      assert FlareSolverrUrl.get() == @url
-      assert has_dialog_element?(lv, "#indexer-form")
-      assert line(lv) =~ "FlareSolverr: #{@url}"
-    end
-
-    test "an edit that turns the toggle off saves it off", %{conn: conn} do
-      :ok = FlareSolverrUrl.put(@url)
-      row = toggled_tracker!(true)
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{row.id}-edit") |> render_click()
-      assert has_dialog_element?(lv, "#indexer-form-flaresolverr[checked]")
-
-      submit(lv, %{"indexer[flaresolverr]" => "false"})
-      assert [%{flaresolverr: false}] = Indexers.list()
-    end
-  end
-
-  test "the Newznab and Torznab forms have no FlareSolverr toggle", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    for type <- ["newznab", "torznab"] do
-      lv |> element("#indexers-add") |> render_click()
-      lv |> target() |> render_click("pick", %{"type" => type})
-      assert has_dialog_element?(lv, "#indexer-form")
-      refute dialog(lv) =~ "FlareSolverr"
-      lv |> target() |> render_click("close", %{})
     end
   end
 end

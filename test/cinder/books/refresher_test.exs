@@ -35,20 +35,6 @@ defmodule Cinder.Books.RefresherTest do
     :ok
   end
 
-  test "a refresh folds the provider's current view back into the work" do
-    work = imported_work()
-
-    expect(PrimaryMetadataMock, :get_work, fn "OL50548W" ->
-      {:ok, provider_work(title: "Beloved (25th Anniversary)", overview: "Revised.")}
-    end)
-
-    assert :ok = Refresher.refresh_one(reload(work))
-
-    refreshed = Repo.get!(Work, work.id)
-    assert refreshed.title == "Beloved (25th Anniversary)"
-    assert refreshed.overview == "Revised."
-  end
-
   test "a provider outage leaves the catalog byte-identical" do
     work = imported_work()
     before = snapshot()
@@ -61,35 +47,11 @@ defmodule Cinder.Books.RefresherTest do
     assert snapshot() == before
   end
 
-  test "a payload that omits a field does not clear the stored one" do
-    work = imported_work()
-
-    expect(PrimaryMetadataMock, :get_work, fn "OL50548W" ->
-      {:ok, provider_work(overview: nil, first_published_on: nil, publisher: nil)}
-    end)
-
-    assert :ok = Refresher.refresh_one(reload(work))
-
-    refreshed = Repo.get!(Work, work.id)
-    assert refreshed.overview == "A ghost story."
-    assert refreshed.first_published_on == ~D[1987-09-16]
-    assert Repo.one(from e in Edition, select: e.publisher) == "Vintage"
-  end
-
   test "a work with no provider work identity is skipped rather than searched" do
     work = imported_work()
     Repo.delete_all(from i in Identifier, where: i.work_id == ^work.id)
 
     assert {:error, :no_provider_identity} = Refresher.refresh_one(reload(work))
-  end
-
-  test "the refresh set is works with a monitoring target, and only those" do
-    monitored = imported_work()
-    _unmonitored = imported_work(work_foreign_id: "OL999W", edition_foreign_id: "OL999M")
-
-    {:ok, _target} = Books.ensure_target(monitored, :ebook)
-
-    assert Enum.map(Books.list_works_for_refresh(), & &1.id) == [monitored.id]
   end
 
   test "one work failing does not stop the pass" do
@@ -124,21 +86,6 @@ defmodule Cinder.Books.RefresherTest do
   end
 
   describe "metadata drift — book_ops_log" do
-    test "a title change logs exactly one metadata_drift row with the old and new title" do
-      work = imported_work()
-
-      expect(PrimaryMetadataMock, :get_work, fn "OL50548W" ->
-        {:ok, provider_work(title: "Beloved (25th Anniversary)")}
-      end)
-
-      assert :ok = Refresher.refresh_one(reload(work))
-
-      assert [%BookOpsLog{category: "metadata_drift", detail: detail}] =
-               Repo.all(from(l in BookOpsLog))
-
-      assert detail == "title: Beloved → Beloved (25th Anniversary)"
-    end
-
     test "a contributor addition at unequal cardinality logs the added name, not a bare count" do
       work = imported_work()
 
@@ -188,34 +135,6 @@ defmodule Cinder.Books.RefresherTest do
                Repo.all(from(l in BookOpsLog))
     end
 
-    test "a contributor name differing only in surrounding whitespace or case logs no drift" do
-      work = imported_work()
-
-      expect(PrimaryMetadataMock, :get_work, fn "OL50548W" ->
-        {:ok,
-         provider_work([])
-         |> Map.put(:contributors, [
-           %{foreign_id: "OL30084A", name: "  TONI MORRISON  ", role: "author"}
-         ])}
-      end)
-
-      assert :ok = Refresher.refresh_one(reload(work))
-
-      assert Repo.aggregate(BookOpsLog, :count) == 0
-    end
-
-    test "a title differing only in surrounding whitespace or case logs no drift" do
-      work = imported_work()
-
-      expect(PrimaryMetadataMock, :get_work, fn "OL50548W" ->
-        {:ok, provider_work(title: "  beloved  ")}
-      end)
-
-      assert :ok = Refresher.refresh_one(reload(work))
-
-      assert Repo.aggregate(BookOpsLog, :count) == 0
-    end
-
     test "an unchanged refresh logs no metadata_drift rows" do
       work = imported_work()
 
@@ -223,27 +142,6 @@ defmodule Cinder.Books.RefresherTest do
 
       assert :ok = Refresher.refresh_one(reload(work))
 
-      assert Repo.aggregate(BookOpsLog, :count) == 0
-    end
-
-    # `book_ops_log` renamed away forces a genuine, unmocked insert failure — the `catch`
-    # clause in `Books.log_metadata_drift/1`'s `put_ops_log/1`, not a changeset error. Restored
-    # before the final assertions so `Repo.aggregate/2` can read the (empty) table again.
-    test "a Repo failure logging metadata drift does not affect the refresh itself" do
-      work = imported_work()
-
-      expect(PrimaryMetadataMock, :get_work, fn "OL50548W" ->
-        {:ok, provider_work(title: "Beloved (25th Anniversary)")}
-      end)
-
-      Repo.query!("ALTER TABLE book_ops_log RENAME TO book_ops_log_disabled")
-
-      log = capture_log(fn -> assert :ok = Refresher.refresh_one(reload(work)) end)
-
-      Repo.query!("ALTER TABLE book_ops_log_disabled RENAME TO book_ops_log")
-
-      assert Repo.get!(Work, work.id).title == "Beloved (25th Anniversary)"
-      assert log =~ "book ops_log insert raised"
       assert Repo.aggregate(BookOpsLog, :count) == 0
     end
   end

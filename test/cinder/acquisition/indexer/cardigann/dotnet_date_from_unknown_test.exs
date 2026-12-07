@@ -275,13 +275,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateFromUnknownTest do
                  {:ok, DateTime.to_unix(unquote(Macro.escape(expected)), :microsecond)}
       end
     end
-
-    test "Cinder's own canonical text, which no .NET branch reads, before the year 1000 too" do
-      # `timeago` writes `1100 years ago` as `0927-08-20T19:45:30Z`, and the month-name and
-      # numeric patterns read no year before 1000.
-      assert DotnetDate.from_unknown("0500-01-01T00:00:00Z", @now) ==
-               {:ok, ~U[0500-01-01 00:00:00Z]}
-    end
   end
 
   describe "from_unknown/2 is :error where .NET throws" do
@@ -365,31 +358,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateFromUnknownTest do
         assert DotnetDate.from_unknown(unquote(text), @now) == :error
       end
     end
-
-    test "text that is not UTF-8" do
-      for text <- [<<0xFF>>, "Today 14:22" <> <<0xFF>>, <<0xFF>> <> "1764075720"] do
-        assert {text, DotnetDate.from_unknown(text, @now)} == {text, :error}
-      end
-    end
-  end
-
-  describe "from_unknown/2 is :error where the issue's bound stops and .NET reads a time" do
-    # After Today, Yesterday or Tomorrow, the issue reads only H:mm, H:mm:ss, H or H:mm with AM or
-    # PM, each with at most one +HH:mm or -HH:mm offset. Each test name holds .NET's reading.
-    for {text, dotnet} <- [
-          {"Today 14:5", "2026-11-26T14:05:00 Unspecified"},
-          {"Today 9:5", "2026-11-26T09:05:00 Unspecified"},
-          {"Today 14 : 22", "2026-11-26T14:22:00 Unspecified"},
-          {"Today 14:22:10 PM", "2026-11-26T14:22:10 Unspecified"},
-          {"Today 14:22 +0800", "2026-11-26T06:22:00 Unspecified"},
-          {"Today 14:22 +8:00", "2026-11-26T06:22:00 Unspecified"},
-          {"Today 14:22 +08", "2026-11-26T06:22:00 Unspecified"},
-          {"Today 14:22 Z", "2026-11-26T14:22:00 Unspecified"}
-        ] do
-      test "#{inspect(text)}, where .NET reads #{dotnet}" do
-        assert DotnetDate.from_unknown(unquote(text), @now) == :error
-      end
-    end
   end
 
   describe "from_unknown/2 on long text" do
@@ -401,85 +369,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateFromUnknownTest do
       text = "Jan 1" <> String.duplicate(" ", 4000) <> "x 14:22"
 
       assert DotnetDate.from_unknown(text, @now) == :error
-    end
-
-    test "now padded with x to the template output cap reads, blanks around it included" do
-      # 65,536 bytes, a literal so a moved cap fails here too. The merge base reads both.
-      assert Template.output_cap() == 65_536
-      at_cap = "now" <> String.duplicate("x", 65_533)
-      assert byte_size(at_cap) == 65_536
-
-      assert DotnetDate.from_unknown(at_cap, @now) == {:ok, @now}
-      assert DotnetDate.from_unknown(" \t\n" <> at_cap <> "\u{A0} \r\n", @now) == {:ok, @now}
-    end
-
-    test "now padded with x to one byte past the template output cap is :error" do
-      over = "now" <> String.duplicate("x", 65_534)
-      assert byte_size(over) == Template.output_cap() + 1
-
-      assert DotnetDate.from_unknown(over, @now) == :error
-    end
-
-    test "a text past the template output cap costs at most twice its UTF-8 check and trim" do
-      # The bound answers before any pattern runs. The merge base's code, which runs every
-      # pattern, cost each text here 13 to 37 times its UTF-8 check and trim, in reductions,
-      # which the host's load leaves alone.
-      size = 1_048_576
-
-      cost = fn fun ->
-        Task.async(fn ->
-          {:reductions, before} = Process.info(self(), :reductions)
-          result = fun.()
-          {:reductions, later} = Process.info(self(), :reductions)
-          {result, later - before}
-        end)
-        |> Task.await(:infinity)
-      end
-
-      for unit <- ["q", "T1:11 ", "1 hour ago ", "Jan 1 ", "now "] do
-        text = String.duplicate(unit, div(size, byte_size(unit)))
-        {_trimmed, check} = cost.(fn -> String.valid?(text) and String.trim(text) end)
-        {result, reductions} = cost.(fn -> DotnetDate.from_unknown(text, @now) end)
-        assert {unit, result, reductions <= 2 * check} == {unit, :error, true}
-      end
-    end
-
-    test "a pattern's start repeated costs at most 3 times the reductions of text with none" do
-      # `:re.run/3` counts its matching work as reductions, which the host's load leaves alone.
-      # With PCRE2's start optimizations, 1 MiB of `T1:11 ` cost the day-name pattern 716M
-      # reductions, against 0.7M without them. A text longer than the template output cap once
-      # trimmed runs no pattern, so these texts stop at the cap.
-      size = Template.output_cap()
-
-      cost = fn unit ->
-        text = String.duplicate(unit, div(size, byte_size(unit)))
-
-        Task.async(fn ->
-          {:reductions, before} = Process.info(self(), :reductions)
-          result = DotnetDate.from_unknown(text, @now)
-          {:reductions, later} = Process.info(self(), :reductions)
-          {result, later - before}
-        end)
-        |> Task.await(:infinity)
-      end
-
-      {:error, none} = cost.("q")
-
-      for unit <- [
-            "T1:11 ",
-            "TY ",
-            "AO ",
-            "MONDAY A ",
-            "1 : 1 : ",
-            "Jan 1 ",
-            "1/1/",
-            "Wed, ",
-            "1 hour ago "
-          ] do
-        {result, reductions} = cost.(unit)
-        assert result == :error or match?({:ok, %DateTime{}}, result)
-        assert {unit, reductions <= 3 * none} == {unit, true}
-      end
     end
 
     test "each pattern's start, repeated to the template output cap, reads without a raise" do

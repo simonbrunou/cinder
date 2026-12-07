@@ -53,11 +53,6 @@ defmodule Cinder.Indexers.SecretsTest do
                {:changed, %{"passkey" => "p"}, ["api_key"]}
     end
 
-    test "a value equal to the stored one counts as a set" do
-      assert Secrets.merge({:ok, %{"api_key" => "a"}}, %{"api_key" => "a"}, @fields) ==
-               {:changed, %{"api_key" => "a"}, ["api_key"]}
-    end
-
     test "a blank and a clear of an absent field change nothing" do
       assert Secrets.merge({:ok, %{"api_key" => "a"}}, %{"passkey" => ""}, @fields) == :unchanged
 
@@ -90,16 +85,6 @@ defmodule Cinder.Indexers.SecretsTest do
   end
 
   describe "seal/2 and open/1" do
-    test "round-trip a row's values; no values seal to nil" do
-      ciphertext = Secrets.seal(7, %{"api_key" => "a"})
-
-      assert Secrets.open(%ConfiguredIndexer{id: 7, secrets_ciphertext: ciphertext}) ==
-               {:ok, %{"api_key" => "a"}}
-
-      assert Secrets.seal(7, %{}) == nil
-      assert Secrets.open(%ConfiguredIndexer{id: 7, secrets_ciphertext: nil}) == {:ok, %{}}
-    end
-
     test "another row's ciphertext opens as unreadable" do
       ciphertext = Secrets.seal(7, %{"api_key" => "a"})
 

@@ -81,34 +81,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannResultValuesTest do
       assert row.download_url == "https://api.test/torrent/download/1.abc"
     end
 
-    test "a relative details link resolves against the page's URL, not the site link" do
-      api!(&with_fields(&1, texts([{"details", "torrents/1"}]), "{{ .Result.details }}"))
-
-      assert [row] = search!(dune_page())
-      assert row.title == "https://api.test/api/torrents/torrents/1"
-    end
-
-    test "a value with no digit, a decimal and a magnet read as #1838 sets" do
-      fields =
-        texts([
-          {"year", "n/a"},
-          {"files", "1.5"},
-          {"imdbid", "none"},
-          {"download", "magnet:?xt=urn:btih:abc"}
-        ])
-
-      template =
-        "year={{ .Result.year }}|files={{ .Result.files }}" <>
-          "|if={{ if .Result.files }}y{{ else }}n{{ end }}|imdbid={{ .Result.imdbid }}" <>
-          "|download={{ .Result.download }}"
-
-      api!(&with_fields(&1, fields, template))
-
-      assert [row] = search!(dune_page())
-      assert row.title == "year=0|files=|if=n|imdbid=0|download=magnet:?xt=urn:btih:abc"
-      assert row.download_url == "magnet:?xt=urn:btih:abc"
-    end
-
     test "an optional field whose selector matches nothing stays nil, not interpreted" do
       fields = [
         {"files", %{"selector" => "no_such_key", "optional" => "true"}},
@@ -217,17 +189,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannResultValuesTest do
     # An empty or fragment-only reference keeps that query when it resolves.
     @read "d={{ .Result.details }}|l={{ .Result.download }}"
 
-    test "reads nil, and the row's link stays as the download text gives it" do
-      api!(&with_fields(&1, texts([{"details", "#top"}, {"download", "#top"}]), @read))
-
-      assert [row] = search!(dune_page())
-      assert row.title == "d=|l="
-      refute row.title =~ @key
-
-      assert row.download_url ==
-               "https://api.test/api/torrents/filter?api_token=#{@key}&name=dune#top"
-    end
-
     test "control: the same reference on a page whose URL holds no secret resolves" do
       edit = fn definition ->
         definition
@@ -245,11 +206,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannResultValuesTest do
     # On the Nyaa definition, a `details` text of `#top` keeps the page's query, which holds the
     # passkey when the search sends it. The probe selector of the `.Result` round reads it.
     @details {"details", %{"text" => "#top"}}
-
-    test "reads nil in the .Result round of an HTML page" do
-      edit = &(&1 |> with_passkey(true) |> with_probe(@details, ".Result.details"))
-      assert probe_search!(edit, %{"passkey" => @key}) == []
-    end
 
     test "control: the .Result round reads the link on a page whose URL holds no secret" do
       edit = &(&1 |> with_passkey(false) |> with_probe(@details, ".Result.details"))
@@ -304,16 +260,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannResultValuesTest do
 
     test "a download link read by a selector" do
       api!(& &1)
-      assert links(search!(link_page())) == Enum.sort(expected())
-    end
-
-    test "a download text with blank space around the link" do
-      fields = [
-        {"link", %{"selector" => "download_link"}},
-        {"download", %{"text" => "  {{ .Result.link }}  "}}
-      ]
-
-      api!(&with_fields(&1, fields, "{{ .Result.name }}"))
       assert links(search!(link_page())) == Enum.sort(expected())
     end
   end

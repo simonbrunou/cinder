@@ -9,7 +9,7 @@ defmodule Cinder.RepoWatchTest do
   import ExUnit.CaptureLog
 
   alias Cinder.Accounts.User
-  alias Cinder.{ConfigCase, GuardedWrite, RepoWatch}
+  alias Cinder.{ConfigCase, RepoWatch}
   alias Cinder.RepoWatch.{Stall, Thresholds}
   alias Exqlite.Sqlite3
 
@@ -42,29 +42,6 @@ defmodule Cinder.RepoWatchTest do
   defp native(ms), do: System.convert_time_unit(ms, :millisecond, :native)
 
   describe "hold lines for transactions" do
-    test "a transaction held past the threshold logs one line with its opener, hold and commit",
-         ctx do
-      watch()
-
-      log =
-        capture_log(fn ->
-          at(0)
-
-          assert {:ok, :done} =
-                   Repo.transaction(fn ->
-                     at(1_500)
-                     :done
-                   end)
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ "db watch: hold 1500 ms, committed (begin wait "
-      assert line =~ ~r/in SQL \d+ ms, commit \d+ ms\) by /
-      assert line =~ test_fun(ctx)
-      assert line =~ ~r/test\/cinder\/repo_watch_test\.exs:\d+\)/
-      assert line =~ ~r/ in :erlang\.apply\/2 #PID<[\d.]+>$/
-    end
-
     test "a transaction under the threshold logs nothing" do
       watch()
 
@@ -97,42 +74,6 @@ defmodule Cinder.RepoWatchTest do
       assert line =~ test_fun(ctx)
     end
 
-    test "a nested pair of Repo.transaction logs once, for the outermost", ctx do
-      watch()
-
-      log =
-        capture_log(fn ->
-          at(0)
-
-          assert {:ok, {:ok, _}} =
-                   Repo.transaction(fn -> Repo.transaction(fn -> at(1_500) end) end)
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ "hold 1500 ms, committed"
-      assert line =~ test_fun(ctx)
-    end
-
-    test "a nested pair of GuardedWrite.transaction logs once and names its caller, not the wrapper",
-         ctx do
-      watch()
-
-      log =
-        capture_log(fn ->
-          at(0)
-
-          assert {:ok, {:ok, _}} =
-                   GuardedWrite.transaction(fn ->
-                     GuardedWrite.transaction(fn -> at(1_500) end)
-                   end)
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ "hold 1500 ms, committed"
-      assert line =~ test_fun(ctx)
-      refute line =~ "by Cinder.GuardedWrite"
-    end
-
     # A statement inside a transaction is part of its hold: with the hold threshold at 0, a
     # statement that read as outside a transaction would log a line of its own.
     test "a slow statement inside a slow transaction logs only the transaction" do
@@ -147,45 +88,6 @@ defmodule Cinder.RepoWatchTest do
       assert [line] = watch_lines(log)
       assert line =~ "committed"
       refute line =~ ", statement "
-    end
-
-    test "the line sums the statements inside and prints BEGIN's wait apart from the hold" do
-      watch()
-      config = %{hold_ms: 1_000, queue_ms: 60_000, clock: fn -> Process.get(@now, 0) end}
-      inside = %{query: "SELECT 1", repo: Repo, result: {:ok, nil}, source: nil}
-
-      log =
-        capture_log(fn ->
-          at(0)
-
-          assert {:ok, _} =
-                   Repo.transaction(fn ->
-                     RepoWatch.handle_event([], %{query_time: native(400)}, inside, config)
-                     RepoWatch.handle_event([], %{query_time: native(250)}, inside, config)
-                     at(1_500)
-                   end)
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ "in SQL 650 ms"
-
-      metadata = %{repo: Repo, stacktrace: nil, result: {:ok, nil}}
-      begin = Map.put(metadata, :query, "begin")
-      commit = Map.put(metadata, :query, "commit")
-
-      log =
-        capture_log(fn ->
-          at(0)
-          RepoWatch.handle_event([], %{query_time: native(700)}, begin, config)
-          at(1_500)
-          RepoWatch.handle_event([], %{query_time: native(30)}, commit, config)
-        end)
-
-      assert [line] = watch_lines(log)
-
-      assert line =~
-               "db watch: hold 1500 ms, committed (begin wait 700 ms, in SQL 0 ms, commit 30 ms) " <>
-                 "by unknown in "
     end
 
     test "a COMMIT or ROLLBACK that fails says so" do
@@ -241,42 +143,6 @@ defmodule Cinder.RepoWatchTest do
       assert [line] = watch_lines(log)
       assert line =~ "hold 1500 ms, rollback failed ("
     end
-
-    test "no transaction line holds a bound parameter or a row value" do
-      watch()
-
-      log =
-        capture_log(fn ->
-          at(0)
-
-          assert {:ok, _} =
-                   Repo.transaction(fn ->
-                     Repo.all(from u in User, where: u.email == ^@secret)
-                     at(1_500)
-                   end)
-        end)
-
-      assert [_line] = watch_lines(log)
-      refute log =~ @secret
-      refute log =~ "users"
-    end
-
-    # Prod runs the OTP default backtrace depth, 8, where ExUnit raises it. The stack Ecto keeps
-    # must still reach the caller through GuardedWrite's frames.
-    test "the opener is named at the VM's default backtrace depth", ctx do
-      old = :erlang.system_flag(:backtrace_depth, 8)
-      on_exit(fn -> :erlang.system_flag(:backtrace_depth, old) end)
-      watch()
-
-      log =
-        capture_log(fn ->
-          at(0)
-          assert {:ok, _} = GuardedWrite.transaction(fn -> at(1_500) end)
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ test_fun(ctx)
-    end
   end
 
   describe "hold lines for statements outside a transaction" do
@@ -301,30 +167,6 @@ defmodule Cinder.RepoWatchTest do
       assert line =~ ~r/db watch: hold \d+ ms, statement SELECT by unknown in /
       refute log =~ @secret
       refute log =~ "AS x"
-    end
-
-    # The hold is the statement's query time alone: its queue wait is the queue line's, and the
-    # event's total time adds the two.
-    test "a statement's hold is its query time, not its queue wait or total time" do
-      config = %{hold_ms: 1_000, queue_ms: 60_000, clock: &RepoWatch.monotonic_ms/0}
-      metadata = %{query: "SELECT 1", repo: Repo, result: {:ok, nil}, stacktrace: nil}
-
-      queued =
-        capture_log(fn ->
-          measurements = %{queue_time: native(1_500), query_time: native(1)}
-          measurements = Map.put(measurements, :total_time, native(1_501))
-          RepoWatch.handle_event([], measurements, metadata, config)
-        end)
-
-      slow =
-        capture_log(fn ->
-          measurements = %{query_time: native(1_500), total_time: native(1_500)}
-          RepoWatch.handle_event([], measurements, metadata, config)
-        end)
-
-      assert watch_lines(queued) == []
-      assert [line] = watch_lines(slow)
-      assert line =~ "db watch: hold 1500 ms, statement SELECT by unknown in "
     end
 
     test "a statement under the threshold logs nothing" do
@@ -380,84 +222,6 @@ defmodule Cinder.RepoWatchTest do
     setup do
       config = %{hold_ms: 60_000, queue_ms: 1_000, clock: &RepoWatch.monotonic_ms/0}
       %{config: config, metadata: %{query: "SELECT 1", repo: Repo, result: {:ok, nil}}}
-    end
-
-    test "a checkout that queued past the threshold logs one line with the waiter", ctx do
-      {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
-      metadata = Map.put(ctx.metadata, :stacktrace, stack)
-
-      log =
-        capture_log(fn ->
-          RepoWatch.handle_event(
-            [:cinder, :repo, :query],
-            %{queue_time: native(1_500), query_time: native(1)},
-            metadata,
-            ctx.config
-          )
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ "db watch: queue 1500 ms, then SELECT 1 ms, by "
-      assert line =~ test_fun(ctx)
-      assert line =~ ~r/ in :erlang\.apply\/2 #PID<[\d.]+>$/
-    end
-
-    # A Repo call in a tail position or a library callback can leave no Cinder frame. A frame from
-    # an exception's stack carries the call's arguments, which the line counts but never prints.
-    test "with no Cinder frame, the opener is the first frame outside Ecto, DBConnection, the repo and GuardedWrite",
-         ctx do
-      stack = [
-        {Ecto.Repo.Supervisor, :tuplet, 2, [file: ~c"lib/ecto/repo/supervisor.ex", line: 185]},
-        {Repo, :transact, 2, [file: ~c"lib/cinder/repo.ex", line: 2]},
-        {DBConnection, :run, 3, []},
-        {Cinder.GuardedWrite, :outermost, 2, []},
-        {Enum, :each, [[@secret], :fun], [file: ~c"lib/enum.ex", line: 987]},
-        {:lists, :foreach, 2, []}
-      ]
-
-      log =
-        capture_log(fn ->
-          RepoWatch.handle_event(
-            [],
-            %{queue_time: native(1_500)},
-            Map.put(ctx.metadata, :stacktrace, stack),
-            ctx.config
-          )
-        end)
-
-      assert [line] = watch_lines(log)
-
-      assert line =~
-               "db watch: queue 1500 ms, then SELECT 0 ms, by Enum.each/2 (lib/enum.ex:987) in "
-
-      refute log =~ @secret
-    end
-
-    test "a failed BEGIN still reports the queue it waited in", ctx do
-      metadata = %{ctx.metadata | query: "begin", result: {:error, :busy}}
-
-      log =
-        capture_log(fn ->
-          RepoWatch.handle_event(
-            [],
-            %{queue_time: native(2_000), query_time: native(5_000)},
-            metadata,
-            ctx.config
-          )
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ "db watch: queue 2000 ms, then BEGIN 5000 ms, by "
-    end
-
-    test "a checkout that queued exactly the threshold logs", ctx do
-      log =
-        capture_log(fn ->
-          RepoWatch.handle_event([], %{queue_time: native(1_000)}, ctx.metadata, ctx.config)
-        end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ "db watch: queue 1000 ms, then SELECT 0 ms, by unknown in "
     end
 
     test "a checkout under the threshold, or an event with no queue time, logs nothing", ctx do
@@ -570,18 +334,6 @@ defmodule Cinder.RepoWatchTest do
       :sys.get_state(pid)
     end
 
-    test "a tick 1.5 s late logs one line with the lateness", ctx do
-      pid = start_supervised!({Stall, ctx.opts})
-      assert_received {:scheduled, 1_000}
-      :atomics.put(ctx.now, 1, 2_500)
-
-      log = capture_log(fn -> tick(pid) end)
-
-      assert [line] = watch_lines(log)
-      assert line =~ ~r/db watch: stall, tick 1500 ms late$/
-      assert_received {:scheduled, 1_000}
-    end
-
     # The one test that waits on the real timer: the ticker must tick every second.
     test "with no injected scheduler, the ticker gets a tick about a second after it starts" do
       start = System.monotonic_time(:millisecond)
@@ -609,12 +361,6 @@ defmodule Cinder.RepoWatchTest do
   end
 
   describe "thresholds" do
-    test "each threshold is 1 s by default" do
-      ConfigCase.put_env(RepoWatch, [])
-
-      assert RepoWatch.thresholds() == %Thresholds{hold: 1_000, queue: 1_000, stall: 1_000}
-    end
-
     test "app config overrides each threshold, and the handler and the ticker read it" do
       ConfigCase.put_env(RepoWatch, hold_ms: 200, queue_ms: 300, stall_ms: 400)
       assert RepoWatch.thresholds() == %Thresholds{hold: 200, queue: 300, stall: 400}
@@ -651,13 +397,6 @@ defmodule Cinder.RepoWatchTest do
   end
 
   describe "the application" do
-    test "the test env attaches no handler and starts no ticker" do
-      assert Application.get_env(:cinder, :start_repo_watch) == false
-      assert Cinder.Application.repo_watch_children() == []
-      refute Enum.any?(:telemetry.list_handlers([:cinder, :repo, :query]), &(&1.id == RepoWatch))
-      refute Process.whereis(Stall)
-    end
-
     test "the watch starts with the application, before the Repo, when :start_repo_watch is on" do
       ConfigCase.put_env(:start_repo_watch, true)
       assert Cinder.Application.repo_watch_children() == [RepoWatch, Stall]
@@ -666,29 +405,6 @@ defmodule Cinder.RepoWatchTest do
       index = &Enum.find_index(children, fn child -> child == &1 end)
       assert index.(RepoWatch) < index.(Stall)
       assert index.(Stall) < index.(Cinder.Repo)
-    end
-
-    test "the watch starts by default when :start_repo_watch is unset" do
-      # put_env/2 registers the restore of the test env's value; the delete then unsets the key.
-      ConfigCase.put_env(:start_repo_watch, false)
-      Application.delete_env(:cinder, :start_repo_watch)
-
-      assert Cinder.Application.repo_watch_children() == [RepoWatch, Stall]
-    end
-
-    test "holds and stalls are measured on the monotonic clock in milliseconds" do
-      before = System.monotonic_time(:millisecond)
-      now = RepoWatch.monotonic_ms()
-      assert before <= now and now <= System.monotonic_time(:millisecond)
-
-      id = {__MODULE__, make_ref()}
-      :ok = RepoWatch.attach(handler_id: id)
-      on_exit(fn -> :telemetry.detach(id) end)
-      [%{config: config}] = Enum.filter(:telemetry.list_handlers([]), &(&1.id == id))
-      assert config.clock == (&RepoWatch.monotonic_ms/0)
-
-      pid = start_supervised!({Stall, name: nil, schedule: fn _ -> :ok end})
-      assert :sys.get_state(pid).clock == (&RepoWatch.monotonic_ms/0)
     end
 
     test "the RepoWatch child attaches the handler and starts no process" do

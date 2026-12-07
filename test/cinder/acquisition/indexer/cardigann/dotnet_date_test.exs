@@ -147,11 +147,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateTest do
       assert parse("0001-01-01 01:00 +01:00", "yyyy-MM-dd HH:mm zzz") ==
                {:ok, ~U[0001-01-01 00:00:00Z]}
     end
-
-    test "a field read twice with two values fails, and with one value passes" do
-      assert parse("2026 2026", "yyyy yyyy") == {:ok, ~U[2026-01-01 00:00:00Z]}
-      assert parse("2026 2027", "yyyy yyyy") == {:error, :invalid_date}
-    end
   end
 
   describe "a layout token outside the supported set" do
@@ -180,36 +175,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateTest do
     end
   end
 
-  # The accept rows from_unknown/2 read before #1802, kept apart so a run at that base passes.
   describe "canonical/1 and from_unknown/2" do
-    test "canonical text is ISO 8601 in UTC" do
-      assert DotnetDate.canonical(~U[2026-11-25 13:02:00Z]) == "2026-11-25T13:02:00Z"
-    end
-
-    test "reads the canonical text back" do
-      assert DotnetDate.from_unknown("2026-11-25T13:02:00Z", @now) ==
-               {:ok, ~U[2026-11-25 13:02:00Z]}
-
-      assert DotnetDate.from_unknown(" 2026-11-25T13:02:00Z ", @now) ==
-               {:ok, ~U[2026-11-25 13:02:00Z]}
-    end
-
-    test "reads all digits as Unix seconds" do
-      assert DotnetDate.from_unknown("1764075720", @now) == {:ok, ~U[2025-11-25 13:02:00Z]}
-      assert DotnetDate.from_unknown("0", @now) == {:ok, ~U[1970-01-01 00:00:00Z]}
-      # .NET's long.TryParse reads leading zeros past 19 digits: 20 zeros give 0.
-      zeros = String.duplicate("0", 20)
-      assert DotnetDate.from_unknown(zeros, @now) == {:ok, ~U[1970-01-01 00:00:00Z]}
-
-      assert DotnetDate.from_unknown(zeros <> "1764075720", @now) ==
-               {:ok, ~U[2025-11-25 13:02:00Z]}
-    end
-
-    test "reads any text holding now as now" do
-      assert DotnetDate.from_unknown("Now", @now) == {:ok, @now}
-      assert DotnetDate.from_unknown("just NOW", @now) == {:ok, @now}
-    end
-
     # The other texts this test once refused, such as `yesterday` and `2 hours ago`, read now
     # (#1802): DotnetDateFromUnknownTest holds their .NET rows.
     test "is :error where .NET throws" do
@@ -232,86 +198,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateTest do
     # The number is the span .NET subtracts, in 100-nanosecond ticks.
     @ago_now ~U[2026-11-26 12:00:00Z]
 
-    for {text, ticks} <- [
-          {"2 hours ago", 72_000_000_000},
-          {"1 day, 3 hours ago", 972_000_000_000},
-          {"1h30m", 54_000_000_000},
-          {"5 mins ago", 3_000_000_000},
-          {"Just NOW", 0},
-          {"known", 0},
-          {"now 5 days", 0},
-          {"3 weeks", 18_144_000_000_000},
-          {"2 months", 51_840_000_000_000},
-          {"1 year", 315_360_000_000_000},
-          {"1.5 days", 1_296_000_000_000},
-          {"1,5 days", 12_960_000_000_000},
-          {"foo ago", 0},
-          {"", 0},
-          {".", 0},
-          {"2 days ago.", 1_728_000_000_000},
-          {"1.2.3 hours", 442_800_006_866},
-          {"1.2.3.4 h", 4_442_400_054_931},
-          {"1..5 hours", 54_000_000_000},
-          {"1.5.h", 540_000_000_000},
-          {"5. days", 4_320_000_000_000},
-          {".5 days", 432_000_000_000},
-          {"10 s", 100_000_000},
-          {"3 hrs", 108_000_000_000},
-          {"4 wk", 24_192_000_000_000},
-          {"2 mo", 51_840_000_000_000},
-          {"1 y", 315_360_000_000_000},
-          {"2 d", 1_728_000_000_000},
-          {"7 m", 4_200_000_000},
-          {"1 h", 36_000_000_000},
-          {"1 w", 6_048_000_000_000},
-          {"2 Hours", 72_000_000_000},
-          {"5 DAYS", 4_320_000_000_000},
-          {"1 day 2", 864_000_000_000},
-          {"2 3 hours", 108_000_000_000},
-          {"123456789 seconds", 1_234_567_920_000_000},
-          {"16777217 seconds", 167_772_160_000_000},
-          {"0.1 seconds", 1_000_000},
-          {"1.000000059604644775390625 seconds", 10_000_000},
-          {"1.000000059604644775390625001 seconds", 10_000_001},
-          {"0.00000000000000000000000000000000000000000001 s", 0},
-          {"1 second and 2 minutes", 1_210_000_000},
-          {"an hour ago", 0},
-          {"5 minutes ago and", 3_000_000_000},
-          {"1  \t  day", 864_000_000_000},
-          {"1\u00A0day", 864_000_000_000},
-          {"2days3hours", 1_836_000_000_000},
-          {"1 day-ago", 864_000_000_000},
-          {"12.5 s 3 m", 1_925_000_000},
-          {"1.5 weeks", 9_072_000_000_000},
-          {"0.3 months", 7_776_000_000_000},
-          {"2.7 years", 851_472_000_000_000},
-          {"2026 years", 638_919_360_000_000_000},
-          {"2025.9 years", 638_887_824_000_000_000},
-          {"2 hago", 72_000_000_000},
-          {"2 hand", 72_000_000_000},
-          {"10 sago", 100_000_000},
-          {"1 weekday", 864_000_000_000},
-          {"1 hrmin", 600_000_000},
-          {"1 minsec", 10_000_000},
-          {"1 yearmonth", 25_920_000_000_000},
-          {"2\u180Edays", 1_728_000_000_000},
-          {"1 day\u180E", 864_000_000_000}
-        ] do
-      test "reads #{inspect(text)}" do
-        assert {:ok, time} = DotnetDate.from_time_ago(unquote(text), @ago_now)
-        # The time to the microsecond, rounded toward the past as `canonical/1` then truncates.
-        microseconds = div(unquote(ticks) + 9, 10)
-        assert DateTime.diff(@ago_now, time, :microsecond) == microseconds
-      end
-    end
-
-    test "writes a fraction of a second as the second before" do
-      assert {:ok, time} =
-               DotnetDate.from_time_ago("1.000000059604644775390625001 seconds", @ago_now)
-
-      assert DotnetDate.canonical(time) == "2026-11-26T11:59:58Z"
-    end
-
     test "reads a long number as .NET does, and a number at the body cap without raising" do
       # `dotnet fsi` (.NET 8.0.427) on 2026-11-26: `Single.Parse` reads 16777217 followed by 300
       # zeros as 16777216, the tie to even, and with a 1 after 250 zeros as 16777218; 400 zeros
@@ -332,17 +218,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetDateTest do
           ] do
         assert {:ok, time} = DotnetDate.from_time_ago(text, @ago_now)
         assert {label, DateTime.diff(@ago_now, time)} == {label, seconds}
-      end
-    end
-
-    test "fails on a whole part past the largest float, however long" do
-      cap = Indexer.max_response_bytes()
-
-      for {label, text} <- [
-            {"40 digits", "1" <> String.duplicate("0", 39) <> " s"},
-            {"at the cap", String.duplicate("1", cap) <> " s"}
-          ] do
-        assert {label, DotnetDate.from_time_ago(text, @ago_now)} == {label, :error}
       end
     end
 

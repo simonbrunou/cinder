@@ -23,9 +23,7 @@ defmodule Cinder.CodeHealth.SeriesIdentitySyncCallsTest do
   # The doc check reads each module's `Docs` chunk and fails on a public function with
   # `@doc false` or no doc, and on a module whose docs cannot be read.
   #
-  # Not async: `compile/1` sets global compiler options, and its restore, run while
-  # `RemoteTypesTest` compiled a fixture, left that fixture without debug info (#830,
-  # `test/code_health/compiler_options_test.exs`).
+  # Not async: `compile/1` sets global compiler options (#830).
   use Cinder.CodeHealthCase, async: false
 
   alias Cinder.Catalog.{MetadataRefresh, SceneNumbering, SeriesCatalog, SeriesIdentitySync}
@@ -284,8 +282,7 @@ defmodule Cinder.CodeHealth.SeriesIdentitySyncCallsTest do
     binary
   end
 
-  # The same options `RemoteTypesTest` sets. Both modules are not async, so no other compile
-  # runs while they are set.
+  # The module is not async, so no other compile runs while the options are set.
   defp compile(source) do
     previous = Code.compiler_options(debug_info: true, docs: true)
 

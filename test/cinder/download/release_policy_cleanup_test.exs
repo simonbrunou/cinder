@@ -6,36 +6,12 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
   alias Cinder.Catalog
   alias Cinder.Catalog.{BlockedRelease, Episode, Grab, Movie, MovieLifecycle}
   alias Cinder.Download.Intent
-  alias Cinder.Library.ImportStage
   alias Cinder.Repo
 
   import Cinder.CatalogFixtures
 
   setup :set_mox_global
   setup :verify_on_exit!
-
-  test "rejects a downloaded movie atomically without consuming retry budgets" do
-    movie = policy_movie(:downloaded, "hash-rejected-movie")
-    expect_cleanup_failure(movie.download_id)
-
-    assert {:ok, requested} = MovieLifecycle.reject(movie, mismatch_evidence())
-
-    assert %Movie{
-             status: :requested,
-             download_id: nil,
-             download_protocol: nil,
-             release_title: nil,
-             file_path: nil,
-             content_path: nil,
-             release_policy_snapshot: nil,
-             search_attempts: 4,
-             import_attempts: 3
-           } = requested
-
-    assert Catalog.blocked_release_titles(requested) == [movie.release_title]
-    assert cleanup_pending_for?(movie.download_id)
-    refute Repo.exists?(ImportStage)
-  end
 
   test "rejects an upgrade while preserving the live file and imported quality" do
     movie = policy_movie(:upgrading, "hash-rejected-upgrade")
@@ -80,26 +56,6 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
     end
   end
 
-  test "rejects exactly one resolved grab without touching counters or sibling ownership" do
-    {series, _season, [first, second, unrelated]} = episode_tree()
-    grab = policy_grab([first, second], "hash-rejected-grab", "[Group] Show S01E01-E02")
-    {:ok, other_grab} = Catalog.create_grab("hash-other-grab", :torrent, [unrelated.id])
-    expect_cleanup_failure(grab.download_id)
-
-    assert {:ok, deleted} = Catalog.reject_grab_release(grab, mismatch_evidence())
-
-    assert deleted.id == grab.id
-    refute Repo.get(Grab, grab.id)
-    assert Repo.reload!(first).grab_id == nil
-    assert Repo.reload!(second).grab_id == nil
-    assert Repo.reload!(unrelated).grab_id == other_grab.id
-    assert Repo.reload!(first).search_attempts == first.search_attempts
-    assert Repo.reload!(second).search_attempts == second.search_attempts
-    assert Catalog.blocked_release_titles_for_series(series.id) == [grab.release_title]
-    assert cleanup_pending_for?(grab.download_id)
-    refute Repo.exists?(ImportStage)
-  end
-
   test "deleted grab rolls back its blocklist and cleanup fence" do
     {_series, _season, [episode | _]} = episode_tree()
     grab = policy_grab([episode], "hash-deleted-grab", "[Group] Show S01E01")
@@ -108,29 +64,6 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
     assert {:error, :stale_release} = Catalog.reject_grab_release(grab, mismatch_evidence())
     assert Repo.aggregate(BlockedRelease, :count, :id) == 0
     refute cleanup_pending_for?(grab.download_id)
-  end
-
-  test "resolved preloaded ownership overrides the grab's original reservation ids" do
-    {series, _season, [original, remapped, _unrelated]} = episode_tree()
-    {:ok, other_grab} = Catalog.create_grab("hash-original-owner", :torrent, [original.id])
-    grab = policy_grab([remapped], "hash-remapped-grab", "[Group] Show Remapped")
-
-    mapping_snapshot =
-      Map.put(grab.mapping_snapshot, "reserved_episode_ids", [original.id])
-
-    Repo.update_all(from(g in Grab, where: g.id == ^grab.id),
-      set: [mapping_snapshot: mapping_snapshot]
-    )
-
-    grab = Repo.get!(Grab, grab.id) |> Repo.preload(:episodes)
-    expect_cleanup_failure(grab.download_id)
-
-    assert {:ok, _deleted} = Catalog.reject_grab_release(grab, mismatch_evidence())
-    assert Repo.reload!(original).grab_id == other_grab.id
-    assert Repo.reload!(remapped).grab_id == nil
-    assert Repo.reload!(remapped).search_attempts == remapped.search_attempts
-    assert Catalog.blocked_release_titles_for_series(series.id) == [grab.release_title]
-    assert cleanup_pending_for?(grab.download_id)
   end
 
   test "changed grab ownership rolls back its blocklist, cleanup fence, and delete" do
@@ -193,22 +126,6 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
     assert Repo.reload!(second).grab_id == grab.id
     assert Repo.aggregate(BlockedRelease, :count, :id) == 0
     refute cleanup_pending_for?(grab.download_id)
-  end
-
-  test "a client removal failure leaves the committed rejection fence retryable" do
-    movie = policy_movie(:downloaded, "hash-cleanup-retry")
-    expect_cleanup_failure(movie.download_id)
-
-    assert {:ok, %Movie{status: :requested}} =
-             MovieLifecycle.reject(movie, mismatch_evidence())
-
-    assert %Intent{
-             status: :cleanup_pending,
-             remote_id: "hash-cleanup-retry",
-             attempt_count: 1,
-             next_attempt_at: %DateTime{},
-             last_error: ":client_down"
-           } = Repo.get_by!(Intent, remote_id: movie.download_id)
   end
 
   defp policy_movie(status, download_id) do

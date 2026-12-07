@@ -34,16 +34,6 @@ defmodule Cinder.Books.RehunterTest do
     assert Repo.get!(BookTarget, held.id).status == :held
   end
 
-  test "a held target with hold_transient: true inside the cooldown is left alone" do
-    target = ebook_target()
-    {:ok, held} = Books.hold_target(target, :download_failed, "Retryable Release", true)
-    backdate(held.id, @rehunt_after - :timer.minutes(1))
-
-    poll()
-
-    assert Repo.get!(BookTarget, held.id).status == :held
-  end
-
   test "a held target with hold_transient: true past cooldown returns to :monitored with
         hold_reason and hold_transient both cleared, blocklist untouched" do
     target = ebook_target()

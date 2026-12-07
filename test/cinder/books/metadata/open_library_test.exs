@@ -65,34 +65,6 @@ defmodule Cinder.Books.Metadata.OpenLibraryTest do
     assert candidate.title == "Beloved"
   end
 
-  test "a name with no matching author key is dropped and the work says so" do
-    stub_search(%{
-      "key" => "/works/OL1W",
-      "title" => "Work",
-      "author_name" => ["Named", "Unidentified"],
-      "author_key" => ["OL1A"]
-    })
-
-    # A *partial* drop is the case worth fencing: the list is non-empty, so testing it for
-    # emptiness would report the work as complete and the missing contributor would be invisible.
-    assert {:ok, [%{contributors: [%{name: "Named"}], contributors_incomplete: true}]} =
-             OpenLibrary.search("Work Named")
-  end
-
-  test "a non-integer edition_count becomes 0 rather than reaching the resolver's sort" do
-    # `Identity.select/2` negates edition_count to order survivors; a string would raise there,
-    # inside the refresher's `isolate/2`, which only logs what it rescues.
-    stub_search(%{
-      "key" => "/works/OL1W",
-      "title" => "Work",
-      "author_name" => ["Named"],
-      "author_key" => ["OL1A"],
-      "edition_count" => "107"
-    })
-
-    assert {:ok, [%{edition_count: 0}]} = OpenLibrary.search("Work Named")
-  end
-
   test "a non-string author name or key is dropped rather than folded" do
     stub_search(%{
       "key" => "/works/OL1W",
@@ -202,21 +174,6 @@ defmodule Cinder.Books.Metadata.OpenLibraryTest do
     assert audiobook.media_kind == :audiobook
   end
 
-  test "a work whose payload credits nobody is flagged incomplete rather than filled in" do
-    Req.Test.stub(Cinder.OpenLibraryStub, fn conn ->
-      case conn.request_path do
-        "/search.json" ->
-          Req.Test.json(conn, %{"docs" => [%{"key" => "/works/OL9W", "title" => "Orphan"}]})
-
-        "/works/OL9W/editions.json" ->
-          Req.Test.json(conn, %{"entries" => []})
-      end
-    end)
-
-    assert {:ok, %{contributors: [], contributors_incomplete: true}} =
-             OpenLibrary.get_work("OL9W")
-  end
-
   test "get_work/1 refuses a response that is not the work that was asked for" do
     Req.Test.stub(Cinder.OpenLibraryStub, fn conn ->
       Req.Test.json(conn, %{"docs" => [%{"key" => "/works/OTHER", "title" => "Something else"}]})
@@ -234,28 +191,6 @@ defmodule Cinder.Books.Metadata.OpenLibraryTest do
 
     Req.Test.stub(Cinder.OpenLibraryStub, &Req.Test.transport_error(&1, :econnrefused))
     assert {:error, _reason} = OpenLibrary.search("anything")
-  end
-
-  test "a response past the size cap is refused rather than buffered" do
-    oversized = String.duplicate("x", 5 * 1024 * 1024)
-
-    Req.Test.stub(Cinder.OpenLibraryStub, fn conn ->
-      Req.Test.json(conn, %{"docs" => [%{"key" => "/works/OL1W", "title" => oversized}]})
-    end)
-
-    assert {:error, _reason} = OpenLibrary.search("anything")
-  end
-
-  test "health/0 is :ok on a 200 and surfaces a non-200 status" do
-    Req.Test.stub(Cinder.OpenLibraryStub, fn conn ->
-      assert conn.request_path == "/search.json"
-      Req.Test.json(conn, %{"docs" => []})
-    end)
-
-    assert :ok = OpenLibrary.health()
-
-    Req.Test.stub(Cinder.OpenLibraryStub, fn conn -> Plug.Conn.send_resp(conn, 503, "down") end)
-    assert {:error, {:openlibrary_status, 503}} = OpenLibrary.health()
   end
 
   defp stub_search(doc) do

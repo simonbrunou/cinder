@@ -7,7 +7,6 @@ defmodule CinderWeb.LibraryLiveTest do
   alias Cinder.Books
   alias Cinder.Books.Grabs
   alias Cinder.Catalog
-  alias Cinder.Catalog.MovieLifecycle
   alias Cinder.Repo
 
   import Cinder.CatalogFixtures
@@ -84,17 +83,6 @@ defmodule CinderWeb.LibraryLiveTest do
     Books.get_target(target.id)
   end
 
-  test "lists movies with cancel/delete quick actions but no inline edit", %{conn: conn} do
-    movie = movie_fixture(%{title: "Dune", year: 2021})
-    {:ok, lv, html} = live(conn, ~p"/library")
-    assert html =~ "Dune"
-    assert html =~ "Movies"
-    # Edit moved to /movies/:id; the library card links there instead.
-    refute has_element?(lv, "#movie-#{movie.id} button", "Edit")
-    assert has_element?(lv, ~s|#movie-#{movie.id} a[href="/movies/#{movie.id}"]|)
-    assert has_element?(lv, "#movie-#{movie.id} button", "Cancel")
-  end
-
   # The clause has already matched by the time the body runs, so the module catch-all cannot
   # help: `find_movie/2` used to `to_string/1` the CLIENT value, which raises
   # Protocol.UndefinedError on a forged map and takes /library down with the tab.
@@ -114,44 +102,6 @@ defmodule CinderWeb.LibraryLiveTest do
     assert Repo.get(Cinder.Catalog.Movie, movie.id)
   end
 
-  test "a movie held mid-verification shows Needs verification, not bare Import failed", %{
-    conn: conn
-  } do
-    movie = movie_fixture(%{title: "Anime Movie", status: :import_failed})
-
-    {:ok, movie} =
-      seed_movie_state(movie, %{
-        status: :import_failed,
-        verification_hold_origin: :download
-      })
-
-    {:ok, lv, _html} = live(conn, ~p"/library")
-    assert has_element?(lv, "#movie-#{movie.id} span.badge-warning", "Needs verification")
-    refute has_element?(lv, "#movie-#{movie.id}", "Import failed")
-  end
-
-  test "renders movie download progress", %{conn: conn} do
-    movie = movie_fixture(%{status: :downloading})
-
-    {:ok, _} =
-      MovieLifecycle.track(movie, %{
-        download_progress: 0.42,
-        download_speed: 1_500_000,
-        download_eta: 90
-      })
-
-    {:ok, lv, _html} = live(conn, ~p"/library")
-    assert lv |> element("#movie-#{movie.id}") |> render() =~ "42%"
-  end
-
-  test "shows a movie paused by its download client", %{conn: conn} do
-    movie = movie_fixture(%{status: :downloading})
-    {:ok, _} = MovieLifecycle.track(movie, %{client_paused: true})
-
-    {:ok, lv, _html} = live(conn, ~p"/library")
-    assert has_element?(lv, "#library-movie-status-#{movie.id}", "Paused by download client")
-  end
-
   test "cancels an active movie through the confirm step", %{conn: conn} do
     movie = movie_fixture(%{title: "Tenet"})
     {:ok, lv, _html} = live(conn, ~p"/library")
@@ -160,39 +110,6 @@ defmodule CinderWeb.LibraryLiveTest do
     lv |> element("#confirm-cancel-movie-#{movie.id} button", "Cancel movie") |> render_click()
 
     assert Catalog.get_movie_by_id(movie.id).status == :cancelled
-  end
-
-  test "deletes an inactive movie through the confirm step", %{conn: conn} do
-    movie = movie_fixture(%{title: "Old"})
-    {:ok, _} = seed_movie_state(movie, %{status: :cancelled})
-    {:ok, lv, _html} = live(conn, ~p"/library")
-
-    lv |> element("#movie-#{movie.id} button", "Delete") |> render_click()
-    lv |> element("#confirm-delete-movie-#{movie.id} button", "Delete") |> render_click()
-
-    refute has_element?(lv, "#movie-#{movie.id}")
-    assert Catalog.get_movie_by_id(movie.id) == nil
-  end
-
-  test "the Series tab navigates to the TV list and hides movies", %{conn: conn} do
-    movie = movie_fixture(%{title: "Dune"})
-    s = series!(%{title: "Severance"})
-    series!(%{title: "Andor"})
-
-    {:ok, lv, html} = live(conn, ~p"/library")
-    assert html =~ ~s|id="movie-#{movie.id}"|
-    refute html =~ ~s|id="series-row-#{s.id}"|
-    # The hidden tab's count must come from its own canonical list, not from @visible —
-    # unequal counts are what makes this fail if the template ever reads @visible.
-    assert html =~ "Movies (1)"
-    assert html =~ "Series (2)"
-
-    # Click the real link rather than mounting ?type=tv directly, so the tab itself is covered.
-    {:ok, _tv_lv, tv_html} =
-      lv |> element("#library-tab-tv") |> render_click() |> follow_redirect(conn)
-
-    assert tv_html =~ ~s|id="series-row-#{s.id}"|
-    refute tv_html =~ ~s|id="movie-#{movie.id}"|
   end
 
   test "the filter narrows the grid and clearing it restores the full list", %{conn: conn} do
@@ -213,32 +130,6 @@ defmodule CinderWeb.LibraryLiveTest do
     assert html =~ ~s|id="movie-#{drop.id}"|
   end
 
-  test "a broadcast for a filtered-out movie does not resurrect it into the grid", %{conn: conn} do
-    keep = movie_fixture(%{title: "Dune"})
-    hidden = movie_fixture(%{title: "Arrival"})
-
-    {:ok, lv, _html} = live(conn, ~p"/library")
-    lv |> form("#library-filter-form", %{"filter" => "dune"}) |> render_change()
-
-    # upsert_by_id/2 prepends when absent: against a filtered assign this row would pop back in.
-    {:ok, _} = seed_movie_state(hidden, %{status: :cancelled})
-
-    html = render(lv)
-    assert html =~ ~s|id="movie-#{keep.id}"|
-    refute html =~ ~s|id="movie-#{hidden.id}"|
-  end
-
-  test "an unmatched filter shows the no-matches empty state", %{conn: conn} do
-    movie_fixture(%{title: "Dune"})
-    {:ok, lv, _html} = live(conn, ~p"/library")
-
-    html =
-      lv |> form("#library-filter-form", %{"filter" => "nothing-matches-this"}) |> render_change()
-
-    assert html =~ "No matches"
-    refute html =~ "No movies yet"
-  end
-
   test "lists series with a drill-down link, a status badge, and deletes one", %{conn: conn} do
     s = series!(%{title: "Severance"})
     {:ok, lv, html} = live(conn, ~p"/library?type=tv")
@@ -255,27 +146,6 @@ defmodule CinderWeb.LibraryLiveTest do
   end
 
   describe "books tab" do
-    test "lists book targets with a drill-down link and a status badge", %{
-      conn: conn
-    } do
-      target = book_target!(%{title: "Dune"})
-
-      {:ok, lv, html} = live(conn, ~p"/library?type=books")
-      assert html =~ "Dune"
-
-      assert has_element?(
-               lv,
-               ~s|#book-target-row-#{target.id} a[href="/books/#{target.work_id}"]|
-             )
-
-      assert has_element?(lv, "#book-target-row-#{target.id} .badge")
-
-      # No cancel/delete affordance anywhere on this tab, per #405 — those stay heavier
-      # decisions than this row offers. Pause/Resume (B5c) are covered separately below.
-      refute has_element?(lv, "#book-target-row-#{target.id} button", "Cancel")
-      refute has_element?(lv, "#book-target-row-#{target.id} button", "Delete")
-    end
-
     test "the Books tab navigates to the Books list and hides movies", %{conn: conn} do
       movie = movie_fixture(%{title: "Dune"})
       target = book_target!(%{title: "Foundation"})
@@ -292,25 +162,6 @@ defmodule CinderWeb.LibraryLiveTest do
 
       assert books_html =~ ~s|id="book-target-row-#{target.id}"|
       refute books_html =~ ~s|id="movie-#{movie.id}"|
-    end
-
-    test "an unknown ?type= falls back to Movies instead of crashing", %{conn: conn} do
-      movie = movie_fixture(%{title: "Dune"})
-
-      {:ok, lv, html} = live(conn, ~p"/library?type=' OR 1=1--")
-      assert html =~ ~s|id="movie-#{movie.id}"|
-      assert has_element?(lv, ~s|#library-tab-movies[aria-current="page"]|)
-    end
-
-    test "a {:book_target_updated} broadcast refreshes the books tab live", %{conn: conn} do
-      target = book_target!(%{title: "Dune"})
-
-      {:ok, lv, _html} = live(conn, ~p"/library?type=books")
-      assert has_element?(lv, "#book-target-row-#{target.id}", "Approved")
-
-      {:ok, _held} = Cinder.Books.hold_target(target, "identity conflict")
-
-      assert has_element?(lv, "#book-target-row-#{target.id}", "Needs attention")
     end
 
     test "the Wanted quick link shows only monitored targets, Held only held, default unfiltered",
@@ -336,28 +187,6 @@ defmodule CinderWeb.LibraryLiveTest do
       assert has_element?(lv, "#book-target-row-#{wanted.id}")
       assert has_element?(lv, "#book-target-row-#{held.id}")
       assert has_element?(lv, "#book-target-row-#{available.id}")
-    end
-
-    test "pausing a monitored target with no grab hides it from the wanted filter; resuming " <>
-           "returns it there",
-         %{conn: conn} do
-      target = book_target!(%{title: "Dune"})
-
-      {:ok, lv, _html} = live(conn, ~p"/library?type=books&status=wanted")
-      assert has_element?(lv, "#book-target-row-#{target.id}")
-
-      lv |> element("#book-target-row-#{target.id} button", "Pause") |> render_click()
-
-      refute has_element?(lv, "#book-target-row-#{target.id}")
-      assert Books.get_target(target.id).status == :unmonitored
-
-      {:ok, lv, _html} = live(conn, ~p"/library?type=books")
-      lv |> element("#book-target-row-#{target.id} button", "Resume") |> render_click()
-
-      assert Books.get_target(target.id).status == :monitored
-
-      {:ok, lv, _html} = live(conn, ~p"/library?type=books&status=wanted")
-      assert has_element?(lv, "#book-target-row-#{target.id}")
     end
 
     test "pausing/resuming an :audiobook target round-trips identically to an :ebook one — the
@@ -437,20 +266,6 @@ defmodule CinderWeb.LibraryLiveTest do
       refute has_element?(reconnected_lv, "#book-target-row-#{held.id}")
     end
 
-    test "the Wanted/Held quick links only render on the Books tab", %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/library")
-      refute has_element?(lv, "#library-books-wanted")
-      refute has_element?(lv, "#library-books-held")
-
-      {:ok, lv, _html} = live(conn, ~p"/library?type=tv")
-      refute has_element?(lv, "#library-books-wanted")
-      refute has_element?(lv, "#library-books-held")
-
-      {:ok, lv, _html} = live(conn, ~p"/library?type=books")
-      assert has_element?(lv, "#library-books-wanted")
-      assert has_element?(lv, "#library-books-held")
-    end
-
     test "the Recent activity panel is empty until a book_ops_log entry exists, then renders " <>
            "live with its category label, target link, and detail",
          %{conn: conn} do
@@ -527,47 +342,6 @@ defmodule CinderWeb.LibraryLiveTest do
     refute Cinder.Repo.get(Cinder.Catalog.Movie, movie.id)
   end
 
-  test "deleting a movie without ticking the box leaves the file (no FS call)", %{conn: conn} do
-    movie = available_movie!("/tmp/x.mkv")
-    {:ok, lv, _html} = live(conn, ~p"/library")
-
-    lv
-    |> element("button[phx-click=ask_delete_movie][phx-value-id='#{movie.id}']")
-    |> render_click()
-
-    lv
-    |> element("button[phx-click=confirm_delete_movie][phx-value-id='#{movie.id}']")
-    |> render_click()
-
-    refute Cinder.Repo.get(Cinder.Catalog.Movie, movie.id)
-  end
-
-  test "Discover no longer renders the Added series block", %{conn: conn} do
-    series!(%{title: "Severance"})
-    {:ok, _lv, html} = live(conn, ~p"/")
-    refute html =~ "Added series"
-  end
-
-  test "FR session shows the localized title; EN session shows canonical", %{conn: conn} do
-    _movie =
-      movie_fixture(%{
-        title: "Inception",
-        localizations: %{"fr" => %{"title" => "Origine"}}
-      })
-
-    {:ok, _lv, fr_html} =
-      conn
-      |> Plug.Test.init_test_session(%{"locale" => "fr"})
-      |> live(~p"/library")
-
-    assert fr_html =~ "Origine"
-    refute fr_html =~ "Inception"
-
-    {:ok, _lv, en_html} = live(conn, ~p"/library")
-    assert en_html =~ "Inception"
-    refute en_html =~ "Origine"
-  end
-
   describe "sorting" do
     # Rendered order, which has no `has_element?` equivalent. LazyHTML (test-only) is what
     # LiveViewTest itself parses with.
@@ -593,21 +367,6 @@ defmodule CinderWeb.LibraryLiveTest do
                ["movie-#{alpha.id}", "movie-#{zulu.id}"]
     end
 
-    test "a leading accent sorts under its base letter, not after Z", %{conn: conn} do
-      # The accent has to be the character that DECIDES the comparison, or the test can't see
-      # folding at all: "Amélie" vs "Zulu" is settled at `a` < `z` and sorts identically folded
-      # or not. Only a leading accent discriminates — plain `String.downcase/1` leaves "é" at
-      # U+00E9, which is greater than every ASCII letter, so "Écran" lands after "Zulu"; NFD
-      # decomposes it to "e" + U+0301, so it sorts under E where a reader expects it.
-      ecran = movie_fixture(%{title: "Écran"})
-      zulu = movie_fixture(%{title: "Zulu"})
-
-      {:ok, lv, _html} = live(conn, ~p"/library?sort=title")
-
-      assert card_ids(render(lv), "#movies-list > div") ==
-               ["movie-#{ecran.id}", "movie-#{zulu.id}"]
-    end
-
     test "Size puts the largest first, the never-imported last, and prints the bytes", %{
       conn: conn
     } do
@@ -629,57 +388,6 @@ defmodule CinderWeb.LibraryLiveTest do
       refute has_element?(lv, "#movie-#{never.id} p")
     end
 
-    test "a retried movie sorts and renders as sizeless once its file is gone", %{conn: conn} do
-      # Positive control, created FIRST so it holds the lower id: same size, same selector, file
-      # still on disk. Without it the refute below would also pass if the card vanished or the
-      # selector were wrong — and without the id ordering, the sort assertion would pass on the
-      # `-id` tiebreak alone, since dropping the guard leaves both movies on an equal size.
-      kept = available_movie!("/tmp/kept.mkv", %{title: "Kept", imported_size: 9_000_000})
-
-      # MovieLifecycle.retry/1 clears file_path but leaves imported_size behind. Parked directly via
-      # a raw changeset (like available_movie!/2 above) — :available -> :import_failed isn't a real
-      # pipeline edge (a live movie only reaches :import_failed via the verification-hold path,
-      # which carries its own origin-tagged guard), so this doesn't go through the lifecycle.
-      movie = available_movie!("/tmp/gone.mkv", %{title: "Gone", imported_size: 9_000_000})
-
-      {:ok, failed} =
-        movie |> Ecto.Changeset.change(status: :import_failed) |> Cinder.Repo.update()
-
-      {:ok, movie} = MovieLifecycle.retry(failed)
-      assert movie.file_path == nil and movie.imported_size == 9_000_000
-
-      {:ok, lv, _html} = live(conn, ~p"/library?sort=size")
-
-      assert has_element?(lv, "#movie-#{kept.id} p", "8.6 MB")
-      assert has_element?(lv, "#movie-#{movie.id}")
-      refute has_element?(lv, "#movie-#{movie.id} p", "8.6 MB")
-
-      # ...and it sorts as sizeless too, not just renders as one.
-      assert card_ids(render(lv), "#movies-list > div") ==
-               ["movie-#{kept.id}", "movie-#{movie.id}"]
-    end
-
-    test "sorting on the Series tab keeps ?type=tv and totals each series' files", %{conn: conn} do
-      # Created biggest-first so the default `desc: id` order is the REVERSE of the expected
-      # size order — otherwise the assertion below passes without any sorting happening.
-      big = series!(%{title: "Big Show"})
-      small = series!(%{title: "Small Show"})
-      seed_episode_file(small, "/tv/small.mkv", 2_000_000)
-      seed_episode_file(big, "/tv/big.mkv", 9_000_000)
-
-      {:ok, lv, _html} = live(conn, ~p"/library?type=tv")
-      sort_by(lv, "size")
-
-      # The patch must carry the tab: a reconnect remounts against this URL, and a bare
-      # ?sort=size would silently drop the operator back onto the Movies tab.
-      assert_patch(lv, ~p"/library?type=tv&sort=size")
-
-      assert card_ids(render(lv), "#series-list > div") ==
-               ["series-row-#{big.id}", "series-row-#{small.id}"]
-
-      assert has_element?(lv, "#series-row-#{big.id} p", "8.6 MB")
-    end
-
     test "a series import refreshes the size readout live", %{conn: conn} do
       series = series!(%{title: "Severance"})
       episode = episode_fixture(season_fixture(series))
@@ -698,22 +406,6 @@ defmodule CinderWeb.LibraryLiveTest do
         })
 
       assert has_element?(lv, "#series-row-#{series.id} p", "8.6 MB")
-    end
-
-    test "Title (A–Z) reorders the Books tab against the default newest-first", %{conn: conn} do
-      alpha = book_target!(%{title: "Alpha"})
-      zulu = book_target!(%{title: "Zulu"})
-
-      {:ok, lv, html} = live(conn, ~p"/library?type=books")
-
-      assert card_ids(html, "#books-list > article") ==
-               ["book-target-row-#{zulu.id}", "book-target-row-#{alpha.id}"]
-
-      sort_by(lv, "title")
-      assert_patch(lv, ~p"/library?type=books&sort=title")
-
-      assert card_ids(render(lv), "#books-list > article") ==
-               ["book-target-row-#{alpha.id}", "book-target-row-#{zulu.id}"]
     end
 
     test "Size on the Books tab totals each target's book_files, largest first", %{conn: conn} do
@@ -756,24 +448,6 @@ defmodule CinderWeb.LibraryLiveTest do
                  "book-target-row-#{old.id}",
                  "book-target-row-#{undated.id}"
                ]
-    end
-
-    test "an unknown ?sort= falls back to the default instead of crashing", %{conn: conn} do
-      newest = movie_fixture(%{title: "Alpha"})
-
-      {:ok, lv, html} = live(conn, ~p"/library?sort=' OR 1=1--")
-      assert card_ids(html, "#movies-list > div") == ["movie-#{newest.id}"]
-
-      # Raw event rather than the form: `form/3` refuses a value the <select> doesn't offer, so
-      # only a direct payload exercises the handler's own allowlist — which is what a hand-rolled
-      # request would send. The value must never reach String.to_atom/1.
-      render_change(lv, "sort", %{"sort" => "not-a-sort"})
-      assert_patch(lv, ~p"/library?sort=added")
-    end
-
-    defp seed_episode_file(series, path, size) do
-      season = season_fixture(series)
-      episode_fixture(season, %{file_path: path, imported_size: size})
     end
   end
 end

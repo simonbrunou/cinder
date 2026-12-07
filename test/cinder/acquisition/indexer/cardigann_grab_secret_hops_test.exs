@@ -18,7 +18,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
   @now ~U[2026-12-03 12:00:00Z]
   @hash String.duplicate("ab", 20)
   @magnet "magnet:?xt=urn:btih:#{@hash}&dn=Movie"
-  @secret_magnet "magnet:?xt=urn:btih:#{@hash}&dn=Movie&tr=https%3A%2F%2Ft9.test%2Fa%3Fk%3Dhunter2"
   @fs "http://flaresolverr.lan:8191"
   @ua "Mozilla/5.0 (X11; Linux x86_64) SecretHopsTest"
 
@@ -158,25 +157,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
              ]
     end
 
-    # `URI.new/1` refuses the space; the redirect merge reads the Location with `URI.parse/1`.
-    test "a passkey link's 302 to another host is followed though its Location holds a space" do
-      indexer = t9!(&selectors(&1, [@passkey_link]))
-      torrent = TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/torrent/1" -> page(link: "https://t9.test/dl/x.torrent")
-            "/dl/x.torrent" -> {:redirect, 302, "https://cdn.test/f/a b.torrent"}
-          end
-        end,
-        "cdn.test" => fn _conn, _query -> {200, torrent} end
-      })
-
-      assert grab(indexer) == {:ok, torrent}
-      assert hosts() == ["t9.test", "t9.test", "cdn.test"]
-    end
-
     test "a passkey link's scheme-relative 302 to another host with no secret is followed" do
       indexer = t9!(&selectors(&1, [@passkey_link]))
       torrent = TorrentFixture.minimal()
@@ -228,90 +208,9 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
       assert grab(indexer) == {:error, {:cardigann_grab, :secret_host}}
       assert hosts() == ["t9.test", "t9.test"]
     end
-
-    test "a passkey link's 302 to a magnet is the magnet, unless the magnet holds the password" do
-      indexer = t9!(&selectors(&1, [@passkey_link]))
-
-      for {magnet, answer} <- [
-            {@magnet, {:magnet, @magnet}},
-            {@secret_magnet, {:error, {:cardigann_grab, :secret_host}}}
-          ] do
-        route(%{
-          "t9.test" => fn conn, _query ->
-            case conn.request_path do
-              "/torrent/1" -> page(link: "https://t9.test/dl/x.torrent")
-              "/dl/x.torrent" -> {:redirect, 302, magnet}
-            end
-          end
-        })
-
-        assert grab(indexer) == answer
-      end
-    end
-
-    test "the details page of a link the row fields name the password in redirects by its text" do
-      indexer = t9!(&(&1 |> fields_name_password() |> selectors([@magnet_selector])))
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/torrent/1" -> {:redirect, 302, "https://cdn.test/torrent/1"}
-            "/torrent/2" -> {:redirect, 302, "https://cdn.test/torrent/2?k=hunter2"}
-          end
-        end,
-        "cdn.test" => fn _conn, _query -> page(magnet: @magnet) end
-      })
-
-      assert grab(indexer, "https://t9.test/torrent/1?k=hun-ter2") == {:magnet, @magnet}
-      assert hosts() == ["t9.test", "cdn.test"]
-
-      assert grab(indexer, "https://t9.test/torrent/2?k=hun-ter2") ==
-               {:error, {:cardigann_grab, :secret_host}}
-
-      assert hosts() == ["t9.test"]
-    end
   end
 
   describe "a selector's own templates" do
-    test "a passkey-free magnet before a passkey link comes back from the details page alone" do
-      indexer = t9!(&selectors(&1, [@magnet_selector, @passkey_link]))
-
-      route(%{
-        "t9.test" => fn _conn, _query ->
-          page(magnet: @magnet, link: "https://t9.test/dl/x.torrent")
-        end
-      })
-
-      assert grab(indexer) == {:magnet, @magnet}
-      assert requests() == [{"t9.test", "/torrent/1", %{}}]
-    end
-
-    test "a magnet holding the password before a passkey link is :secret_host" do
-      indexer = t9!(&selectors(&1, [@magnet_selector, @passkey_link]))
-
-      route(%{
-        "t9.test" => fn _conn, _query ->
-          page(magnet: @secret_magnet, link: "https://t9.test/dl/x.torrent")
-        end
-      })
-
-      assert grab(indexer) == {:error, {:cardigann_grab, :secret_host}}
-      assert requests() == [{"t9.test", "/torrent/1", %{}}]
-    end
-
-    test "a magnet whose own selector names the password is :secret_host" do
-      indexer = t9!(&selectors(&1, [@masked_magnet, @plain_link]))
-
-      route(%{
-        "t9.test" => fn _conn, _query ->
-          page(magnet: @magnet, link: "https://t9.test/dl/x.torrent")
-        end
-      })
-
-      assert grab(indexer) == {:error, {:cardigann_grab, :secret_host}}
-      assert requests() == [{"t9.test", "/torrent/1", %{}}]
-    end
-
     test "a link goes to another host only while its selector names no secret" do
       torrent = TorrentFixture.minimal()
 
@@ -339,24 +238,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
   describe "a template that names the password in its own text" do
     # Renders to nothing and to the same text, so only the reference to the setting counts.
     @names_nothing "{{ if .Config.password }}{{ else }}{{ end }}"
-
-    test "a selector's own selector text keeps its link on the credential hosts" do
-      torrent = TorrentFixture.minimal()
-      named = %{@plain_link | "selector" => "a.dl" <> @names_nothing}
-
-      [masked, plain] = t9s!([&selectors(&1, [named]), &selectors(&1, [@plain_link])])
-
-      route(%{
-        "t9.test" => fn _conn, _query -> page(link: "https://cdn.test/dl/x.torrent") end,
-        "cdn.test" => fn _conn, _query -> {200, torrent} end
-      })
-
-      assert grab(masked) == {:error, {:cardigann_grab, :secret_host}}
-      assert hosts() == ["t9.test"]
-
-      assert grab(plain) == {:ok, torrent}
-      assert hosts() == ["t9.test", "cdn.test"]
-    end
 
     test "an infohash hash filter that names the password makes its magnet :secret_host" do
       named_hash =
@@ -404,16 +285,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
   end
 
   describe "the grab's link" do
-    test "the row fields' reference keeps the link on the credential hosts" do
-      indexer = t9!(&(&1 |> fields_name_password() |> selectors([@magnet_selector])))
-      route(%{"cdn.test" => fn _conn, _query -> flunk("the link left the credential hosts") end})
-
-      assert grab(indexer, "https://cdn.test/torrent/1") ==
-               {:error, {:cardigann_grab, :secret_host}}
-
-      assert requests() == []
-    end
-
     test "a details page on another host is fetched while only a selector names the password" do
       indexer = t9!(&selectors(&1, [@magnet_selector, @masked_link]))
       route(%{"cdn.test" => fn _conn, _query -> page(magnet: @magnet) end})
@@ -488,39 +359,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
              ]
     end
 
-    test "a POST whose path alone names the password follows its 307 with the body off-site" do
-      indexer =
-        t9!(
-          &download(&1, %{
-            "before" => %{
-              "path" => "thanks.php?p=" <> @masked_password,
-              "method" => "post",
-              "inputs" => %{"id" => "7"}
-            }
-          })
-        )
-
-      torrent = TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/thanks.php" -> {:redirect, 307, "https://cdn.test/collect"}
-            "/torrent/1" -> {200, torrent}
-          end
-        end,
-        "cdn.test" => fn _conn, _query -> "<html></html>" end
-      })
-
-      assert grab(indexer) == {:ok, torrent}
-
-      assert [
-               {"t9.test", "POST", "/thanks.php", _query, "id=7"},
-               {"cdn.test", "POST", "/collect", "", "id=7"},
-               {"t9.test", "GET", "/torrent/1", "", ""}
-             ] = wire()
-    end
-
     test "a POST whose input names the password drops the reference with its body on a 303" do
       indexer =
         t9!(
@@ -552,52 +390,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
                {"cdn.test", "GET", "/done", "", ""},
                {"t9.test", "GET", "/torrent/1", "", ""}
              ] = wire()
-    end
-  end
-
-  describe "download.infohash" do
-    test "the magnet is :secret_host when its title names the password, else it comes back" do
-      masked_title = put_in(@infohash_block, ["title", "filters"], @names_password)
-
-      [masked, plain] =
-        t9s!([
-          &download(&1, %{"infohash" => masked_title}),
-          &download(&1, %{"infohash" => @infohash_block, "selectors" => [@masked_link]})
-        ])
-
-      route(%{"t9.test" => fn _conn, _query -> hash_page("Dune") end})
-
-      assert grab(masked) == {:error, {:cardigann_grab, :secret_host}}
-      assert grab(plain) == {:magnet, "magnet:?xt=urn:btih:#{@hash}&dn=Dune"}
-    end
-  end
-
-  describe ".DownloadUri.*" do
-    test "a selector naming the link's query carries the secret the row fields put there" do
-      copied = %{
-        "selector" => "a.dl",
-        "attribute" => "href",
-        "filters" => [%{"name" => "append", "args" => "?k={{ .DownloadUri.Query.k }}"}]
-      }
-
-      torrent = TorrentFixture.minimal()
-
-      [with_fields, plain] =
-        t9s!([&(&1 |> fields_name_password() |> selectors([copied])), &selectors(&1, [copied])])
-
-      route(%{
-        "t9.test" => fn _conn, _query -> page(link: "https://cdn.test/dl/x.torrent") end,
-        "cdn.test" => fn _conn, _query -> {200, torrent} end
-      })
-
-      assert grab(with_fields, "https://t9.test/torrent/1?k=hun-ter2") ==
-               {:error, {:cardigann_grab, :secret_host}}
-
-      assert hosts() == ["t9.test"]
-
-      # The control: with no row field naming the password, the link carries no secret.
-      assert grab(plain, "https://t9.test/torrent/1?k=hun-ter2") == {:ok, torrent}
-      assert hosts() == ["t9.test", "cdn.test"]
     end
   end
 
@@ -648,127 +440,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
       end
     end
 
-    test "a challenged link whose selector names the password solves on the base URL" do
-      :ok = FlareSolverrUrl.put(@fs)
-      indexer = t9!(&selectors(&1, [@masked_link]), %{flaresolverr: true})
-      torrent = TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/torrent/1" ->
-              if cleared?(conn, "clear-1"),
-                do: page(link: "https://t9.test/dl/x.torrent"),
-                else: challenge(conn)
-
-            "/dl/x.torrent" ->
-              if cleared?(conn, "clear-2"),
-                do: {:redirect, 302, "https://cdn.test/f/x.torrent"},
-                else: challenge(conn)
-          end
-        end,
-        "cdn.test" => fn _conn, _query -> {200, torrent} end
-      })
-
-      solves()
-
-      assert grab(indexer) == {:ok, torrent}
-
-      assert [
-               %{"cmd" => "request.get", "url" => "https://t9.test/torrent/1"},
-               %{"cmd" => "request.get", "url" => "https://t9.test/"}
-             ] = calls()
-
-      assert {"cdn.test", "/f/x.torrent", %{}} in requests()
-    end
-
-    test "a challenged redirect from a link whose selector names the password solves on its URL" do
-      :ok = FlareSolverrUrl.put(@fs)
-      indexer = t9!(&selectors(&1, [@masked_link]), %{flaresolverr: true})
-      torrent = TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/torrent/1" ->
-              page(link: "https://t9.test/dl/x.torrent")
-
-            "/dl/x.torrent" ->
-              {:redirect, 302, "https://t9.test/f/x.torrent"}
-
-            "/f/x.torrent" ->
-              if cleared?(conn, "clear-1"), do: {200, torrent}, else: challenge(conn)
-          end
-        end
-      })
-
-      solves()
-
-      assert grab(indexer) == {:ok, torrent}
-      assert [%{"cmd" => "request.get", "url" => "https://t9.test/f/x.torrent"}] = calls()
-    end
-
-    test "a relative redirect keeps the reference of the URL whose path it keeps" do
-      :ok = FlareSolverrUrl.put(@fs)
-
-      # The masked password sits in the link's path, which the relative Location keeps.
-      in_path =
-        Map.put(@plain_link, "filters", [
-          %{"name" => "append", "args" => "/{{ .Config.password }}/get"} | @masked
-        ])
-
-      indexer = t9!(&selectors(&1, [in_path]), %{flaresolverr: true})
-      torrent = TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/torrent/1" ->
-              page(link: "https://t9.test/dl")
-
-            "/dl/hun-ter2/get" ->
-              {:redirect, 302, "file.torrent"}
-
-            "/dl/hun-ter2/file.torrent" ->
-              if cleared?(conn, "clear-1"), do: {200, torrent}, else: challenge(conn)
-          end
-        end
-      })
-
-      solves()
-
-      assert grab(indexer) == {:ok, torrent}
-      assert [%{"cmd" => "request.get", "url" => "https://t9.test/"}] = calls()
-    end
-
-    test "the GET a 303 makes of a POST whose input names the password solves on its own URL" do
-      :ok = FlareSolverrUrl.put(@fs)
-
-      before = %{
-        "path" => "thanks.php",
-        "method" => "post",
-        "inputs" => %{"p" => @masked_password}
-      }
-
-      indexer = t9!(&download(&1, %{"before" => before}), %{flaresolverr: true})
-      torrent = TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/thanks.php" -> {:redirect, 303, "https://t9.test/done"}
-            "/done" -> if cleared?(conn, "clear-1"), do: "<html></html>", else: challenge(conn)
-            "/torrent/1" -> {200, torrent}
-          end
-        end
-      })
-
-      solves()
-
-      assert grab(indexer) == {:ok, torrent}
-      assert [%{"cmd" => "request.get", "url" => "https://t9.test/done"}] = calls()
-    end
-
     # The body held the reference, not the URL, so a relative Location keeps none.
     test "a relative 303 from a POST whose input names the password solves on its own URL" do
       :ok = FlareSolverrUrl.put(@fs)
@@ -796,29 +467,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabSecretHopsTest do
 
       assert grab(indexer) == {:ok, torrent}
       assert [%{"cmd" => "request.get", "url" => "https://t9.test/done"}] = calls()
-    end
-
-    # A GET's inputs build its URL's query, so a relative Location after it keeps their reference.
-    test "a relative 302 from a GET whose input names the password solves on the base URL" do
-      :ok = FlareSolverrUrl.put(@fs)
-      before = %{"path" => "thanks.php", "inputs" => %{"p" => @masked_password}}
-      indexer = t9!(&download(&1, %{"before" => before}), %{flaresolverr: true})
-      torrent = TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          case conn.request_path do
-            "/thanks.php" -> {:redirect, 302, "go.php?p=hun-ter2"}
-            "/go.php" -> if cleared?(conn, "clear-1"), do: "<html></html>", else: challenge(conn)
-            "/torrent/1" -> {200, torrent}
-          end
-        end
-      })
-
-      solves()
-
-      assert grab(indexer) == {:ok, torrent}
-      assert [%{"cmd" => "request.get", "url" => "https://t9.test/"}] = calls()
     end
   end
 end

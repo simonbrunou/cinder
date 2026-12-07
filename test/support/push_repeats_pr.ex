@@ -101,8 +101,7 @@ defmodule Cinder.PushRepeatsPr do
 
   Exit 0: no difference, so the push run repeats the PR run. Exit 1: it printed a difference, so
   wait on main's run. Exit 2: the arguments are wrong, git failed, the SHA is unknown, yamerl
-  cannot start, or the check itself raised; wait too. test/cinder/push_repeats_pr_test.exs holds
-  one case per difference.
+  cannot start, or the check itself raised; wait too.
   """
 
   alias __MODULE__.Context

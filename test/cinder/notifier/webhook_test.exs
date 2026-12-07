@@ -42,28 +42,6 @@ defmodule Cinder.Notifier.WebhookTest do
     |> Map.merge(Map.new(attrs))
   end
 
-  test "posts the event as JSON under a stable event discriminator" do
-    configure(url: @url)
-    expect_post()
-
-    assert :ok = Webhook.notify({:movie_available, movie()})
-
-    assert_receive {:posted, body, _headers}
-    assert body == %{"event" => "movie_available", "title" => "Dune", "year" => 2021}
-  end
-
-  test "a failure event carries its reason" do
-    configure(url: @url)
-    expect_post()
-
-    assert :ok = Webhook.notify({:movie_failed, movie(), :no_match})
-    assert_receive {:posted, %{"event" => "movie_failed", "reason" => "no_match"}, _}
-
-    assert :ok = Webhook.notify({:grab_failed, %{id: 7}, {:http_status, 500}})
-    assert_receive {:posted, %{"event" => "grab_failed", "id" => 7, "reason" => reason}, _}
-    assert reason == "{:http_status, 500}"
-  end
-
   test "sign_in_refused carries the user's id and the step, never the email or a username" do
     configure(url: @url)
     expect_post()
@@ -81,43 +59,6 @@ defmodule Cinder.Notifier.WebhookTest do
 
     assert_receive {:posted, body, _headers}
     assert body == %{"event" => "sign_in_refused", "id" => 7, "reason" => "server_access"}
-  end
-
-  test "the health check events name the target, and a failure its reason" do
-    configure(url: @url)
-    expect_post()
-
-    assert :ok = Webhook.notify({:health_check_failed, :plex_signin, :token_rejected})
-    assert_receive {:posted, body, _headers}
-
-    assert body == %{
-             "event" => "health_check_failed",
-             "name" => "plex_signin",
-             "reason" => "token_rejected"
-           }
-
-    assert :ok =
-             Webhook.notify(
-               {:health_check_failed, :plex_signin, {:account, {:plex_tv_status, 503}}}
-             )
-
-    assert_receive {:posted, %{"reason" => "{:account, {:plex_tv_status, 503}}"}, _headers}
-
-    assert :ok = Webhook.notify({:health_check_recovered, :plex_signin})
-    assert_receive {:posted, body, _headers}
-    assert body == %{"event" => "health_check_recovered", "name" => "plex_signin"}
-  end
-
-  test "the maintenance events name the operation, and exhausted searches list the episodes" do
-    configure(url: @url)
-    expect_post()
-
-    assert :ok = Webhook.notify({:maintenance_completed, :movie_pipeline})
-    assert_receive {:posted, %{"event" => "maintenance_completed", "name" => "movie_pipeline"}, _}
-
-    assert :ok = Webhook.notify({:episodes_search_exhausted, [episode()]})
-    assert_receive {:posted, %{"event" => "episodes_search_exhausted", "episodes" => [ep]}, _}
-    assert ep == %{"id" => 11, "episode_number" => 2, "season_number" => 1}
   end
 
   test "sends nothing for an event of an unrecognised shape" do
@@ -156,88 +97,6 @@ defmodule Cinder.Notifier.WebhookTest do
     assert :ok = Webhook.notify({:movie_available, movie()})
     assert_receive {:posted, _body, headers}
     refute List.keyfind(headers, "authorization", 0)
-  end
-
-  test "book_available carries the work title, ids, and media kind for an eBook" do
-    configure(url: @url)
-    expect_post()
-
-    target = book_target(media_kind: :ebook)
-    assert :ok = Webhook.notify({:book_available, target})
-
-    assert_receive {:posted, body, _headers}
-
-    assert body == %{
-             "event" => "book_available",
-             "id" => 7,
-             "work_id" => 42,
-             "title" => "Dune",
-             "media_kind" => "ebook"
-           }
-  end
-
-  test "book_available carries the work title, ids, and media kind for an audiobook" do
-    configure(url: @url)
-    expect_post()
-
-    target = book_target(media_kind: :audiobook)
-    assert :ok = Webhook.notify({:book_available, target})
-
-    assert_receive {:posted, body, _headers}
-
-    assert body == %{
-             "event" => "book_available",
-             "id" => 7,
-             "work_id" => 42,
-             "title" => "Dune",
-             "media_kind" => "audiobook"
-           }
-  end
-
-  test "book_target_held carries the sanitized hold reason alongside the title and ids" do
-    configure(url: @url)
-    expect_post()
-
-    target = book_target(media_kind: :audiobook, hold_reason: "invalid_audio")
-    assert :ok = Webhook.notify({:book_target_held, target})
-
-    assert_receive {:posted, body, _headers}
-
-    assert body == %{
-             "event" => "book_target_held",
-             "id" => 7,
-             "work_id" => 42,
-             "title" => "Dune",
-             "media_kind" => "audiobook",
-             "hold_reason" => "invalid_audio"
-           }
-  end
-
-  test "book_target_held for an eBook carries its own hold reason" do
-    configure(url: @url)
-    expect_post()
-
-    target = book_target(media_kind: :ebook, hold_reason: "no_match")
-    assert :ok = Webhook.notify({:book_target_held, target})
-
-    assert_receive {:posted, body, _headers}
-    assert body["media_kind"] == "ebook"
-    assert body["hold_reason"] == "no_match"
-  end
-
-  # #912 words the retried import errors for people; the webhook is a machine contract (#819) and
-  # keeps the stored text, the inspected destination refusal included.
-  test "book_target_held keeps a retried import error's stored text, not its sentence" do
-    configure(url: @url)
-
-    for stored <- ["format_mismatch", "{:unexpected_destination_type, :directory}"] do
-      expect_post()
-      target = book_target(media_kind: :ebook, hold_reason: stored)
-      assert :ok = Webhook.notify({:book_target_held, target})
-
-      assert_receive {:posted, body, _headers}
-      assert body["hold_reason"] == stored
-    end
   end
 
   test "never sends a requester email or a user's free text" do

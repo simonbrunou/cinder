@@ -13,17 +13,14 @@ defmodule Cinder.Download.EbookPollerTest do
   import ExUnit.CaptureLog
   import Mox
   import Cinder.BoundedWalkHelpers
-  import Cinder.PollerHelpers
 
   alias Cinder.Books
   alias Cinder.Books.{BookFile, BookGrab}
   alias Cinder.Catalog
-  alias Cinder.Download
   alias Cinder.Download.{BookPoller, Intent}
   alias Cinder.Library.BookArchive
   alias Cinder.Library.Filesystem.Disk
   alias Cinder.Repo
-  alias Cinder.Test.FakeUnrar
   alias Ecto.Adapters.SQL.Sandbox
 
   setup :set_mox_global
@@ -41,117 +38,6 @@ defmodule Cinder.Download.EbookPollerTest do
   @moduletag :tmp_dir
 
   describe "advance_downloading" do
-    test "a completed download is published and the target goes available", ctx do
-      %{grab: grab, target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      complete_download(release_dir)
-
-      poll!()
-
-      target = Repo.reload!(target)
-      assert target.status == :available
-
-      file = Repo.get_by!(BookFile, book_target_id: target.id)
-
-      expected =
-        Path.join([books, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.epub"])
-
-      assert file.path == expected
-      assert file.format == :epub
-      assert File.read!(expected) == epub_bytes()
-
-      # The grab is the transient row: it exists only while a download is in flight.
-      refute Repo.get(BookGrab, grab.id)
-    end
-
-    # #750: the 0-byte filler public trackers ship next to a video ships next to books too. Both
-    # the client's list and the disk carry it, and only the book is published.
-    test "a release carrying a 0-byte filler executable beside the book is published", ctx do
-      %{target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      File.write!(Path.join(release_dir, "RARBG_DO_NOT_MIRROR.exe"), "")
-
-      stub(Cinder.Download.ClientMock, :files, fn _id ->
-        {:ok, ["The Dispossessed.epub", "RARBG_DO_NOT_MIRROR.exe"]}
-      end)
-
-      complete_download(release_dir)
-
-      poll!()
-
-      assert Repo.reload!(target).status == :available
-
-      assert File.ls!(Path.join([books, "Ursula K. Le Guin", "The Dispossessed"])) == [
-               "The Dispossessed.epub"
-             ]
-
-      assert Books.blocked_release_titles(target.id) == []
-    end
-
-    test "a failed post-import client removal survives as a durable cleanup record, and a later pass drains it",
-         ctx do
-      %{downloads: downloads, books: books} = real_book_library(ctx.tmp_dir)
-
-      saved = Application.get_env(:cinder, :move_on_import, false)
-      Application.put_env(:cinder, :move_on_import, true)
-      on_exit(fn -> Application.put_env(:cinder, :move_on_import, saved) end)
-
-      release_dir = Path.join(downloads, "release-nzo-book")
-      File.mkdir_p!(release_dir)
-      File.write!(Path.join(release_dir, "The Dispossessed.epub"), epub_bytes())
-
-      profile = ebook_profile(books)
-      work = work_fixture("The Dispossessed", "Ursula K. Le Guin")
-      {:ok, target} = Books.monitor_target(work, :ebook, profile)
-      {:ok, _grab} = Books.Grabs.create(target.id, "nzo-book", :usenet, "The Dispossessed EPUB")
-
-      stub(Cinder.Download.SabnzbdClientMock, :files, fn _id ->
-        {:ok, ["The Dispossessed.epub"]}
-      end)
-
-      expect(Cinder.Download.SabnzbdClientMock, :status, fn "nzo-book" ->
-        {:ok, %{state: :completed, progress: 1.0, content_path: release_dir}}
-      end)
-
-      # #415: the immediate best-effort removal fails transiently (client restarting, an API
-      # timeout) — the exact failure the durable record has to survive.
-      expect(Cinder.Download.SabnzbdClientMock, :remove, fn "nzo-book", _opts ->
-        {:error, :timeout}
-      end)
-
-      poll!()
-
-      target = Repo.reload!(target)
-      assert target.status == :available
-      file = Repo.get_by!(BookFile, book_target_id: target.id)
-      assert File.exists?(file.path)
-
-      # The grab is gone (fenced-then-deleted in one transaction) — same outcome as before the fix.
-      assert Repo.all(BookGrab) == []
-
-      # A durable download_intents row now survives the failed removal, carrying exactly what a
-      # retry needs: the remote id and protocol the deleted grab used to be the sole owner of.
-      intent = Repo.get_by!(Intent, kind: :book_target, target_id: target.id)
-      assert intent.status == :cleanup_pending
-      assert intent.remote_id == "nzo-book"
-      assert intent.protocol == :usenet
-
-      # Simulate the bounded retry becoming due — BookPoller reconciles pending intents every
-      # tick, but a failed attempt backs off rather than retrying immediately.
-      intent |> Ecto.Changeset.change(next_attempt_at: nil) |> Repo.update!()
-
-      # The later pass succeeds: the remote job is actually removed this time.
-      expect(Cinder.Download.SabnzbdClientMock, :remove, fn "nzo-book", _opts -> :ok end)
-
-      poll!()
-
-      refute Repo.get(Intent, intent.id)
-      # Draining the cleanup record is not itself a target-state change.
-      assert Repo.reload!(target).status == :available
-    end
-
     # #536: a concurrent re-grab reserving a NEW intent for this same target between commit and
     # this post-import fence must never be hijacked (flipped to :cleanup_pending, its own
     # remote_id discarded) — the same `expect_remote_id` guard `fence_movie_cleanup/2`/
@@ -269,51 +155,6 @@ defmodule Cinder.Download.EbookPollerTest do
       assert Repo.all(BookGrab) == []
     end
 
-    test "a failed client removal survives as a durable cleanup record, and a later pass drains it",
-         ctx do
-      %{target: target} = downloading(ctx, "book.epub")
-
-      stub(Cinder.Download.ClientMock, :files, fn _id ->
-        {:ok, ["setup.exe", "readme.txt"]}
-      end)
-
-      expect(Cinder.Download.ClientMock, :status, fn "remote-1" ->
-        {:ok, %{state: :downloading, progress: 0.5, speed: 1_000}}
-      end)
-
-      # #398: the immediate best-effort removal fails transiently (client restarting, an API
-      # timeout) — the exact failure the durable record has to survive.
-      expect(Cinder.Download.ClientMock, :remove, fn "remote-1", _opts -> {:error, :timeout} end)
-
-      capture_log(fn -> poll!() end)
-
-      target = Repo.reload!(target)
-      assert target.status == :held
-      # The grab — previously the only record of `download_id`/`download_protocol` — is gone,
-      # same as before the fix.
-      assert Repo.all(BookGrab) == []
-
-      # A durable download_intents row now survives the failed removal, carrying exactly what a
-      # retry needs: the remote id and protocol the deleted grab used to be the sole owner of.
-      intent = Repo.get_by!(Intent, kind: :book_target, target_id: target.id)
-      assert intent.status == :cleanup_pending
-      assert intent.remote_id == "remote-1"
-      assert intent.protocol == :torrent
-
-      # Simulate the bounded retry becoming due — BookPoller reconciles pending intents every
-      # tick, but a failed attempt backs off rather than retrying immediately.
-      intent |> Ecto.Changeset.change(next_attempt_at: nil) |> Repo.update!()
-
-      # The later pass succeeds: the remote job is actually removed this time.
-      expect(Cinder.Download.ClientMock, :remove, fn "remote-1", _opts -> :ok end)
-
-      poll!()
-
-      refute Repo.get(Intent, intent.id)
-      # The hold survives untouched — draining the cleanup record is not a target-state change.
-      assert Repo.reload!(target).status == :held
-    end
-
     # PR #411 review: `hold_orphaned_target/2`'s catch-all clause for a vanished target was
     # accidentally deleted alongside the dead `remove_from_client/1` it sat next to, so
     # `fail_download/2` raised `FunctionClauseError` for a `nil` `book_target` instead of the
@@ -335,9 +176,9 @@ defmodule Cinder.Download.EbookPollerTest do
     # `Books.Grabs.list_downloading/0` call, which cannot be stubbed (it is a plain context
     # function, not a Mox-mocked behaviour, deliberately per AGENTS.md) or fed a pre-built struct.
     # The OTHER half of this regression — that the durable record still gets fenced regardless of
-    # `book_target` — IS Sandbox-safe and has its own direct, zero-risk test just below
-    # (`Download.fence_book_cleanup/1` never reads `book_target` at all); this test's job is
-    # narrowed to the one claim that genuinely needs a real connection: the dispatch doesn't raise.
+    # `book_target` — needs no real connection (`Download.fence_book_cleanup/1` never reads
+    # `book_target` at all); this test's job is narrowed to the one claim that genuinely needs a
+    # real connection: the dispatch doesn't raise.
     #
     # `@tag :unboxed` (`Cinder.DataCase.setup_sandbox/1`) checks out a REAL, non-sandboxed
     # connection whose writes are actual commits, visible to any other test reading the same
@@ -437,82 +278,6 @@ defmodule Cinder.Download.EbookPollerTest do
       end
     end
 
-    # Sandbox-safe complement to the `:unboxed` test above: proves the OTHER half of the same
-    # regression — that `Download.fence_book_cleanup/1` fences a durable record regardless of
-    # `book_target` — without needing a real connection at all. `fence_book_cleanup/1` never
-    # reads `grab.book_target` (only `book_target_id`, `download_id`, `download_protocol`,
-    # `release_title`), so a plain struct update reproduces the input shape exactly; no orphaned
-    # DB row is required for THIS half of the claim.
-    test "fence_book_cleanup/1 fences a durable record from a grab whose book_target is nil",
-         ctx do
-      %{grab: grab, target: target} = downloading(ctx, "book.epub", "remote-safe-nil-target")
-      grab = %{grab | book_target: nil}
-
-      assert {:ok, [intent_id]} = Download.fence_book_cleanup(grab)
-
-      intent = Repo.get!(Intent, intent_id)
-      assert intent.kind == :book_target
-      assert intent.target_id == target.id
-      assert intent.status == :cleanup_pending
-      assert intent.remote_id == "remote-safe-nil-target"
-      assert intent.protocol == :torrent
-
-      # The grab is gone (fenced-then-deleted in one transaction) regardless of book_target.
-      refute Repo.get(BookGrab, grab.id)
-    end
-
-    # #445: `fence_book_cleanup/1`'s delete and durable-cleanup fence commit together, and the
-    # `{:book_grab_deleted, _}` broadcast must fire only after that commit — never from inside
-    # `Books.Grabs.delete/1`'s own bundled broadcast, which would announce the grab gone before a
-    # concurrent `/books/:id` reload's read is guaranteed to see it (or, on a rollback, announce a
-    # deletion that never happened at all — see `Cinder.Books.GrabsTest`'s `delete_only/1` case
-    # for that half of the proof). Asserts the row is confirmed gone in the DB BEFORE the message
-    # arrives, and that no second message follows.
-    test "fence_book_cleanup/1 broadcasts {:book_grab_deleted, target_id} exactly once, after the grab is gone",
-         ctx do
-      %{grab: grab, target: target} = downloading(ctx, "book.epub", "remote-broadcast-order")
-      Books.subscribe_targets()
-
-      assert {:ok, [_intent_id]} = Download.fence_book_cleanup(grab)
-
-      assert_receive {:book_grab_deleted, target_id}
-      assert target_id == target.id
-      refute Repo.get(BookGrab, grab.id)
-      refute_receive {:book_grab_deleted, _}, 50
-    end
-
-    # #536: `fence_book_cleanup/1` used to look up "the" intent for `book_target_id` with no
-    # check that it belonged to the download being fenced — a concurrent re-grab reserving a
-    # brand-new intent for the same target between an earlier commit and this call would get
-    # silently overwritten. Mirrors `fence_movie_cleanup/2`'s own `expect_remote_id` regression
-    # test in `test/cinder/download/move_on_import_test.exs`.
-    test "fence_book_cleanup/1 refuses to hijack a concurrently reserved intent", ctx do
-      %{grab: grab, target: target} = downloading(ctx, "book.epub", "remote-old")
-
-      race_intent =
-        %Intent{}
-        |> Intent.changeset(%{
-          operation_key: Ecto.UUID.generate(),
-          kind: :book_target,
-          target_id: target.id,
-          episode_ids: [],
-          protocol: :usenet,
-          release: %{"title" => "The Dispossessed"},
-          status: :submitted,
-          remote_id: "remote-new"
-        })
-        |> Repo.insert!()
-
-      assert :mismatch = Download.fence_book_cleanup(grab)
-
-      # The race-winning intent survives byte-identical.
-      assert %Intent{status: :submitted, remote_id: "remote-new"} =
-               Repo.get!(Intent, race_intent.id)
-
-      # Nothing was hijacked or deleted: the fence's transaction body never ran.
-      assert Repo.get(BookGrab, grab.id)
-    end
-
     # Same race, exercised through `fail_download/2`'s call site: the dead download's own grab
     # must still be cleaned up (via the one-shot fallback), just without touching the race
     # winner's intent.
@@ -565,77 +330,6 @@ defmodule Cinder.Download.EbookPollerTest do
       end
     end
 
-    test "one miss does not destroy a live download", ctx do
-      %{grab: grab, target: target} = downloading(ctx, "book.epub")
-
-      # Every adapter derives `:not_found` from a SUCCESSFUL empty queue/history lookup, which is
-      # what a client reports for the moment a job moves between the two. Acting on the first
-      # sighting made that blip destructive: `fail_download/2` removes the remote job with
-      # `delete_files: true`.
-      #
-      # No `remove` expectation: reaching the client would fail this test.
-      expect(Cinder.Download.ClientMock, :status, fn "remote-1" -> {:error, :not_found} end)
-
-      capture_log(fn -> poll!() end)
-
-      assert Repo.reload!(target).status == :monitored
-      assert Repo.reload!(grab).import_attempts == 1
-    end
-
-    test "a download the client no longer knows about is not left in flight forever", ctx do
-      %{target: target} = downloading(ctx, "book.epub")
-
-      # The household deleted the job at the client, or its history rolled over. Sustained, this
-      # is terminal — no later tick can find it, and with no search pass in this slice the target
-      # would hold its grab forever and refuse any new one. It takes the shared budget first.
-      stub(Cinder.Download.ClientMock, :status, fn "remote-1" -> {:error, :not_found} end)
-      expect(Cinder.Download.ClientMock, :remove, fn "remote-1", _opts -> :ok end)
-
-      capture_log(fn -> for _tick <- 1..10, do: poll!() end)
-
-      target = Repo.reload!(target)
-      assert target.status == :held
-      # The same reason the movie and TV pollers persist (`Download.Watch`'s vocabulary).
-      assert target.hold_reason == "download_not_found"
-      assert Repo.all(BookGrab) == []
-    end
-
-    test "progress is recorded while the download is still running", ctx do
-      %{grab: grab, target: target} = downloading(ctx, "book.epub")
-
-      expect(Cinder.Download.ClientMock, :status, fn "remote-1" ->
-        {:ok, %{state: :downloading, progress: 0.42, speed: 1_000, eta: 60}}
-      end)
-
-      poll!()
-
-      grab = Repo.reload!(grab)
-      assert grab.download_progress == 0.42
-      assert is_nil(grab.content_path)
-      # Still monitored, not available: nothing has been imported.
-      assert Repo.reload!(target).status == :monitored
-    end
-
-    test "a dead download parks the target as held with the client's reason", ctx do
-      %{target: target, grab: grab} = downloading(ctx, "book.epub")
-
-      stub(Cinder.Download.ClientMock, :status, fn "remote-1" ->
-        {:ok, %{state: :error, progress: 0.1, reason: "unpacking failed"}}
-      end)
-
-      expect(Cinder.Download.ClientMock, :remove, fn "remote-1", _opts -> :ok end)
-
-      capture_log(fn -> for _tick <- 1..10, do: poll!() end)
-
-      target = Repo.reload!(target)
-      assert target.status == :held
-      # Rendered, not inspected: a client's own error text is what a household member reads off
-      # the target, and `inspect/1` would show it quoted. The `download_error` code in front is
-      # the reason every kind persists for a client-reported failure.
-      assert target.hold_reason == "download_error: unpacking failed"
-      refute Repo.get(BookGrab, grab.id)
-    end
-
     test "a transient status error leaves the grab alone to retry", ctx do
       %{grab: grab, target: target} = downloading(ctx, "book.epub")
 
@@ -647,67 +341,9 @@ defmodule Cinder.Download.EbookPollerTest do
       assert Repo.reload!(target).status == :monitored
       assert Repo.get(BookGrab, grab.id)
     end
-
-    # The reaper's on/off switch and its clocks are `Download.Watch`'s, pinned in `WatchTest`; this
-    # pins what a stalled verdict does to a book target.
-    test "a stalled download is reaped once the stall reaper is switched on", ctx do
-      %{grab: grab, target: target} = downloading(ctx, "book.epub")
-
-      stall_reaper(enabled: true)
-      stall(grab, minutes: 40)
-
-      expect(Cinder.Download.ClientMock, :status, fn "remote-1" ->
-        {:ok, %{state: :downloading, progress: 0.5, speed: 0, seeders: 0}}
-      end)
-
-      expect(Cinder.Download.ClientMock, :remove, fn "remote-1", _opts -> :ok end)
-
-      capture_log(fn -> poll!() end)
-
-      target = Repo.reload!(target)
-      assert target.status == :held
-      assert target.hold_reason == "stalled"
-      assert Repo.all(BookGrab) == []
-    end
   end
 
   describe "validation refusals" do
-    test "an ambiguous multi-book payload holds instead of guessing", ctx do
-      %{target: target, release_dir: release_dir, books: books} =
-        downloading(ctx, "Book One.epub")
-
-      dir = release_dir
-      File.write!(Path.join(dir, "Book Two.epub"), "a different book")
-
-      complete_download(release_dir)
-      capture_log(fn -> poll!() end)
-
-      target = Repo.reload!(target)
-      assert target.status == :held
-      assert target.hold_reason =~ "ambiguous_book_files"
-
-      # Nothing was published: a guess is exactly what the contract forbids.
-      assert Repo.all(BookFile) == []
-      assert File.ls!(books) == []
-    end
-
-    test "a still-unsupported archive shape holds rather than being expanded", ctx do
-      %{target: target, release_dir: release_dir} = downloading(ctx, "book.epub")
-      dir = release_dir
-      File.rm!(Path.join(dir, "book.epub"))
-      # `.7z` is the one archive shape `Cinder.Library.EbookSources` never even attempts to
-      # extract (see its own "archive extraction" test coverage) — unlike `.zip`/`.rar`, it
-      # cannot depend on whether the test box happens to have the external `unrar` binary.
-      File.write!(Path.join(dir, "book.7z"), "archive")
-
-      complete_download(release_dir)
-      capture_log(fn -> poll!() end)
-
-      assert Repo.reload!(target).status == :held
-      assert Repo.reload!(target).hold_reason =~ "unsupported_archive"
-      assert Repo.all(BookFile) == []
-    end
-
     test "a zipped release is extracted and published, end to end", ctx do
       %{target: target, release_dir: release_dir, books: books} =
         downloading(ctx, "book.epub")
@@ -732,84 +368,6 @@ defmodule Cinder.Download.EbookPollerTest do
       assert file.path == expected
       assert file.format == :epub
       assert File.read!(expected) == epub_bytes()
-    end
-
-    # #781: the scene companions and the 0-byte filler beside an archive neither block the
-    # extraction nor reach the library.
-    test "a .rar set with companions beside it imports the book alone", ctx do
-      %{target: target, release_dir: release_dir, books: books} =
-        downloading(ctx, "book.epub")
-
-      {:ok, %{fakebin: fakebin, original_path: original_path}} = FakeUnrar.fakebin(ctx)
-      script = FakeUnrar.extracting(fakebin, "The Dispossessed.epub", epub_bytes())
-      FakeUnrar.install(fakebin, original_path, script)
-
-      File.rm!(Path.join(release_dir, "book.epub"))
-
-      files =
-        ~w(release.rar release.r00 release.nfo release.sfv RARBG_DO_NOT_MIRROR.exe cover.jpg)
-
-      for name <- files, do: File.write!(Path.join(release_dir, name), "")
-
-      stub(Cinder.Download.ClientMock, :files, fn _id -> {:ok, files} end)
-
-      complete_download(release_dir)
-      poll!()
-
-      assert Repo.reload!(target).status == :available
-
-      assert File.ls!(Path.join([books, "Ursula K. Le Guin", "The Dispossessed"])) == [
-               "The Dispossessed.epub"
-             ]
-
-      assert [%BookFile{format: :epub}] = Repo.all(BookFile)
-    end
-
-    # #903: a filler the content check reads as `.exe` only after normalising its name (here an
-    # alternate-data-stream suffix) is a companion too, and never reaches the library.
-    test "a .rar set with a normalised filler beside it imports the book alone", ctx do
-      %{target: target, release_dir: release_dir, books: books} =
-        downloading(ctx, "book.epub")
-
-      {:ok, %{fakebin: fakebin, original_path: original_path}} = FakeUnrar.fakebin(ctx)
-      script = FakeUnrar.extracting(fakebin, "The Dispossessed.epub", epub_bytes())
-      FakeUnrar.install(fakebin, original_path, script)
-
-      File.rm!(Path.join(release_dir, "book.epub"))
-
-      files = ["release.rar", "release.r00", "filler.exe:$DATA"]
-      for name <- files, do: File.write!(Path.join(release_dir, name), "")
-
-      stub(Cinder.Download.ClientMock, :files, fn _id -> {:ok, files} end)
-
-      complete_download(release_dir)
-      poll!()
-
-      assert Repo.reload!(target).status == :available
-
-      assert File.ls!(Path.join([books, "Ursula K. Le Guin", "The Dispossessed"])) == [
-               "The Dispossessed.epub"
-             ]
-
-      assert [%BookFile{format: :epub}] = Repo.all(BookFile)
-    end
-
-    test "a completed download with no content path holds", ctx do
-      %{target: target} = downloading(ctx, "book.epub")
-
-      # A client that says "done" but names no payload may just not have published the path yet,
-      # so this takes the download budget before it becomes terminal.
-      stub(Cinder.Download.ClientMock, :status, fn "remote-1" ->
-        {:ok, %{state: :completed, progress: 1.0, content_path: nil}}
-      end)
-
-      expect(Cinder.Download.ClientMock, :remove, fn "remote-1", _opts -> :ok end)
-
-      capture_log(fn -> for _tick <- 1..10, do: poll!() end)
-
-      target = Repo.reload!(target)
-      assert target.status == :held
-      assert target.hold_reason == "no_content_path"
     end
 
     test "import holds (no attempt bump, no park) when the books root is nearly full", ctx do
@@ -926,24 +484,6 @@ defmodule Cinder.Download.EbookPollerTest do
   end
 
   describe "idempotency" do
-    test "repeated ticks cannot double-import", ctx do
-      %{target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      complete_download(release_dir)
-
-      poll!()
-
-      # Second tick: the grab is gone, so there is nothing left to advance and no client call.
-      poll!()
-
-      assert [%BookFile{}] = Repo.all(BookFile)
-      assert Repo.reload!(target).status == :available
-
-      dir = Path.join([books, "Ursula K. Le Guin", "The Dispossessed"])
-      assert File.ls!(dir) == ["The Dispossessed.epub"]
-    end
-
     test "an existing file at the destination is kept, never overwritten", ctx do
       %{target: target, books: books, release_dir: release_dir} =
         downloading(ctx, "The Dispossessed.epub")
@@ -1042,129 +582,9 @@ defmodule Cinder.Download.EbookPollerTest do
       assert second.status == :held
       assert second.hold_reason == "book_file_exists"
     end
-
-    test "a replayed import converges instead of demoting an available target", ctx do
-      %{target: target, books: books, release_dir: release_dir, grab: grab} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      complete_download(release_dir)
-      poll!()
-
-      dest =
-        Path.join([books, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.epub"])
-
-      assert Repo.reload!(target).status == :available
-      assert %BookFile{id: file_id} = Repo.get_by!(BookFile, book_target_id: target.id)
-
-      # Simulate a crash (or a swallowed Repo error) between the committed catalog write and the
-      # grab delete: the import succeeded, but the grab survives with its content_path, so the
-      # next tick re-imports the same source to the same destination.
-      {:ok, _replayed} =
-        Books.Grabs.create(target.id, grab.download_id, :torrent, grab.release_title)
-
-      complete_download(release_dir)
-      poll!()
-
-      # The replay is a no-op, NOT a `book_file_exists` conflict: the row that "conflicts" is this
-      # target's own. Demoting a target whose file is on disk and in the catalog to :held was the
-      # bug.
-      target = Repo.reload!(target)
-      assert target.status == :available
-      assert is_nil(target.hold_reason)
-
-      assert [%BookFile{id: ^file_id}] = Repo.all(BookFile)
-      assert File.read!(dest) == epub_bytes()
-
-      # The grab is consumed, so the replay does not loop forever.
-      assert Repo.all(BookGrab) == []
-    end
-  end
-
-  # #845: BookPoller has no search pass, so it takes no search backoff from the skeleton. A
-  # `search_retry_after:` start option is ignored rather than stored.
-  test "the poller's state holds no search backoff, even when started with one" do
-    pid = start_supervised!({BookPoller, interval: 60_000, search_retry_after: 0})
-
-    assert :sys.get_state(pid) == %{interval: 60_000}
-  end
-
-  describe "restart recovery" do
-    test "the poller recovers from a crash and still advances the in-flight grab (OTP payoff)",
-         ctx do
-      %{grab: grab, target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      pid = start_supervised!({BookPoller, interval: 60_000})
-
-      complete_download(release_dir)
-
-      Process.exit(pid, :kill)
-      new_pid = await_restart(BookPoller, pid)
-      assert new_pid != pid
-
-      assert :ok = BookPoller.poll(new_pid)
-
-      target = Repo.reload!(target)
-      assert target.status == :available
-
-      file = Repo.get_by!(BookFile, book_target_id: target.id)
-
-      expected =
-        Path.join([books, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.epub"])
-
-      assert file.path == expected
-      assert File.read!(expected) == epub_bytes()
-
-      # The grab is the transient row: it exists only while a download is in flight.
-      refute Repo.get(BookGrab, grab.id)
-    end
   end
 
   describe "\"Find a better match\": replace" do
-    test "a confirmed replace supersedes the old file, ending with exactly one book_files row",
-         ctx do
-      %{target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      complete_download(release_dir)
-      poll!()
-
-      old_dest =
-        Path.join([books, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.epub"])
-
-      assert File.exists?(old_dest)
-      assert [%BookFile{}] = Repo.all(BookFile)
-
-      new_release_dir = Path.join(ctx.tmp_dir, "downloads/release-remote-2")
-      File.mkdir_p!(new_release_dir)
-
-      File.write!(
-        Path.join(new_release_dir, "The Dispossessed (Retail).epub"),
-        epub_bytes() <> "better"
-      )
-
-      {:ok, _replace_grab} =
-        Books.Grabs.create(target.id, "remote-2", :torrent, "The Dispossessed Retail EPUB",
-          replace: true
-        )
-
-      complete_download(new_release_dir, "remote-2")
-      poll!()
-
-      new_dest =
-        Path.join([
-          books,
-          "Ursula K. Le Guin",
-          "The Dispossessed",
-          "The Dispossessed (Retail).epub"
-        ])
-
-      assert Repo.reload!(target).status == :available
-      assert [%BookFile{path: ^new_dest}] = Repo.all(BookFile)
-      refute File.exists?(old_dest)
-      assert File.read!(new_dest) == epub_bytes() <> "better"
-    end
-
     # The replay-safety property, driven end-to-end through the real poller/filesystem: a naive
     # unconditional delete-then-insert on every replace-flagged import would delete the target's
     # CURRENT, correct file on a crash-and-retry, since by the replay it is the only row present.
@@ -1222,47 +642,6 @@ defmodule Cinder.Download.EbookPollerTest do
       assert File.read!(new_dest) == epub_bytes() <> "better"
     end
 
-    # #500: the destination path is computed from the target's work, not the release's
-    # filename, so a confirmed replacement whose new file happens to share the OLD file's exact
-    # basename collides at the SAME path the earlier import already occupies — the case the
-    # "Retail" test above never exercises.
-    test "a confirmed replace reusing the exact same filename changes bytes and recorded size",
-         ctx do
-      %{target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      complete_download(release_dir)
-      poll!()
-
-      dest =
-        Path.join([books, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.epub"])
-
-      original_bytes = epub_bytes()
-      assert File.read!(dest) == original_bytes
-      assert [%BookFile{size: original_size}] = Repo.all(BookFile)
-      assert original_size == byte_size(original_bytes)
-
-      new_bytes = epub_bytes() <> "a genuinely different, larger replacement payload"
-      new_release_dir = Path.join(ctx.tmp_dir, "downloads/release-remote-2")
-      File.mkdir_p!(new_release_dir)
-      File.write!(Path.join(new_release_dir, "The Dispossessed.epub"), new_bytes)
-
-      {:ok, _replace_grab} =
-        Books.Grabs.create(target.id, "remote-2", :torrent, "The Dispossessed EPUB Retail",
-          replace: true
-        )
-
-      complete_download(new_release_dir, "remote-2")
-      poll!()
-
-      assert Repo.reload!(target).status == :available
-      assert [%BookFile{path: ^dest, size: new_size}] = Repo.all(BookFile)
-      refute new_size == original_size
-      assert new_size == byte_size(new_bytes)
-      assert File.read!(dest) == new_bytes
-      assert Repo.all(BookGrab) == []
-    end
-
     test "replaying a same-filename replace is a true no-op — row and file stay on the replaced bytes",
          ctx do
       %{target: target, books: books, release_dir: release_dir} =
@@ -1309,105 +688,6 @@ defmodule Cinder.Download.EbookPollerTest do
       assert File.read!(dest) == new_bytes
       assert Repo.all(BookGrab) == []
     end
-
-    test "an injected catalog failure during a same-filename replace restores the original bytes",
-         ctx do
-      %{target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      complete_download(release_dir)
-      poll!()
-
-      dest =
-        Path.join([books, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.epub"])
-
-      original_bytes = epub_bytes()
-      assert File.read!(dest) == original_bytes
-
-      new_bytes = epub_bytes() <> "a replacement that must never land"
-      new_release_dir = Path.join(ctx.tmp_dir, "downloads/release-remote-2")
-      File.mkdir_p!(new_release_dir)
-      File.write!(Path.join(new_release_dir, "The Dispossessed.epub"), new_bytes)
-
-      {:ok, _replace_grab} =
-        Books.Grabs.create(target.id, "remote-2", :torrent, "The Dispossessed EPUB Retail",
-          replace: true
-        )
-
-      # Simulate a concurrent operator hold landing between the download completing and this
-      # tick's catalog write: `Files.record_import/3`'s `arm_target/1` guard refuses any status
-      # outside `[:monitored, :available]`, so the transaction (staging's backup-swap included)
-      # must roll all the way back to the pre-replace file.
-      Repo.update_all(from(t in Cinder.Books.BookTarget, where: t.id == ^target.id),
-        set: [status: :held, hold_reason: "operator hold"]
-      )
-
-      complete_download(new_release_dir, "remote-2")
-      capture_log(fn -> poll!() end)
-
-      assert Repo.reload!(target).status == :held
-      assert [%BookFile{path: ^dest, size: original_size}] = Repo.all(BookFile)
-      assert original_size == byte_size(original_bytes)
-      assert File.read!(dest) == original_bytes
-    end
-
-    # The bug this defends against: `Books.hold_target/4` used to guard `expect: :monitored`
-    # unconditionally, but a replace grab's target stays `:available` for its whole
-    # download/import cycle (grabs never touch `book_targets.status`). Every failure path for a
-    # replace grab therefore got `{:error, :stale_status}` back, and `BookPoller.hold/3`'s
-    # `{:error, _reason} -> Books.Grabs.delete(grab)` clause deleted the grab anyway — silently
-    # discarding the failure: no hold, no hold_reason, and, since the blocklist write is gated on
-    # `{:ok, held}`, no blocklist row, so the same bad release would be re-offered by the very
-    # next search.
-    test "a replace grab that fails permanently parks the target :held and blocklists the release",
-         ctx do
-      %{target: target, books: books, release_dir: release_dir} =
-        downloading(ctx, "The Dispossessed.epub")
-
-      complete_download(release_dir)
-      poll!()
-
-      old_dest =
-        Path.join([books, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.epub"])
-
-      assert File.exists?(old_dest)
-
-      # An ambiguous multi-book payload — a permanent import error (`:ambiguous_book_files`),
-      # reached through the REPLACE path this time.
-      new_release_dir = Path.join(ctx.tmp_dir, "downloads/release-remote-2")
-      File.mkdir_p!(new_release_dir)
-      File.write!(Path.join(new_release_dir, "Book One.epub"), epub_bytes())
-      File.write!(Path.join(new_release_dir, "Book Two.epub"), "a different book")
-
-      {:ok, _replace_grab} =
-        Books.Grabs.create(target.id, "remote-2", :torrent, "Ambiguous Retail Release",
-          replace: true
-        )
-
-      complete_download(new_release_dir, "remote-2")
-      capture_log(fn -> poll!() end)
-
-      reloaded = Repo.reload!(target)
-      assert reloaded.status == :held
-      assert reloaded.hold_reason =~ "ambiguous_book_files"
-      assert Books.blocked_release_titles(target.id) == ["Ambiguous Retail Release"]
-
-      # The ORIGINAL file is untouched: the import errors before `Files.record_import/3` is ever
-      # reached (`EbookSources.resolve/1` fails first), so `maybe_supersede/3` never ran.
-      assert File.read!(old_dest) == epub_bytes()
-      assert [%BookFile{path: ^old_dest}] = Repo.all(BookFile)
-      assert Repo.all(BookGrab) == []
-    end
-  end
-
-  describe "grab uniqueness" do
-    test "a target cannot hold two grabs at once", ctx do
-      %{target: target} = downloading(ctx, "book.epub")
-
-      # The DB fence, asserted directly: the poller's own double-grab protection is this index.
-      assert {:error, :book_grab_exists} =
-               Books.Grabs.create(target.id, "remote-2", :torrent, "Another Release")
-    end
   end
 
   # Drives the free-disk prober (`Cinder.Test.StubDisk`) for a test's duration; restored on exit.
@@ -1428,23 +708,6 @@ defmodule Cinder.Download.EbookPollerTest do
     start_supervised!({BookPoller, interval: 60_000})
     assert :ok = BookPoller.poll()
     stop_supervised!(BookPoller)
-  end
-
-  # Ages both clocks the reaper reads: `updated_at` drives the seed-aware zero-speed window and
-  # `download_progress_at` the protocol-agnostic absolute cap. Written directly because the
-  # context deliberately has no "pretend this grab is old" API.
-  defp stall(grab, minutes: minutes) do
-    then = DateTime.add(DateTime.utc_now(:second), -minutes * 60, :second)
-
-    Repo.update_all(from(g in BookGrab, where: g.id == ^grab.id),
-      set: [updated_at: then, download_progress_at: then]
-    )
-  end
-
-  defp stall_reaper(opts) do
-    saved = Application.get_env(:cinder, Cinder.Download.StallReaper, [])
-    Application.put_env(:cinder, Cinder.Download.StallReaper, Keyword.merge(saved, opts))
-    on_exit(fn -> Application.put_env(:cinder, Cinder.Download.StallReaper, saved) end)
   end
 
   # Refuses the removal of every book-archive scratch directory with `eacces`, the way

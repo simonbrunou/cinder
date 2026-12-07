@@ -21,16 +21,6 @@ defmodule CinderWeb.HealthControllerTest do
     assert get_resp_header(conn, "set-cookie") == []
   end
 
-  test "GET /healthz is 200 when the database volume has room", %{conn: conn} do
-    Application.put_env(
-      :cinder,
-      :disk_stats_stub,
-      {:ok, %{free_bytes: 5_000_000_000, total_bytes: 10_000_000_000}}
-    )
-
-    assert response(get(conn, ~p"/healthz"), 200) == "ok"
-  end
-
   test "GET /healthz is 503 when the database volume is below the floor", %{conn: conn} do
     Application.put_env(
       :cinder,

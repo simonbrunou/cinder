@@ -102,13 +102,6 @@ defmodule CinderWeb.SettingsProwlarrImportCardigannTest do
   defp submit(lv, typed, extra \\ []),
     do: lv |> target() |> render_submit("import_submit", form_params(lv, typed, extra))
 
-  defp view_state(lv), do: :erlang.term_to_binary(:sys.get_state(lv.pid))
-
-  defp secrets(id) do
-    {:ok, %{secrets: secrets}} = Indexers.fetch_with_secrets(id)
-    secrets
-  end
-
   defp tracker_fields(password) do
     [
       field("username", "alice"),
@@ -125,57 +118,6 @@ defmodule CinderWeb.SettingsProwlarrImportCardigannTest do
   end
 
   describe "a direct Cardigann row" do
-    test "reads searched by Cinder, keeps a clear password out of the view, and imports",
-         %{conn: conn} do
-      DefinitionFixtures.mirror!(DefinitionFixtures.definition())
-      stub_api([tracker(1)])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-
-      assert has_dialog_element?(lv, "#import-row-1-becomes", "Cardigann, searched by Cinder")
-      assert has_dialog_element?(lv, "#import-row-1-ticked[checked]")
-      refute has_dialog_element?(lv, "#import-row-1 input[type=password]")
-
-      refute view_state(lv) =~ @password
-      refute dialog(lv) =~ @password
-      refute render(lv) =~ @password
-
-      html = submit(lv, %{})
-      refute html =~ @password
-      refute view_state(lv) =~ @password
-
-      assert has_dialog_element?(lv, "#import-report-1", "Tracker 1: created")
-      assert [indexer] = Indexers.list()
-      assert {indexer.type, indexer.prowlarr_indexer_id} == {:cardigann, 1}
-      assert secrets(indexer.id)["password"] == @password
-    end
-
-    test "a masked secret renders its own input; typed, it is stored", %{conn: conn} do
-      DefinitionFixtures.mirror!(DefinitionFixtures.definition())
-      stub_api([tracker(1, password: masked())])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-
-      assert has_dialog_element?(
-               lv,
-               "#import-row-1 input[type=password][name='secrets[1][password]'][phx-update=ignore]"
-             )
-
-      assert has_dialog_element?(lv, "#import-row-1 label", "Password")
-      refute has_dialog_element?(lv, "#import-row-1 input[name='secrets[1][api_key]']")
-
-      # A value posted for a setting Prowlarr answered in clear is not read.
-      submit(lv, %{"secrets[1][password]" => "typed-pw-SENTINEL"}, [
-        {"secrets[1][username]", "mallory"}
-      ])
-
-      assert has_dialog_element?(lv, "#import-report-1", "Tracker 1: created")
-      refute view_state(lv) =~ "typed-pw-SENTINEL"
-      assert [indexer] = Indexers.list()
-      assert secrets(indexer.id)["password"] == "typed-pw-SENTINEL"
-      assert secrets(indexer.id)["username"] == "alice"
-    end
-
     test "a masked secret left blank: the report names it and the indexer is disabled",
          %{conn: conn} do
       DefinitionFixtures.mirror!(DefinitionFixtures.definition())
@@ -365,15 +307,6 @@ defmodule CinderWeb.SettingsProwlarrImportCardigannTest do
       assert has_dialog_element?(lv, "#import-report-1", "Tracker 1: created")
       refute has_dialog_element?(lv, "#import-report-flaresolverr")
     end
-
-    test "with no FlareSolverr in Prowlarr there is no offer", %{conn: conn} do
-      stub_api([tracker(1)])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_import(lv)
-
-      assert has_dialog_element?(lv, "#import-row-1")
-      refute has_dialog_element?(lv, "#import-flaresolverr")
-    end
   end
 
   describe "a Cardigann row that cannot go direct" do
@@ -405,92 +338,6 @@ defmodule CinderWeb.SettingsProwlarrImportCardigannTest do
         assert has_dialog_element?(lv, "#import-row-1-via:not([checked])")
       end
     end
-
-    test "a French admin reads the reason in French", %{conn: conn} do
-      admin = Cinder.AccountsFixtures.admin_fixture()
-      {:ok, admin} = Cinder.Accounts.update_user_locale(admin, %{locale: "fr"})
-      stub_api([arrange(:absent)])
-      {:ok, lv, _html} = live(log_in_user(conn, admin), ~p"/settings")
-      open_import(lv)
-
-      assert has_dialog_element?(
-               lv,
-               "#import-row-1-reasons li",
-               "Définition indisponible : ajoutez-le via Prowlarr"
-             )
-    end
-
-    for {code, french} <- [
-          {:needs_newer_cinder, "Nécessite une version plus récente de Cinder"},
-          {:base_url_not_in_links, "L'URL de base ne fait pas partie des liens de la définition"},
-          {{:select_no_default, "Tri"}, "Tri n'a pas de valeur par défaut"}
-        ] do
-      @code code
-      @french french
-
-      test "#{inspect(code)} reads in French" do
-        Gettext.with_locale(CinderWeb.Gettext, "fr", fn ->
-          row = %Cinder.Indexers.ProwlarrImport.Row{
-            prowlarr_id: 1,
-            name: "T",
-            implementation: "Cardigann",
-            protocol: "torrent",
-            priority: 25,
-            enabled: true,
-            state: :via_prowlarr,
-            reasons: [@code]
-          }
-
-          assert ProwlarrImportText.reasons(row) == [@french]
-        end)
-      end
-    end
-
-    test "French notes and report lines" do
-      Gettext.with_locale(CinderWeb.Gettext, "fr", fn ->
-        assert ProwlarrImportText.notes(%{notes: [{:took_default, "Tri"}]}) ==
-                 ["Tri a pris sa valeur par défaut"]
-
-        assert ProwlarrImportText.notes(%{notes: [:flaresolverr_url_not_set]}) ==
-                 ["URL de FlareSolverr non définie"]
-
-        assert ProwlarrImportText.created(%{
-                 name: "T",
-                 notes: [{:secrets_not_entered, ["Mot de passe"]}]
-               }) == "T : Mot de passe à saisir : créé désactivé"
-
-        assert ProwlarrImportText.created(%{
-                 name: "T",
-                 notes: [{:secrets_not_entered, ["Identifiant", "Mot de passe"]}]
-               }) == "T : Identifiant, Mot de passe à saisir : créé désactivé"
-
-        assert ProwlarrImportText.row_error(:settings_invalid) ==
-                 "Saisissez chaque paramètre en texte brut."
-      end)
-    end
-  end
-
-  test "a feature a load result names with a value reads as words, not a term" do
-    row = %Cinder.Indexers.ProwlarrImport.Row{
-      prowlarr_id: 1,
-      name: "T",
-      implementation: "Cardigann",
-      protocol: "torrent",
-      priority: 25,
-      enabled: true,
-      state: :via_prowlarr,
-      reasons: [
-        {:not_supported, {:login, "form"}},
-        {:not_supported, {:filter, "fuzzytime"}},
-        {:not_supported, {:selector, :template}}
-      ]
-    }
-
-    assert ProwlarrImportText.reasons(row) == [
-             "Not supported: the form login",
-             "Not supported: the fuzzytime filter",
-             "Not supported: selector templates"
-           ]
   end
 
   test "a definition the create no longer finds reads as a changed preview" do

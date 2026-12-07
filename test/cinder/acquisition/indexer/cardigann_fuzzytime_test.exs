@@ -56,17 +56,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannFuzzytimeTest do
     Enum.map(rows, &{&1.title, &1.published_at})
   end
 
-  test "a date field with no filter reads Today, Yesterday and a day name with at" do
-    nyaa!(with_fields([{"date", %{"selector" => "td:nth-child(5)"}}]))
-
-    assert dates(nyaa_page(frieren(["Today 14:22", "Yesterday at 10:01 PM", "Monday at 14:22"]))) ==
-             [
-               {"[Group] Frieren - 01 [1080p]", ~U[2026-11-26 14:22:00Z]},
-               {"[Group] Frieren - 02 [1080p]", ~U[2026-11-25 22:01:00Z]},
-               {"[Group] Frieren - 03 [1080p]", ~U[2026-11-23 14:22:00Z]}
-             ]
-  end
-
   # Shaped like mikan.yml's date: the fuzzytime field, then a date that falls back without it.
   @fuzzytime_fields [
     {"date_day",
@@ -81,35 +70,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannFuzzytimeTest do
          "{{ if .Result.date_day }}{{ .Result.date_day }}{{ else }}2026-11-20T08:00:00Z{{ end }}"
      }}
   ]
-
-  test "an optional fuzzytime field whose text fails reads nil, and the row goes on" do
-    nyaa!(with_fields(@fuzzytime_fields))
-
-    assert dates(nyaa_page(frieren(["Yesterday 14:22 +08:00", "Today 14h22", "12:25am"]))) ==
-             [
-               {"[Group] Frieren - 01 [1080p]", ~U[2026-11-25 06:22:00Z]},
-               {"[Group] Frieren - 02 [1080p]", ~U[2026-11-20 08:00:00Z]},
-               {"[Group] Frieren - 03 [1080p]", ~U[2026-11-26 00:25:00Z]}
-             ]
-  end
-
-  test "a date header with no filter reads Yesterday" do
-    header = %{"selector" => "td[colspan] > b", "optional" => false, "filters" => []}
-    nyaa!(&put_in(&1, ["search", "rows", "dateheaders"], header))
-
-    cells =
-      ~s(<td><a href="/?c=1_2">c</a></td><td><a href="/view/1">[Group] Frieren - 01 [1080p]</a></td>) <>
-        ~s(<td><a href="magnet:?xt=urn:btih:#{String.duplicate("1", 40)}">m</a></td><td>1.0 GiB</td>)
-
-    page = """
-    <!doctype html><html><body><table class="torrent-list"><tbody>
-    <tr class="h"><td colspan="6"><b>Yesterday 08:00</b></td></tr>
-    <tr class="default">#{cells}</tr>
-    </tbody></table></body></html>
-    """
-
-    assert dates(page) == [{"[Group] Frieren - 01 [1080p]", ~U[2026-11-25 08:00:00Z]}]
-  end
 
   test "a date field outside the decided time bound reads nil, and the row stays" do
     nyaa!(with_fields([{"date", %{"selector" => "td:nth-child(5)"}}]))

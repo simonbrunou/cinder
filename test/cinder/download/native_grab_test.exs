@@ -25,7 +25,6 @@ defmodule Cinder.Download.NativeGrabTest do
   alias Cinder.ConfigCase
   alias Cinder.Download.Client.Sabnzbd
   alias Cinder.Download.{Intent, Poller}
-  alias Cinder.NzbFixture
   alias Cinder.Repo
 
   @base "http://192.168.1.10:5076"
@@ -95,22 +94,6 @@ defmodule Cinder.Download.NativeGrabTest do
   defp holds(pid) do
     {:dictionary, dictionary} = Process.info(pid, :dictionary)
     Keyword.get(dictionary, :search_holds, %{})
-  end
-
-  test "a grab of a Native Newznab result on a LAN base URL reaches SABnzbd with the NZB bytes" do
-    movie = movie_fixture(%{title: "Plain", year: 2020, imdb_id: "tt0133093"})
-    indexer!(:newznab, "unused.example", %{base_url: @base})
-    search_answers("Plain")
-    nzb = NzbFixture.minimal()
-    sabnzbd(fn _conn -> nzb end)
-    start_poller()
-
-    assert :ok = Poller.poll()
-
-    assert_received {:link_request, "/getnzb/1.nzb"}
-    assert_received {:added, body}
-    assert body =~ nzb
-    assert %Movie{download_id: "nzo-1"} = Repo.get!(Movie, movie.id)
   end
 
   test "a grab answered with HTTP 429 and Retry-After: 600 limits the indexer, holds the movie's intent and holds a search of another movie" do

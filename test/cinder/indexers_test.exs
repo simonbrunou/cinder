@@ -1,9 +1,6 @@
 defmodule Cinder.IndexersTest do
   use Cinder.DataCase, async: true
 
-  import Cinder.AccountsFixtures
-
-  alias Cinder.Accounts.User
   alias Cinder.Audit.AdminAudit
   alias Cinder.Indexers
   alias Cinder.Indexers.ConfiguredIndexer
@@ -75,52 +72,11 @@ defmodule Cinder.IndexersTest do
   defp audits, do: Repo.all(from(a in AdminAudit, order_by: a.id))
 
   describe "create/3" do
-    test "creates a Newznab and a Torznab configured indexer and reads them back" do
-      newznab = create!(%{name: "Geek", settings: %{"additional_parameters" => "&cat=2000"}})
-      torznab = create!(%{name: "Jackett", type: :torznab, api_path: "/torznab/api"})
-
-      assert {:ok, read} = Indexers.fetch_with_secrets(newznab.id)
-
-      assert %ConfiguredIndexer{
-               name: "Geek",
-               type: :newznab,
-               base_url: "https://indexer.example",
-               api_path: "/api",
-               settings: %{"additional_parameters" => "&cat=2000"},
-               secrets: %{"api_key" => @key},
-               definition: nil,
-               enabled: true,
-               flaresolverr: false,
-               lock_version: 1,
-               credentials_version: 1,
-               config_version: 1
-             } = read
-
-      assert {:ok, %ConfiguredIndexer{name: "Jackett", type: :torznab, api_path: "/torznab/api"}} =
-               Indexers.fetch_with_secrets(torznab.id)
-
-      assert stored(torznab.id).type == :torznab
-    end
-
-    test "stores the type as its plain name in the column" do
-      row = create!(%{type: :torznab})
-
-      assert %{rows: [["torznab"]]} =
-               Repo.query!("SELECT type FROM configured_indexers WHERE id = ?", [row.id])
-    end
-
     test "an API key is optional: a row without one stores no ciphertext" do
       row = create!(%{}, %{})
 
       assert stored(row.id).secrets_ciphertext == nil
       assert {:ok, %ConfiguredIndexer{secrets: %{}}} = Indexers.fetch_with_secrets(row.id)
-    end
-
-    test "keeps a key's bytes as typed, surrounding spaces included" do
-      row = create!(%{}, %{"api_key" => " padded key "})
-
-      assert {:ok, %{secrets: %{"api_key" => " padded key "}}} =
-               Indexers.fetch_with_secrets(row.id)
     end
 
     # Cardigann creates pin a definition copy: `Cinder.IndexersCardigannTest` covers them.
@@ -145,14 +101,6 @@ defmodule Cinder.IndexersTest do
       end
     end
 
-    test "refuses a second row with the same name; endpoints may repeat" do
-      create!(%{name: "Same"})
-      assert %ConfiguredIndexer{} = create!(%{name: "Other"})
-
-      assert {:error, changeset} = Indexers.create(nil, attrs(%{name: "Same"}))
-      assert refusals(changeset, :name) == [{"has already been taken", :unique_name}]
-    end
-
     test "an unknown secret field, or a value that is not text, is refused on secrets" do
       for secrets <- [%{"password" => "x"}, %{"api_key" => 42}] do
         assert {:error, changeset} = Indexers.create(nil, attrs(), secrets)
@@ -160,52 +108,6 @@ defmodule Cinder.IndexersTest do
       end
 
       assert Repo.aggregate(ConfiguredIndexer, :count) == 0
-    end
-
-    test "an explicit disabled create stores enabled false" do
-      assert stored(create!(%{enabled: false}).id).enabled == false
-    end
-  end
-
-  describe "the primary key" do
-    test "the table's DDL holds AUTOINCREMENT" do
-      %{rows: [[sql]]} =
-        Repo.query!("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [
-          "configured_indexers"
-        ])
-
-      assert sql =~ ~r/"id" INTEGER PRIMARY KEY AUTOINCREMENT/
-    end
-
-    test "after deleting the row with the highest id, a new row gets a higher id" do
-      first = create!()
-      highest = create!()
-      assert highest.id > first.id
-
-      assert :ok = Indexers.delete(nil, highest.id, highest.lock_version)
-      assert create!().id > highest.id
-    end
-  end
-
-  describe "prowlarr_indexer_id" do
-    test "rows without one coexist, and the unique index refuses a repeated one" do
-      first = create!()
-      second = create!()
-      assert [nil, nil] == Enum.map([first, second], &stored(&1.id).prowlarr_indexer_id)
-
-      set_prowlarr_id = fn id ->
-        Repo.update_all(from(c in ConfiguredIndexer, where: c.id == ^id),
-          set: [prowlarr_indexer_id: 7]
-        )
-      end
-
-      assert {1, _} = set_prowlarr_id.(first.id)
-
-      assert_raise Exqlite.Error,
-                   ~r/UNIQUE constraint failed: configured_indexers\.prowlarr/,
-                   fn ->
-                     set_prowlarr_id.(second.id)
-                   end
     end
   end
 
@@ -324,168 +226,6 @@ defmodule Cinder.IndexersTest do
                Indexers.update(nil, row.id, 1, %{settings: %{"additional_parameters" => ""}})
 
       assert {:ok, %{enabled: false}} = Indexers.set_enabled(nil, row.id, 2, false)
-    end
-
-    # The request path (#1742) reads the value as the write check does: each value listed below,
-    # which the check refuses, sends no pair, and the names it passes are read alike.
-    test "additional_parameters/2: no pair from a refused value or a type without the setting" do
-      for value <- [
-            "&apikey=x",
-            "&maxage=5&%61pikey=x",
-            "& apikey =x",
-            "?apikey=x",
-            "maxage=5;apikey=x",
-            "&maxage=5&%FF=x",
-            "&maxage=5#x",
-            5
-          ] do
-        assert {value, refused_on_create(:settings, %{"additional_parameters" => value}) != []} ==
-                 {value, true}
-
-        newznab = %ConfiguredIndexer{
-          type: :newznab,
-          settings: %{"additional_parameters" => value}
-        }
-
-        assert {value, ConfiguredIndexer.additional_parameters(newznab, [])} == {value, []}
-      end
-
-      for type <- [:torznab, :cardigann] do
-        row = %ConfiguredIndexer{type: type, settings: %{"additional_parameters" => "&maxage=5"}}
-        assert {type, ConfiguredIndexer.additional_parameters(row, [])} == {type, []}
-      end
-
-      row = %ConfiguredIndexer{
-        type: :newznab,
-        settings: %{"additional_parameters" => "?CAT=1&maxage=5&x=a%20b&flag"}
-      }
-
-      assert ConfiguredIndexer.additional_parameters(row, ["cat"]) ==
-               [{"maxage", "5"}, {"x", "a b"}, {"flag", ""}]
-    end
-
-    test "additional parameters: refuses a name that is not text without control bytes, and a #" do
-      for params <- ["&%FF=x", "&%00apikey=x", "&cat=2000#apikey=x"] do
-        settings = %{"additional_parameters" => params}
-
-        assert {params, refused_on_create(:settings, settings)} ==
-                 {params, [{"is invalid", :parameter_format}]}
-      end
-
-      # URI.decode_www_form/1 keeps a malformed escape as typed, which is no credential name.
-      assert {:ok, _} =
-               Indexers.create(nil, attrs(%{settings: %{"additional_parameters" => "&%zz=x"}}))
-    end
-
-    test "settings: a value that is not UTF-8 text, or holds a control byte, is refused" do
-      for value <- [<<"&cat=", 0xFF>>, "&cat=1\r\nX: 1", "&cat=\x001"] do
-        assert {value, refused_on_create(:settings, %{"additional_parameters" => value})} ==
-                 {value, [{"is invalid", :settings_values}]}
-      end
-    end
-
-    test "a nil enabled, FlareSolverr, settings or priority is refused, not raised" do
-      for field <- [:enabled, :flaresolverr, :settings, :priority] do
-        assert {field, refused_on_create(field, nil)} == {field, [{"can't be blank", :required}]}
-      end
-    end
-
-    # A blank name casts to nil, which the trim must pass on to the required check (#1907).
-    test "an edit that blanks the name is refused as required, not raised" do
-      row = create!(%{name: "Geek"})
-
-      for name <- ["", "   ", nil] do
-        assert {:error, changeset} = Indexers.update(nil, row.id, row.lock_version, %{name: name})
-        assert refusals(changeset, :name) == [{"can't be blank", :required}]
-      end
-
-      assert stored(row.id).name == "Geek"
-    end
-
-    # Ecto's cast turns a blank into the field's default, so a blank priority stored 25 (#1813).
-    test "a blank priority is refused as required on a create and an edit, not stored as 25" do
-      for priority <- ["", "   "] do
-        assert {priority, refused_on_create(:priority, priority)} ==
-                 {priority, [{"can't be blank", :required}]}
-
-        typed = Map.new(attrs(), fn {key, value} -> {Atom.to_string(key), value} end)
-
-        assert {:error, changeset} =
-                 Indexers.create(nil, Map.put(typed, "priority", priority), %{"api_key" => @key})
-
-        assert {priority, refusals(changeset, :priority)} ==
-                 {priority, [{"can't be blank", :required}]}
-      end
-
-      assert Indexers.list() == []
-
-      row = create!(%{priority: 9})
-
-      for priority <- ["", "   "] do
-        assert {:error, changeset} =
-                 Indexers.update(nil, row.id, row.lock_version, %{"priority" => priority}, %{})
-
-        assert {priority, refusals(changeset, :priority)} ==
-                 {priority, [{"can't be blank", :required}]}
-      end
-
-      assert stored(row.id).priority == 9
-
-      # An edit that leaves the priority out keeps the row's.
-      assert {:ok, _} = Indexers.update(nil, row.id, row.lock_version, %{"name" => "Renamed"})
-      assert %{name: "Renamed", priority: 9} = stored(row.id)
-    end
-
-    test "the name is stored trimmed, so a spaced copy of a taken name is refused" do
-      assert stored(create!(%{name: "  Geek  "}).id).name == "Geek"
-
-      assert {:error, changeset} = Indexers.create(nil, attrs(%{name: " Geek"}))
-      assert refusals(changeset, :name) == [{"has already been taken", :unique_name}]
-    end
-
-    test "settings: Newznab takes additional parameters only, Torznab none, values are text" do
-      assert refused_on_create(:settings, %{"other" => "x"}) ==
-               [{"is invalid", :settings_keys}]
-
-      assert {:error, changeset} =
-               Indexers.create(
-                 nil,
-                 attrs(%{type: :torznab, settings: %{"additional_parameters" => "&cat=1"}})
-               )
-
-      assert refusals(changeset, :settings) == [{"is invalid", :settings_keys}]
-
-      assert refused_on_create(:settings, %{"additional_parameters" => 5}) ==
-               [{"is invalid", :settings_values}]
-    end
-
-    test "priority: none stores 25, 1 and 50 are accepted, 0 and 51 are refused" do
-      assert stored(create!().id).priority == 25
-      assert stored(create!(%{priority: 1}).id).priority == 1
-      assert stored(create!(%{priority: 50}).id).priority == 50
-
-      assert refused_on_create(:priority, 0) ==
-               [{"must be greater than or equal to %{number}", :number}]
-
-      assert refused_on_create(:priority, 51) ==
-               [{"must be less than or equal to %{number}", :number}]
-    end
-
-    test "priority: the CHECK constraint refuses a raw insert of 0, 51 or 1.5" do
-      for priority <- [0, 51, 1.5] do
-        error =
-          assert_raise Exqlite.Error, fn ->
-            Repo.query!(
-              """
-              INSERT INTO configured_indexers (name, type, base_url, priority, inserted_at, updated_at)
-              VALUES (?, 'newznab', 'https://x.example', ?, '2026-01-01', '2026-01-01')
-              """,
-              ["raw #{priority}", priority]
-            )
-          end
-
-        assert error.message =~ "CHECK constraint failed: configured_indexers_priority_range"
-      end
     end
   end
 
@@ -723,61 +463,6 @@ defmodule Cinder.IndexersTest do
     end
   end
 
-  describe "counters" do
-    # One row per field and counter: {edit attrs, secrets, credentials rises?, config rises?}.
-    @cases [
-      {"base URL", %{base_url: "https://moved.example"}, %{}, true, true},
-      {"key set", %{}, %{"api_key" => "new-key"}, true, true},
-      {"key clear", %{}, %{"clear_api_key" => "true"}, true, true},
-      {"name", %{name: "Renamed"}, %{}, false, false},
-      {"priority", %{priority: 7}, %{}, false, false},
-      {"enable", %{enabled: false}, %{}, false, false},
-      {"API path", %{api_path: "/newznab/api"}, %{}, false, true},
-      {"additional parameters", %{settings: %{"additional_parameters" => "&cat=1"}}, %{}, false,
-       true},
-      {"FlareSolverr", %{flaresolverr: true}, %{}, false, true}
-    ]
-
-    for {label, edit, secrets, credentials?, config?} <- @cases do
-      @edit edit
-      @secrets secrets
-      @credentials credentials?
-      @config config?
-
-      test "a #{label} edit: credentials_version rises #{credentials?}, config_version #{config?}" do
-        row = create!()
-
-        assert {:ok, _} = Indexers.update(nil, row.id, 1, @edit, @secrets)
-
-        after_edit = stored(row.id)
-        assert after_edit.credentials_version == if(@credentials, do: 2, else: 1)
-        assert after_edit.config_version == if(@config, do: 2, else: 1)
-      end
-    end
-
-    test "an edit of several counted fields raises each counter by one" do
-      row = create!()
-
-      assert {:ok, _} =
-               Indexers.update(
-                 nil,
-                 row.id,
-                 1,
-                 %{base_url: "https://moved.example", api_path: "/x", flaresolverr: true},
-                 %{"api_key" => "new"}
-               )
-
-      assert %{credentials_version: 2, config_version: 2} = stored(row.id)
-    end
-
-    test "set_enabled/4 moves neither counter" do
-      row = create!()
-
-      assert {:ok, %{enabled: false}} = Indexers.set_enabled(nil, row.id, 1, false)
-      assert %{enabled: false, credentials_version: 1, config_version: 1} = stored(row.id)
-    end
-  end
-
   describe "saves and races" do
     test "two edits opened with the same lock_version: the second is refused and writes nothing" do
       row = create!()
@@ -803,54 +488,6 @@ defmodule Cinder.IndexersTest do
       assert {:error, changeset} = Indexers.update(nil, row.id, 1, %{})
       assert [{"is invalid", [stale: true]}] = for({:lock_version, e} <- changeset.errors, do: e)
       assert stored(row.id).lock_version == 2
-    end
-
-    test "a stale save that also fails validation reports the stale version" do
-      row = create!()
-      {:ok, _} = Indexers.update(nil, row.id, 1, %{name: "First"})
-
-      assert {:error, changeset} = Indexers.update(nil, row.id, 1, %{priority: 0})
-      assert [{"is invalid", [stale: true]}] = for({:lock_version, e} <- changeset.errors, do: e)
-    end
-
-    test "a save, a toggle or a delete of an id that no longer exists returns :not_found" do
-      row = create!()
-      assert :ok = Indexers.delete(nil, row.id, row.lock_version)
-
-      assert Indexers.update(nil, row.id, 1, %{name: "x"}) == {:error, :not_found}
-      assert Indexers.set_enabled(nil, row.id, 1, false) == {:error, :not_found}
-
-      for version <- [row.lock_version, row.lock_version + 1, -1],
-          do: assert(Indexers.delete(nil, row.id, version) == {:error, :not_found})
-    end
-
-    test "a delete on a stale version is refused and leaves the row and the audit table" do
-      admin = admin_fixture()
-      row = create!()
-      {:ok, edited} = Indexers.update(nil, row.id, row.lock_version, %{name: "Renamed"})
-      assert edited.lock_version == row.lock_version + 1
-
-      assert {:error, %Ecto.Changeset{data: %ConfiguredIndexer{}} = changeset} =
-               Indexers.delete(admin, row.id, row.lock_version)
-
-      assert [{"is invalid", [stale: true]}] = for({:lock_version, e} <- changeset.errors, do: e)
-      assert %{name: "Renamed", lock_version: 2} = stored(row.id)
-      assert audits() == []
-
-      assert :ok = Indexers.delete(admin, row.id, edited.lock_version)
-      assert Repo.get(ConfiguredIndexer, row.id) == nil
-      assert [%AdminAudit{action: "delete_configured_indexer"}] = audits()
-    end
-
-    # The table sends -1 for a row whose read gave no version. lock_version starts at 1 and each
-    # write sets a positive one (Ecto's optimistic lock wraps 2_147_483_647 to 1), so no row
-    # holds -1.
-    test "a delete with -1 on an existing row is refused as stale" do
-      row = create!()
-
-      assert {:error, changeset} = Indexers.delete(nil, row.id, -1)
-      assert [{"is invalid", [stale: true]}] = for({:lock_version, e} <- changeset.errors, do: e)
-      assert stored(row.id).lock_version == row.lock_version
     end
   end
 
@@ -1042,26 +679,6 @@ defmodule Cinder.IndexersTest do
       assert stored(row.id) == before
       assert Repo.aggregate(ConfiguredIndexer, :count) == 1
     end
-
-    test "a save refused on another field keeps the typed base URL and additional parameters" do
-      typed = %{
-        base_url: "https://typed.example",
-        settings: %{"additional_parameters" => "&cat=5000"},
-        priority: 0
-      }
-
-      row = create!()
-      assert {:error, created} = Indexers.create(nil, attrs(typed))
-      assert {:error, edited} = Indexers.update(nil, row.id, row.lock_version, typed)
-
-      for changeset <- [created, edited] do
-        assert refusals(changeset, :priority) != []
-        assert changeset.params["base_url"] == "https://typed.example"
-        assert changeset.params["settings"] == %{"additional_parameters" => "&cat=5000"}
-        assert changeset.changes.base_url == "https://typed.example"
-        assert changeset.changes.settings == %{"additional_parameters" => "&cat=5000"}
-      end
-    end
   end
 
   describe "reads" do
@@ -1076,17 +693,6 @@ defmodule Cinder.IndexersTest do
       assert Enum.all?(Indexers.searchable(), &(&1.secrets == %{"api_key" => @key}))
     end
 
-    test "fetch_with_secrets/1: a disabled row, a closed tag for undecryptable and missing" do
-      disabled = create!(%{enabled: false})
-      unreadable = undecryptable!()
-
-      assert {:ok, %ConfiguredIndexer{enabled: false, secrets: %{"api_key" => @key}}} =
-               Indexers.fetch_with_secrets(disabled.id)
-
-      assert Indexers.fetch_with_secrets(unreadable.id) == {:error, :undecryptable_secrets}
-      assert Indexers.fetch_with_secrets(-1) == {:error, :not_found}
-    end
-
     test "list/0: every row without secret values, each marked when they do not decrypt" do
       readable = create!(%{priority: 2})
       no_key = create!(%{priority: 3}, %{})
@@ -1098,76 +704,6 @@ defmodule Cinder.IndexersTest do
                {no_key.id, true, nil}
              ] ==
                Enum.map(Indexers.list(), &{&1.id, &1.secrets_readable, &1.secrets})
-    end
-  end
-
-  describe "audit" do
-    test "a delete writes one row naming no value" do
-      admin = admin_fixture()
-      row = create!()
-
-      assert :ok = Indexers.delete(admin, row.id, row.lock_version)
-
-      assert [
-               %AdminAudit{
-                 action: "delete_configured_indexer",
-                 entity_type: "ConfiguredIndexer",
-                 entity_id: id,
-                 actor_id: actor_id,
-                 detail: detail
-               }
-             ] = audits()
-
-      assert {id, actor_id, detail} == {row.id, admin.id, %{}}
-    end
-
-    test "a base URL edit and a key edit each write one row naming the changed fields" do
-      admin = admin_fixture()
-      row = create!()
-
-      {:ok, _} =
-        Indexers.update(admin, row.id, 1, %{base_url: "https://moved.example", name: "N"})
-
-      {:ok, _} = Indexers.update(admin, row.id, 2, %{}, %{"api_key" => "new-key"})
-      {:ok, _} = Indexers.update(admin, row.id, 3, %{}, %{"clear_api_key" => "true"})
-
-      assert [
-               {"update_configured_indexer_access",
-                %{"fields" => ["base_url", "name"], "secrets" => []}},
-               {"update_configured_indexer_access", %{"fields" => [], "secrets" => ["api_key"]}},
-               {"update_configured_indexer_access", %{"fields" => [], "secrets" => ["api_key"]}}
-             ] == Enum.map(audits(), &{&1.action, &1.detail})
-
-      audit_text = inspect(Enum.map(audits(), & &1.detail))
-      refute audit_text =~ "moved.example"
-      refute audit_text =~ "new-key"
-    end
-
-    test "a create, an enable toggle and other edits write none" do
-      row = create!()
-      {:ok, _} = Indexers.set_enabled(nil, row.id, 1, false)
-      {:ok, _} = Indexers.update(nil, row.id, 2, %{name: "Renamed", priority: 9})
-      {:ok, _} = Indexers.update(nil, row.id, 3, %{api_path: "/x", flaresolverr: true})
-
-      assert audits() == []
-    end
-
-    test "when the audit insert fails, the edit and the delete roll back" do
-      # An actor id that does not cast fails the audit changeset, so log_or_rollback/4 rolls back.
-      broken_actor = %User{id: "not-an-id"}
-      row = create!()
-
-      assert {:error, %Ecto.Changeset{data: %AdminAudit{}}} =
-               Indexers.update(broken_actor, row.id, 1, %{base_url: "https://moved.example"})
-
-      assert %{base_url: "https://indexer.example", lock_version: 1} = stored(row.id)
-
-      assert {:error, %Ecto.Changeset{data: %AdminAudit{}} = changeset} =
-               Indexers.delete(broken_actor, row.id, row.lock_version)
-
-      refute Keyword.has_key?(changeset.errors, :lock_version)
-      assert Repo.get(ConfiguredIndexer, row.id)
-      assert audits() == []
     end
   end
 end

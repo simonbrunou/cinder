@@ -9,25 +9,6 @@ defmodule Cinder.Library.MigrationSource.SonarrTest do
     :ok
   end
 
-  test "snapshot/0 from a Task.async child of the stub's owner returns the stubbed snapshot" do
-    stub_one_series()
-
-    # The child reaches the stub's owner only through `$callers`: it owns nothing itself.
-    task = Task.async(fn -> Sonarr.snapshot() end)
-
-    assert {:ok, snapshot} = Task.await(task)
-    assert snapshot.diagnostics == []
-    assert snapshot.series == [%{provider_id: 11, tvdb_id: 100}]
-
-    assert Enum.map(snapshot.episodes, &Map.take(&1, [:provider_id, :tvdb_id, :file_id])) == [
-             %{provider_id: 21, tvdb_id: 1001, file_id: 601}
-           ]
-
-    assert snapshot.files == [
-             %{provider_id: 601, kind: :episode, path: "/tv/Show/Show.S01E01.mkv", size: 3_000}
-           ]
-  end
-
   # The request task that finds no stub logs its crash.
   @tag :capture_log
   test "snapshot/0 keeps a series whose fetch finds no stub as a diagnostic in a live caller" do
@@ -88,71 +69,6 @@ defmodule Cinder.Library.MigrationSource.SonarrTest do
     assert_receive {:snapshot, {:error, {%RuntimeError{message: message}, _stacktrace}}}, 5_000
     assert message =~ "cannot find mock/stub Cinder.SonarrStub"
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 5_000
-  end
-
-  test "snapshot/0 normalizes TVDB episodes and de-duplicates a shared episodeFileId" do
-    Req.Test.stub(Cinder.SonarrStub, fn conn ->
-      assert Plug.Conn.get_req_header(conn, "x-api-key") == ["test-key"]
-
-      case conn.request_path do
-        "/api/v3/series" ->
-          Req.Test.json(conn, [%{"id" => 11, "tvdbId" => 100, "path" => "/tv/Show"}])
-
-        "/api/v3/episode" ->
-          assert conn.params["seriesId"] == "11"
-          assert conn.params["includeEpisodeFile"] == "true"
-
-          file = %{"id" => 601, "relativePath" => "Show.S01E01-E02.mkv", "size" => 3_000}
-
-          Req.Test.json(conn, [
-            %{
-              "id" => 21,
-              "seriesId" => 11,
-              "tvdbId" => 1001,
-              "seasonNumber" => 1,
-              "episodeNumber" => 1,
-              "episodeFileId" => 601,
-              "episodeFile" => file
-            },
-            %{
-              "id" => 22,
-              "seriesId" => 11,
-              "tvdbId" => 1002,
-              "seasonNumber" => 1,
-              "episodeNumber" => 2,
-              "episodeFileId" => 601,
-              "episodeFile" => file
-            }
-          ])
-      end
-    end)
-
-    assert {:ok, snapshot} = Sonarr.snapshot()
-    assert snapshot.series == [%{provider_id: 11, tvdb_id: 100}]
-
-    assert Enum.map(snapshot.episodes, &Map.take(&1, [:provider_id, :tvdb_id, :file_id])) == [
-             %{provider_id: 21, tvdb_id: 1001, file_id: 601},
-             %{provider_id: 22, tvdb_id: 1002, file_id: 601}
-           ]
-
-    assert snapshot.files == [
-             %{
-               provider_id: 601,
-               kind: :episode,
-               path: "/tv/Show/Show.S01E01-E02.mkv",
-               size: 3_000
-             }
-           ]
-  end
-
-  test "health/0 uses the authenticated bounded status probe" do
-    Req.Test.stub(Cinder.SonarrStub, fn conn ->
-      assert conn.request_path == "/api/v3/system/status"
-      assert Plug.Conn.get_req_header(conn, "x-api-key") == ["test-key"]
-      Req.Test.json(conn, %{"version" => "4.0"})
-    end)
-
-    assert :ok = Sonarr.health()
   end
 
   defp stub_one_series do

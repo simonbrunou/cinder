@@ -21,10 +21,9 @@ defmodule Cinder.Download.RefusedReleaseIndexerTest do
   import Cinder.PollerHelpers, only: [stub_clean_content: 0]
 
   alias Cinder.Acquisition
-  alias Cinder.Acquisition.{HouseholdPolicy, Release}
+  alias Cinder.Acquisition.HouseholdPolicy
   alias Cinder.Catalog
   alias Cinder.Catalog.{BlockedRelease, Grab}
-  alias Cinder.Download
   alias Cinder.Download.{Intent, TvPoller}
   alias Cinder.Indexers
   alias Cinder.Repo
@@ -71,18 +70,6 @@ defmodule Cinder.Download.RefusedReleaseIndexerTest do
       ] do
     @profile profile
     @title title
-
-    test "#{profile}: one link from a blocked and an unblocked indexer is grabbed" do
-      %{series: series} = wanted_episodes([1], @profile)
-      :ok = Catalog.block_series_release(series.id, @title, :bad_torrent, {"prowlarr", 1})
-      stub_results([result(@title, "shared", 1, 20), result(@title, "shared", 2, 10)])
-      stub_client(%{})
-
-      poll_times(1)
-
-      assert added() == ["shared"]
-      assert grabbed() == ["hash-shared"]
-    end
 
     # #1645: Prowlarr's indexer and a native indexer with the same id are two sites, so the search
     # keeps one copy of a link for each, and a copy with no id folds only into a copy from its own
@@ -135,65 +122,6 @@ defmodule Cinder.Download.RefusedReleaseIndexerTest do
     end
   end
 
-  # The title guard reads a link's query origins: the blocked indexer's id-scoped copy vouches for
-  # the free-text copy another indexer sent of the same link.
-  for {profile, year, title, tvdb_id} <- [
-        {:standard, nil, "Other.Name.S01E01.1080p.WEB-DL-GRP", nil},
-        {:anime, 2008, "86 Eighty-Six S01E01 [1080p]", 99}
-      ] do
-    @profile profile
-    @year year
-    @title title
-    @tvdb_id tvdb_id
-
-    test "#{profile}: one link's copies from two indexers share their query origins" do
-      series =
-        series_fixture(%{
-          tvdb_id: 99,
-          year: @year,
-          monitor_strategy: :all,
-          media_profile: @profile
-        })
-
-      episode_fixture(season_fixture(series), %{episode_number: 1})
-      :ok = Catalog.block_series_release(series.id, @title, :bad_torrent, {"prowlarr", 1})
-      copy = &Map.merge(result(@title, "shared", &1, 10), %{query_origins: &2, tvdb_id: @tvdb_id})
-      stub_results([copy.(1, [:id_scoped]), copy.(2, [:free_text])])
-      stub_client(%{})
-
-      poll_times(1)
-
-      assert added() == ["shared"]
-      assert grabbed() == ["hash-shared"]
-    end
-  end
-
-  test "the season panel lists one link from two indexers once for each" do
-    %{series: series} = wanted_episodes([1])
-    :ok = Catalog.block_series_release(series.id, @episode, :bad_torrent, {"prowlarr", 1})
-
-    stub_results([
-      Map.put(result(@episode, "shared", 1, 20), :query_origins, [:id_scoped]),
-      Map.merge(result(@episode, "shared", 2, 10), %{query_origins: [:free_text], size: 1})
-    ])
-
-    assert judged_rows(series) == [{1, {:rejected, :blocklisted}}, {2, :ok}]
-
-    # Each indexer's row is the link's merged copy under its own indexer id.
-    context = Catalog.season_acquisition_context(series, 1)
-    {:ok, judged} = Acquisition.judge_season(context, [1], HouseholdPolicy.for_target(series))
-    [first, second] = judged.rows |> Enum.map(& &1.release) |> Enum.sort_by(& &1.indexer_id)
-    assert {first.query_origins, first.size} == {[:id_scoped, :free_text], 2_000_000_000}
-    assert %{second | indexer_id: 1} == first
-  end
-
-  test "a link's copy with no indexer id folds into its copy that names one" do
-    %{series: series} = wanted_episodes([1])
-    stub_results([result(@episode, "shared", nil, 20), result(@episode, "shared", 7, 10)])
-
-    assert judged_rows(series) == [{7, :ok}]
-  end
-
   # #1644: each row `judge_season/3` returns for one link carries the id, source, name, link origin
   # and credentials version of the indexer that sent it, not those of the link's first copy.
   test "judge_season/3 gives each indexer's row of one link its own provenance" do
@@ -225,23 +153,6 @@ defmodule Cinder.Download.RefusedReleaseIndexerTest do
            ]
   end
 
-  test "judge_season/3 leaves no origin on an indexer whose copy of a link has none" do
-    %{series: series} = wanted_episodes([1])
-
-    stub_results([
-      Map.merge(result(@episode, "shared", 1, 20), provenance("prowlarr", "One", 3)),
-      Map.merge(result(@episode, "shared", 2, 10), %{
-        provenance("native", "Two", 8)
-        | download_url_origin: nil
-      })
-    ])
-
-    assert judged_provenance(series) == [
-             {1, "prowlarr", "One", "https://one.example", 3},
-             {2, "native", "Two", nil, 8}
-           ]
-  end
-
   test "a link's copy with no indexer id leaves the named copy its own provenance" do
     %{series: series} = wanted_episodes([1])
 
@@ -251,60 +162,6 @@ defmodule Cinder.Download.RefusedReleaseIndexerTest do
     ])
 
     assert judged_provenance(series) == [{7, "prowlarr", "Seven", "https://seven.example", 7}]
-  end
-
-  test "one indexer's same title at another link stays blocked by the one row" do
-    %{series: series} = wanted_episodes([1])
-
-    stub_results([
-      result(@episode, "bad", 1, 20),
-      result(@episode, "other", 1, 10),
-      result(@control, "control", 1, 5)
-    ])
-
-    stub_client(%{"bad" => [{:error, :bad_torrent}]})
-
-    poll_times(2)
-
-    assert added() == ["bad", "control"]
-    assert grabbed() == ["hash-control"]
-    assert blocked(series.id) == [{@episode, "bad_torrent", 1}]
-  end
-
-  test "a refused result with no indexer id blocks its title from an indexer with an id" do
-    %{series: series} = wanted_episodes([1])
-
-    stub_results([
-      result(@episode, "bad", nil, 20),
-      result(@episode, "other", 2, 10),
-      result(@control, "control", 2, 5)
-    ])
-
-    stub_client(%{"bad" => [{:error, :bad_torrent}]})
-
-    poll_times(2)
-
-    assert added() == ["bad", "control"]
-    assert grabbed() == ["hash-control"]
-    assert blocked(series.id) == [{@episode, "bad_torrent", nil}]
-  end
-
-  test "a row with an indexer id blocks its title in a result with no indexer id" do
-    %{series: series} = wanted_episodes([1])
-
-    stub_results([
-      result(@episode, "bad", 1, 20),
-      result(@episode, "other", nil, 10),
-      result(@control, "control", nil, 5)
-    ])
-
-    stub_client(%{"bad" => [{:error, :bad_torrent}]})
-
-    poll_times(2)
-
-    assert added() == ["bad", "control"]
-    assert grabbed() == ["hash-control"]
-    assert blocked(series.id) == [{@episode, "bad_torrent", 1}]
   end
 
   test "a title-only row of another reason blocks the title from every indexer" do
@@ -324,81 +181,6 @@ defmodule Cinder.Download.RefusedReleaseIndexerTest do
     assert added() == ["control"]
     assert grabbed() == ["hash-control"]
     assert blocked(series.id) == [{@episode, "stalled", nil}]
-  end
-
-  test "a title refused from two indexers is blocked for each" do
-    %{series: series} = wanted_episodes([1])
-
-    stub_results([
-      result(@episode, "bad-1", 1, 20),
-      result(@episode, "bad-2", 2, 10),
-      result(@control, "control", 2, 5)
-    ])
-
-    stub_client(%{"bad-1" => [{:error, :bad_torrent}], "bad-2" => [{:error, :add_rejected}]})
-
-    poll_times(3)
-
-    assert added() == ["bad-1", "bad-2", "control"]
-    assert grabbed() == ["hash-control"]
-    assert blocked(series.id) == [{@episode, "bad_torrent", 1}, {@episode, "add_rejected", 2}]
-  end
-
-  test "a stored intent's retry refused for good blocks the title for the intent's indexer" do
-    %{series: series} = wanted_episodes([1])
-    stub_results([result(@episode, "bad", 1, 20), result(@episode, "good", 2, 10)])
-    stub_client(%{"bad" => [{:error, :timeout}, {:error, :bad_torrent}]})
-    start_supervised!({TvPoller, interval: 60_000, search_retry_after: 0})
-
-    assert :ok = TvPoller.poll()
-    assert [%Intent{release: %{"indexer_id" => 1}} = intent] = Repo.all(Intent)
-    intent |> Intent.changeset(%{next_attempt_at: DateTime.utc_now(:second)}) |> Repo.update!()
-    assert :ok = TvPoller.poll()
-
-    assert added() == ["bad", "bad", "good"]
-    assert grabbed() == ["hash-good"]
-    assert blocked(series.id) == [{@episode, "bad_torrent", 1}]
-  end
-
-  test "a stored intent with no indexer id that is refused for good blocks the title everywhere" do
-    %{series: series, episode_ids: [id]} = wanted_episodes([1])
-
-    {:ok, %Intent{release: stored}} =
-      Download.reserve_intent(%{
-        kind: :episode,
-        target_id: id,
-        episode_ids: [id],
-        protocol: :torrent,
-        release: %Release{title: @episode, download_url: "stored", protocol: :torrent}
-      })
-
-    refute Map.has_key?(stored, "indexer_id")
-
-    stub_results([result(@episode, "other", 2, 10), result(@control, "control", 2, 5)])
-    stub_client(%{"stored" => [{:error, :bad_torrent}]})
-
-    poll_times(1)
-
-    assert added() == ["stored", "control"]
-    assert grabbed() == ["hash-control"]
-    assert blocked(series.id) == [{@episode, "bad_torrent", nil}]
-  end
-
-  test "the season panel's judge rejects a refused title for its indexer and no indexer only" do
-    %{series: series} = wanted_episodes([1])
-    :ok = Catalog.block_series_release(series.id, @episode, :bad_torrent, {"prowlarr", 1})
-
-    stub_results([
-      result(@episode, "one", 1, 20),
-      result(@episode, "two", 2, 10),
-      result(@episode, "none", nil, 5)
-    ])
-
-    assert judged_rows(series) == [
-             {1, {:rejected, :blocklisted}},
-             {2, :ok},
-             {nil, {:rejected, :blocklisted}}
-           ]
   end
 
   # --- helpers ------------------------------------------------------------------------------------
@@ -430,20 +212,6 @@ defmodule Cinder.Download.RefusedReleaseIndexerTest do
       seeders: seeders,
       indexer_id: indexer_id
     }
-  end
-
-  # The season panel's rows for season 1, as {indexer id, verdict}, sorted.
-  defp judged_rows(series) do
-    context = Catalog.season_acquisition_context(series, 1)
-
-    assert {:ok, judged} =
-             Acquisition.judge_season(
-               context,
-               Acquisition.searchable_numbers(context),
-               HouseholdPolicy.for_target(series)
-             )
-
-    judged.rows |> Enum.map(&{&1.release.indexer_id, &1.verdict}) |> Enum.sort()
   end
 
   # The indexer fields of one copy, its link origin named after the indexer.

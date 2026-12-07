@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Cinder SessionStart hook, wired in the tracked .claude/settings.json so every checkout and
-# worktree runs this committed copy (cinder#1134). test/code_health/claude_session_hook_test.exs
-# runs it.
+# worktree runs this committed copy (cinder#1134).
 # Does two things, both belt-and-suspenders around the direnv/flake dev shell:
 #
 #   1) Guarantees `nix` is on PATH for this Claude session even before direnv

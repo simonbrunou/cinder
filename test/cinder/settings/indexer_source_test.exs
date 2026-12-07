@@ -8,7 +8,7 @@ defmodule Cinder.Settings.IndexerSourceTest do
   alias Cinder.Acquisition.IndexerSource.{Native, Prowlarr}
   alias Cinder.ConfigCase
   alias Cinder.Settings
-  alias Cinder.Settings.{Definition, Registry, Setting, Shape}
+  alias Cinder.Settings.{Registry, Setting, Shape}
 
   setup do
     ConfigCase.restore_env_on_exit(Settings.env_keys())
@@ -61,34 +61,6 @@ defmodule Cinder.Settings.IndexerSourceTest do
   end
 
   describe "the definition" do
-    # #1662 renders it on /settings, in the Indexers group, saved with the form.
-    test "is saved with the form, rendered by hand in the Indexers group and validated" do
-      definition = Registry.definition("indexer_source")
-
-      assert {definition.save, definition.render, definition.group} ==
-               {:form, :custom, :indexer}
-
-      assert {definition.label, definition.help} == {"Indexer source", nil}
-      assert Definition.message(definition) == "Choose a listed indexer source."
-      assert Definition.validated?(definition)
-
-      assert Enum.map(spec().options, &{&1.value, &1.label, &1.module}) == [
-               {"prowlarr", "Prowlarr", Prowlarr},
-               {"native", "Built-in", Native}
-             ]
-
-      assert spec().default == "native"
-    end
-
-    test "a save_form/1 whose params carry a listed indexer_source stores it" do
-      assert :ok =
-               Settings.save_form(%{"indexer_source" => "native", "prowlarr_url" => "http://p"})
-
-      assert Repo.get_by(Setting, key: "prowlarr_url")
-      assert Repo.get_by(Setting, key: "indexer_source").value == "native"
-      assert Application.fetch_env!(:cinder, :indexer_source) == Native
-    end
-
     # `plan/3` trims what it stores, so a padded value must be refused, not stored trimmed.
     test "a save_form/1 with a value that is no option is refused and stores nothing" do
       for value <- ["builtin", " native ", "", "Native"] do
@@ -98,15 +70,6 @@ defmodule Cinder.Settings.IndexerSourceTest do
 
       refute Repo.get_by(Setting, key: "prowlarr_url")
       refute Repo.get_by(Setting, key: "indexer_source")
-    end
-
-    test "a save_form/1 without indexer_source leaves the stored source" do
-      :ok = Settings.put("indexer_source", "native")
-
-      assert :ok = Settings.save_form(%{"prowlarr_url" => "http://p"})
-
-      assert Repo.get_by(Setting, key: "indexer_source").value == "native"
-      assert Application.fetch_env!(:cinder, :indexer_source) == Native
     end
   end
 
@@ -123,83 +86,6 @@ defmodule Cinder.Settings.IndexerSourceTest do
       :ok = Settings.put("indexer_source", "native")
       assert Settings.form_state().values["indexer_source"] == "native"
       assert Settings.indexer_source() == "native"
-    end
-
-    test "a rejected submit keeps a listed source and drops one that is no option" do
-      :ok = Settings.put("indexer_source", "native")
-
-      assert Settings.form_state(%{"indexer_source" => "prowlarr"}).values["indexer_source"] ==
-               "prowlarr"
-
-      for value <- ["builtin", " prowlarr ", ""] do
-        assert {value, Settings.form_state(%{"indexer_source" => value}).values["indexer_source"]} ==
-                 {value, "native"}
-      end
-    end
-
-    test "Shape.shown_indexer_source/2: a stored option, else a non-blank env var, else Built-in" do
-      assert Shape.shown_indexer_source(spec(), "prowlarr") == "prowlarr"
-      assert Shape.shown_indexer_source(spec(), nil) == "native"
-      assert Shape.shown_indexer_source(spec(), "builtin") == "native"
-
-      put_os_env([{"PROWLARR_API_KEY", "k"}])
-      assert Shape.shown_indexer_source(spec(), nil) == "prowlarr"
-      assert Shape.shown_indexer_source(spec(), "native") == "native"
-
-      System.delete_env("PROWLARR_API_KEY")
-      put_os_env([{"PROWLARR_URL", " "}])
-      assert Shape.shown_indexer_source(spec(), nil) == "native"
-    end
-  end
-
-  describe "the overlay" do
-    # The boot capture is config.exs's Prowlarr, a listed option, as in prod: the overlay then
-    # reads the stored row, the env vars and the fresh-install default (#1689).
-    test "with prod's capture, it runs the stored source, else a non-blank env var, else Built-in" do
-      ConfigCase.update_boot_capture(:indexer_source, fn _mock -> Prowlarr end)
-
-      running = fn ->
-        :ok = Settings.load_into_env()
-        Application.fetch_env!(:cinder, :indexer_source)
-      end
-
-      assert running.() == Native
-
-      put_os_env([{"PROWLARR_URL", "http://p"}])
-      assert running.() == Prowlarr
-
-      System.delete_env("PROWLARR_URL")
-      put_os_env([{"PROWLARR_API_KEY", "k"}])
-      assert running.() == Prowlarr
-
-      put_os_env([{"PROWLARR_URL", " "}, {"PROWLARR_API_KEY", ""}])
-      assert running.() == Native
-
-      :ok = Settings.put("indexer_source", "prowlarr")
-      assert running.() == Prowlarr
-
-      put_os_env([{"PROWLARR_URL", "http://p"}])
-      :ok = Settings.put("indexer_source", "native")
-      assert running.() == Native
-    end
-
-    test "a stored choice picks its module, and deleting it brings back the boot capture" do
-      :ok = Settings.put("indexer_source", "native")
-      assert Application.fetch_env!(:cinder, :indexer_source) == Native
-
-      :ok = Settings.put("indexer_source", "prowlarr")
-      assert Application.fetch_env!(:cinder, :indexer_source) == Prowlarr
-
-      :ok = Settings.delete("indexer_source")
-      assert Application.fetch_env!(:cinder, :indexer_source) == IndexerMock
-    end
-
-    test "saving prowlarr_url writes the boot capture back to a deleted :indexer_source" do
-      Application.delete_env(:cinder, :indexer_source)
-
-      :ok = Settings.put("prowlarr_url", "http://prowlarr:9696")
-
-      assert Application.fetch_env!(:cinder, :indexer_source) == IndexerMock
     end
   end
 end

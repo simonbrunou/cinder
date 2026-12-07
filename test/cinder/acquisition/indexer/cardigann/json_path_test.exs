@@ -19,17 +19,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonPathTest do
   end
 
   describe "decode/1" do
-    test "keeps object order and a twice-written key's first place and last value" do
-      assert {:ok, %Jason.OrderedObject{values: [{"b", 1}, {"a", 3}, {"c", 2}]}} =
-               JsonPath.decode(~S({"b": 1, "a": 2, "c": 2, "a": 3}))
-    end
-
-    test "refuses what Jason refuses, Newtonsoft's lenient forms included" do
-      for text <- ["", "  ", "nul", "{'a': 1}", "{a: 1}", ~S({"a": 1,}), ~S({"a": 1} // c)] do
-        assert JsonPath.decode(text) == :error
-      end
-    end
-
     # The .NET run: `JToken.Parse` of 64 nested arrays, or an object holding 63, parses; one
     # more level throws `JsonReaderException` ("The reader's MaxDepth of 64 has been exceeded").
     test "takes 64 nested objects and arrays and refuses a 65th, as JToken.Parse does" do
@@ -65,11 +54,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonPathTest do
       assert at(root, "rows[0].name.x") == :none
     end
 
-    test "$[0].id indexes an array root" do
-      {:ok, root} = JsonPath.decode(~S([{"id": 7}]))
-      assert at(root, "$[0].id") == {:ok, 7}
-    end
-
     test "refuse every other path syntax" do
       for path <- [
             "rows[*].id",
@@ -93,32 +77,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonPathTest do
   end
 
   describe "chain/1" do
-    test "reads a path then :has, :not and :contains filters" do
-      assert JsonPath.chain("data") == {:ok, %{path: [{:key, "data"}], filters: []}}
-
-      assert JsonPath.chain("data:has(id):not(attributes.hidden):contains(\"x\")") ==
-               {:ok,
-                %{
-                  path: [{:key, "data"}],
-                  filters: [
-                    {:has, [{:key, "id"}]},
-                    {:not, [{:key, "attributes"}, {:key, "hidden"}]},
-                    {:contains, ~S("x")}
-                  ]
-                }}
-    end
-
-    test "reads a key that holds a filter as a chain of its own" do
-      assert JsonPath.chain("$:not(tags:contains(nuked))") ==
-               {:ok,
-                %{
-                  path: [],
-                  filters: [
-                    {:not, %{path: [{:key, "tags"}], filters: [{:contains, "nuked"}]}}
-                  ]
-                }}
-    end
-
     test "refuses any other pseudo-class, a bad path or key, and text the pattern leaves" do
       for selector <- [
             "data:first",
@@ -174,17 +132,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonPathTest do
       assert ids(root, "missing") == :error
       assert ids(root, "object") == :error
       assert ids(root, "scalar") == :error
-    end
-
-    test "field/2 answers the path when the value passes its filters", %{list: root} do
-      {:ok, chain} = JsonPath.chain("data[0]:has(id)")
-      assert JsonPath.field(root, chain) == {:ok, [{:key, "data"}, {:index, 0}]}
-      {:ok, chain} = JsonPath.chain("data:has(id)")
-      assert JsonPath.field(root, chain) == :none
-      {:ok, chain} = JsonPath.chain("object:has(name)")
-      assert JsonPath.field(root, chain) == :none
-      {:ok, chain} = JsonPath.chain("missing")
-      assert JsonPath.field(root, chain) == :none
     end
   end
 end

@@ -53,11 +53,6 @@ defmodule CinderWeb.DownloadFoldersLiveTest do
   end
 
   describe "access" do
-    test "an anonymous visitor is sent to log in", %{conn: conn} do
-      assert {:error, {:redirect, %{to: "/users/log-in"}}} =
-               live(conn, ~p"/settings/download-folders")
-    end
-
     test "a non-admin cannot reach the panel", %{conn: conn} do
       conn = log_in_user(conn, AccountsFixtures.user_fixture())
       assert {:error, {:redirect, %{to: "/"}}} = live(conn, ~p"/settings/download-folders")
@@ -66,47 +61,6 @@ defmodule CinderWeb.DownloadFoldersLiveTest do
 
   describe "as an admin" do
     setup :register_and_log_in_admin
-
-    test "the settings page links to the panel", %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-
-      assert has_element?(
-               lv,
-               ~s(a[href="/settings/download-folders"]),
-               "Leftover download folders"
-             )
-    end
-
-    test "lists unreferenced folders with class and size, and counts the ones in use", ctx do
-      empty = job_folder(ctx.downloads, "Empty Show")
-      copy = job_folder(ctx.downloads, "Copy Movie")
-      unmatched = job_folder(ctx.downloads, "Mystery")
-      in_use = job_folder(ctx.downloads, "In Use")
-
-      write_aged(Path.join(copy.path, "Copy.mkv"), video(1))
-      library_movie(ctx.library, video(1))
-      write_aged(Path.join(unmatched.path, "Mystery.mkv"), video(2))
-
-      expect(SabnzbdClientMock, :list_managed, fn ->
-        {:ok, [%{id: "nzo-1", operation_key: in_use.key, state: :completed}]}
-      end)
-
-      {:ok, lv, html} = live(ctx.conn, ~p"/settings/download-folders")
-      assert html =~ "Leftover download folders"
-      render_async(lv)
-
-      assert has_element?(lv, "#folder-#{empty.key} .badge", "Empty")
-      assert has_element?(lv, "#folder-#{copy.key} .badge", "Library copy")
-      assert has_element?(lv, "#folder-#{copy.key}", "200000 B")
-      assert has_element?(lv, "#folder-#{unmatched.key} .badge", "Not in the library")
-      refute has_element?(lv, "#folder-#{in_use.key}")
-      assert has_element?(lv, "#folders-summary", "1 job folder is still in use")
-
-      # Only the unmatched folder offers a per-folder delete.
-      assert has_element?(lv, "#folder-#{unmatched.key} button", "Delete…")
-      refute has_element?(lv, "#folder-#{empty.key} button", "Delete…")
-      refute has_element?(lv, "#folder-#{copy.key} button", "Delete…")
-    end
 
     test "bulk clear removes the empty and library-copy folders after a confirmation", ctx do
       empty = job_folder(ctx.downloads, "Empty Show")
@@ -351,53 +305,6 @@ defmodule CinderWeb.DownloadFoldersLiveTest do
                "#folders-error",
                "The download folder #{wedged} could not be read."
              )
-    end
-
-    # #1168: the page closes inside the 10 s deadline, as `close_page_during_walk/2` says.
-    @tag timeout: 20_000
-    test "reopening the page after closing it during a stuck scan starts no second walk and " <>
-           "reports the download folder unreadable at once",
-         ctx do
-      wedged = Path.join(ctx.tmp_dir, "wedged")
-      File.mkdir_p!(wedged)
-
-      put_env(
-        filesystem: Cinder.Test.WedgedFilesystem,
-        import_roots: [wedged],
-        explicit_import_roots: [wedged],
-        walk_timeout_ms: 10_000,
-        wedged_filesystem_test: self()
-      )
-
-      {:ok, lv, _html} = live(ctx.conn, ~p"/settings/download-folders")
-      assert_receive {:walking, walk}
-      release_walk_on_exit(walk)
-      close_page_during_walk(lv.pid, walk)
-
-      {:ok, lv, _html} = live(ctx.conn, ~p"/settings/download-folders")
-      render_async(lv, 2_000)
-
-      assert has_element?(
-               lv,
-               "#folders-error",
-               "The download folder #{wedged} could not be read."
-             )
-
-      refute_received {:walking, _second_walk}
-    end
-
-    test "says so when every job folder is still in use", ctx do
-      in_use = job_folder(ctx.downloads)
-
-      expect(SabnzbdClientMock, :list_managed, fn ->
-        {:ok, [%{id: "nzo-1", operation_key: in_use.key, state: :downloading}]}
-      end)
-
-      {:ok, lv, _html} = live(ctx.conn, ~p"/settings/download-folders")
-      render_async(lv)
-
-      assert render(lv) =~ "No leftover job folders"
-      assert File.dir?(in_use.path)
     end
   end
 

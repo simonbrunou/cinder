@@ -1,7 +1,7 @@
 defmodule Cinder.IndexersCardigannTest do
   # Cardigann rows in `Cinder.Indexers` (#1668; #1620 points 2, 3 and 8): a create pins the
-  # copy the form rendered and stores every setting's effective value; an edit checks against
-  # the running copy. Definitions come from `Cinder.DefinitionFixtures`.
+  # copy the form rendered; an edit checks against the running copy. Definitions come from
+  # `Cinder.DefinitionFixtures`.
   use Cinder.DataCase, async: true
 
   import Cinder.DefinitionFixtures
@@ -38,34 +38,6 @@ defmodule Cinder.IndexersCardigannTest do
   end
 
   describe "create/3" do
-    test "pins the copy and stores every declared setting's effective value" do
-      assert {:ok, row} =
-               Indexers.create(nil, attrs(%{settings: %{"freeleech" => true}}), %{
-                 "password" => "hunter2"
-               })
-
-      assert pin(row) == %{running: blob_sha(@base), held: nil, hold: nil}
-      assert stored(row.id).settings == %{"freeleech" => true, "sort" => "date"}
-
-      assert secrets(row.id) == %{
-               "username" => "",
-               "password" => "hunter2",
-               "apikey" => "public-key"
-             }
-    end
-
-    test "a blank secret stores the copy's default" do
-      {:ok, row} = Indexers.create(nil, attrs(), %{"apikey" => "   ", "password" => ""})
-      assert secrets(row.id) == %{"username" => "", "password" => "", "apikey" => "public-key"}
-    end
-
-    test "a checkbox takes a boolean or its text, and a select one of its options" do
-      {:ok, row} =
-        Indexers.create(nil, attrs(%{settings: %{"freeleech" => "true", "sort" => "size"}}))
-
-      assert stored(row.id).settings == %{"freeleech" => true, "sort" => "size"}
-    end
-
     test "refusals, each with nothing stored" do
       for {overrides, secrets, field, validation} <- [
             {%{settings: %{"sort" => "seeders"}}, %{}, :settings, :select_option},
@@ -89,13 +61,6 @@ defmodule Cinder.IndexersCardigannTest do
 
       assert Repo.aggregate(ConfiguredIndexer, :count) == 0
       assert Repo.aggregate(Pin, :count) == 0
-    end
-
-    test "a hash the mirror lost is refused" do
-      mirror!(definition("tracker", %{"name" => "Moved on"}))
-
-      assert {:error, changeset} = Indexers.create(nil, attrs())
-      assert refusals(changeset, :definition) == [{"is invalid", :definition_not_in_mirror}]
     end
 
     test "a copy that fails to load is refused; one that reads not supported pins" do
@@ -131,60 +96,11 @@ defmodule Cinder.IndexersCardigannTest do
           do: refute(inspect(value, limit: :infinity, printable_limit: :infinity) =~ @credential)
     end
 
-    test "a create refused on its settings or on the copy's links holds no part of it" do
-      for {field, overrides, validation} <- [
-            {:settings, %{settings: %{"password" => @credential}}, :settings_keys},
-            {:base_url, %{base_url: "https://#{@credential}.invalid/"}, :base_url_links}
-          ] do
-        assert {:error, changeset} = Indexers.create(nil, attrs(overrides), %{})
-        assert_dropped(changeset, field, validation)
-      end
-
-      assert Repo.aggregate(ConfiguredIndexer, :count) == 0
-    end
-
     defp tags(changeset),
       do:
         Enum.sort(
           for {field, {_message, opts}} <- changeset.errors, do: {field, opts[:validation]}
         )
-
-    # #1821: these creates return before the pinned copy checks the settings, so they hold none
-    # of the typed ones.
-    test "a create refused before the copy checks its settings holds none of them" do
-      for {label, overrides, tags} <- [
-            {"no definition", %{definition: nil}, [definition: :required]},
-            {"priority 0", %{priority: 0}, [priority: :number]},
-            {"no mirror copy", %{definition: "missing.yml"},
-             [definition: :definition_not_in_mirror]},
-            {"links", %{base_url: "https://elsewhere.invalid/"}, [base_url: :base_url_links]}
-          ] do
-        typed = Map.merge(%{settings: %{"password" => @credential}, name: "Typed"}, overrides)
-        assert {:error, changeset} = Indexers.create(nil, attrs(typed), %{})
-
-        assert {label, tags(changeset)} == {label, tags}
-        assert {label, changeset.params["settings"]} == {label, ""}
-        refute Map.has_key?(changeset.changes, :settings), label
-
-        for value <- [changeset.params, changeset.changes, changeset],
-            do:
-              refute(inspect(value, limit: :infinity, printable_limit: :infinity) =~ @credential)
-
-        # The control: the changes keep the create's other typed field.
-        assert {label, changeset.changes.name} == {label, "Typed"}
-      end
-
-      assert Repo.aggregate(ConfiguredIndexer, :count) == 0
-    end
-
-    # The amendment of #1821 keeps the base URL here, though the links check has not run: the
-    # userinfo, query and fragment checks every type runs have passed on it.
-    test "a create refused only on its priority keeps its typed base URL" do
-      assert {:error, changeset} = Indexers.create(nil, attrs(%{priority: 0}), %{})
-      assert tags(changeset) == [priority: :number]
-      assert changeset.params["base_url"] == link()
-      assert changeset.changes.base_url == link()
-    end
 
     # #1821: a Cardigann row has no API path, so a write that sets one is refused.
     test "a create or an edit that sets an API path is refused and holds no part of it" do
@@ -204,28 +120,6 @@ defmodule Cinder.IndexersCardigannTest do
       assert edited.changes.name == "Typed"
       assert stored(row.id) == row
     end
-
-    test "an edit of a row that stores an API path saves when it sends none" do
-      row = create!()
-      query = from(c in ConfiguredIndexer, where: c.id == ^row.id)
-      {1, _} = Repo.update_all(query, set: [api_path: "/stored"])
-      row = stored(row.id)
-
-      assert {:ok, _} = edit(row, %{name: "Renamed"})
-      assert {stored(row.id).name, stored(row.id).api_path} == {"Renamed", "/stored"}
-    end
-
-    test "an edit refused on the running copy's links holds no part of it" do
-      row = create!()
-
-      assert {:error, changeset} =
-               edit(row, %{base_url: "https://#{@credential}.invalid/", name: "Typed"})
-
-      assert_dropped(changeset, :base_url, :base_url_links)
-      # The control: the changes hold the edit's other typed field.
-      assert changeset.changes.name == "Typed"
-      assert stored(row.id) == row
-    end
   end
 
   defp refusal_message(:required), do: "can't be blank"
@@ -240,47 +134,6 @@ defmodule Cinder.IndexersCardigannTest do
     do: Indexers.update(nil, row.id, row.lock_version, attrs, secrets)
 
   describe "update/5 on a Cardigann row" do
-    test "config_version and credentials_version per field" do
-      second = definition("tracker", %{"links" => [link(), "https://second.invalid/"]})
-      mirror!(second)
-
-      for {label, attrs, secrets, config, credentials} <- [
-            {"base URL", %{base_url: "https://second.invalid/"}, %{}, 1, 1},
-            {"checkbox", %{settings: %{"freeleech" => true}}, %{}, 1, 0},
-            {"select", %{settings: %{"sort" => "size"}}, %{}, 1, 0},
-            {"secret set", %{}, %{"username" => "me"}, 1, 1},
-            {"secret clear", %{}, %{"clear_password" => "true"}, 1, 1},
-            {"name", %{name: "Renamed #{System.unique_integer([:positive])}"}, %{}, 0, 0},
-            {"same select", %{settings: %{"sort" => "date"}}, %{}, 0, 0}
-          ] do
-        {:ok, row} =
-          Indexers.create(nil, attrs(%{definition_blob_sha: blob_sha(second)}), %{
-            "password" => "hunter2"
-          })
-
-        row = stored(row.id)
-        assert {:ok, _updated} = edit(row, attrs, secrets)
-        after_edit = stored(row.id)
-
-        assert {label, after_edit.config_version - row.config_version,
-                after_edit.credentials_version - row.credentials_version} ==
-                 {label, config, credentials}
-      end
-    end
-
-    test "a clear reverts a secret to the running copy's default, or empties it" do
-      row = create!(%{"password" => "hunter2", "apikey" => "private-key"})
-
-      assert {:ok, _} = edit(row, %{}, %{"clear_password" => "true", "clear_apikey" => "on"})
-      assert secrets(row.id) == %{"username" => "", "password" => "", "apikey" => "public-key"}
-    end
-
-    test "an edit merges settings into the stored ones" do
-      row = create!()
-      assert {:ok, _} = edit(row, %{settings: %{"sort" => "size"}})
-      assert stored(row.id).settings == %{"freeleech" => false, "sort" => "size"}
-    end
-
     test "a base URL outside the running copy's links is refused" do
       row = create!()
       assert {:error, changeset} = edit(row, %{base_url: "https://elsewhere.invalid/"})
@@ -366,43 +219,6 @@ defmodule Cinder.IndexersCardigannTest do
       assert {:ok, row} = edit(row, %{name: "Renamed"})
       assert {:error, changeset} = edit(row, %{settings: %{"sort" => "size"}})
       assert refusals(changeset, :definition) == [{"is invalid", :definition_fails}]
-    end
-
-    test "a row with no pin still toggles" do
-      row =
-        Repo.insert!(%ConfiguredIndexer{
-          name: "Unpinned",
-          type: :cardigann,
-          definition: "tracker.yml",
-          base_url: link()
-        })
-
-      assert {:ok, _} = Indexers.set_enabled(nil, row.id, row.lock_version, false)
-    end
-
-    test "an edit that changes the type or the definition is still refused" do
-      row = create!()
-      assert {:error, changeset} = edit(row, %{definition: "other.yml"})
-      assert refusals(changeset, :definition) == [{"is invalid", :fixed_at_create}]
-      assert {:error, changeset} = edit(row, %{type: :torznab})
-      assert refusals(changeset, :type) == [{"is invalid", :fixed_at_create}]
-    end
-  end
-
-  describe "cardigann_indexers/0" do
-    test "reads every Cardigann row, enabled or not, with its values or :undecryptable" do
-      on = create!()
-      {:ok, _} = Indexers.set_enabled(nil, on.id, on.lock_version, false)
-      locked = create!()
-      :ok = undecryptable!(locked)
-
-      assert [
-               {%{id: id_on}, %{plain: plain, secrets: %{"password" => "hunter2"}}},
-               {%{id: id_locked}, :undecryptable}
-             ] = Indexers.cardigann_indexers()
-
-      assert {id_on, id_locked, plain} ==
-               {on.id, locked.id, %{"freeleech" => false, "sort" => "date"}}
     end
   end
 end

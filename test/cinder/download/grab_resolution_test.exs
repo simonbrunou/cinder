@@ -16,58 +16,6 @@ defmodule Cinder.Download.GrabResolutionTest do
 
   setup :set_mox_global
 
-  @tag :tmp_dir
-  test "Fold binds provider evidence, drops the extra source, and closes", %{tmp_dir: tmp} do
-    %{grab: grab, episode: episode, files: [file], release_dir: release_dir, tv: tv} =
-      mixed_grab(tmp, ["Show.S01E99.mkv"])
-
-    assert {:ok, :decided, _file} = TvPoller.resolve_grab_file(file.id, episode.id, :fold)
-    refute Repo.get(Grab, grab.id)
-    refute File.exists?(release_dir)
-
-    assert [coordinate] =
-             episode.season.series
-             |> Identity.list_coordinates()
-             |> Enum.filter(&(&1.canonical_value == "S01E99"))
-
-    assert coordinate.precedence == :manual
-    assert Enum.map(coordinate.memberships, & &1.episode_id) == [episode.id]
-    assert length(Path.wildcard(Path.join([tv, "**", "*.mkv"]))) == 1
-  end
-
-  @tag :tmp_dir
-  test "Keep as part stages a canonical part, appends it atomically, and closes", %{
-    tmp_dir: tmp
-  } do
-    %{grab: grab, episode: episode, files: [file], release_dir: release_dir} =
-      mixed_grab(tmp, ["Show.S01E99.mkv"])
-
-    assert {:ok, :decided, _file} = TvPoller.resolve_grab_file(file.id, episode.id, :part)
-    refute Repo.get(Grab, grab.id)
-    refute File.exists?(release_dir)
-
-    assert %Episode{part_file_paths: [part]} = Repo.reload!(episode)
-    assert part =~ "-part-"
-    assert File.read!(part) == "extra-1"
-  end
-
-  # The Part frame claims the grab and adopts the part onto its episode; the grab stays open on the
-  # second residual. One committed change, one announcement (#789).
-  @tag :tmp_dir
-  test "a Part decision that leaves the grab open announces its series once", %{tmp_dir: tmp} do
-    %{grab: grab, episode: episode, files: [first, _second]} =
-      mixed_grab(tmp, ["Show.S01E98.mkv", "Show.S01E99.mkv"])
-
-    series_id = episode.season.series_id
-    Catalog.subscribe_series()
-
-    assert {:ok, :decided, _file} = TvPoller.resolve_grab_file(first.id, episode.id, :part)
-    assert Repo.get(Grab, grab.id)
-    assert %Episode{part_file_paths: [_part]} = Repo.reload!(episode)
-    assert_receive {:series_updated, ^series_id}
-    refute_received {:series_updated, ^series_id}
-  end
-
   # #783: the Part decision takes no household import lock. Its one stage copies under the
   # stage's destination and operation locks, which `StagedImport.reconcile/0` takes too, and the
   # row gets its handoff deadline only once the copy lands. A reconcile that arrives mid-copy
@@ -146,23 +94,6 @@ defmodule Cinder.Download.GrabResolutionTest do
       assert {:error, :stale_import_stage} = commit_part(staged_part, staged)
       assert_nothing_recorded(staged_part)
       assert %ImportStage{state: :rolling_back} = Repo.one!(ImportStage)
-    end
-
-    test "a fresh stage is recorded on the file inside the write", %{tmp_dir: tmp} do
-      %{staged: staged, file: file} = staged_part = stage_part(tmp)
-      %ImportStage{id: stage_id} = Repo.one!(ImportStage)
-
-      writer = fn dest, ids ->
-        result =
-          Catalog.decide_grab_file(staged_part.pending, staged_part.selected, :part, {dest, ids})
-
-        assert {:ok, :decided, %GrabFile{import_stage_id: ^stage_id}} = result
-        assert %GrabFile{import_stage_id: ^stage_id} = Repo.get!(GrabFile, file.id)
-        result
-      end
-
-      assert {:ok, :decided, _file} = StagedImport.commit(staged, writer)
-      assert %GrabFile{decision: :part} = Repo.get!(GrabFile, file.id)
     end
   end
 

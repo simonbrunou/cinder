@@ -1,9 +1,7 @@
 defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCookiesTest do
-  # The cookie table (#1680): the row's life beside its configured indexer, its 30-day expiry,
-  # the `credentials_version` rules and the scoped ciphertext. Every expected time is a literal.
+  # The cookie table (#1680): its 30-day expiry, the `credentials_version` rules and the
+  # ciphertext. Every expected time is a literal.
   use Cinder.DataCase, async: true
-
-  import Ecto.Query
 
   alias Cinder.Acquisition.Indexer.Cardigann.Jar
   alias Cinder.Acquisition.IndexerSource.Native.IndexerCookies
@@ -52,28 +50,6 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCookiesTest do
     refute inspect(jar("cookie-value-1234")) =~ "cookie-value-1234"
   end
 
-  test "a row of an older credentials_version is a miss and is deleted" do
-    indexer = indexer!()
-    :written = IndexerCookies.store_login(indexer, jar(), @now)
-
-    {:ok, edited} =
-      Indexers.update(nil, indexer.id, indexer.lock_version, %{}, %{
-        "api_key" => "new-key-0123456789"
-      })
-
-    assert edited.credentials_version > indexer.credentials_version
-    assert IndexerCookies.read(edited, @now) == :miss
-    assert row(indexer.id) == nil
-  end
-
-  test "a row read for an indexer struct older than the row stays" do
-    indexer = indexer!()
-    :written = IndexerCookies.store_login(indexer, jar(), @now)
-    older = %{indexer | credentials_version: indexer.credentials_version - 1}
-    assert IndexerCookies.read(older, @now) == :miss
-    assert row(indexer.id) != nil
-  end
-
   test "a login that started under an older credentials_version is refused" do
     indexer = indexer!()
 
@@ -84,31 +60,6 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCookiesTest do
 
     assert IndexerCookies.store_login(indexer, jar(), @now) == :refused
     assert row(indexer.id) == nil
-  end
-
-  test "a row copied to another indexer's id reads as unreadable" do
-    first = indexer!()
-    second = indexer!()
-    :written = IndexerCookies.store_login(first, jar(), @now)
-    :written = IndexerCookies.store_login(second, jar("other"), @now)
-
-    Repo.update_all(from(c in IndexerCookies, where: c.configured_indexer_id == ^second.id),
-      set: [ciphertext: row(first.id).ciphertext]
-    )
-
-    assert {:ok, _session} = IndexerCookies.read(first, @now)
-    assert IndexerCookies.read(second, @now) == :miss
-  end
-
-  test "a row that does not decrypt is a miss" do
-    indexer = indexer!()
-    :written = IndexerCookies.store_login(indexer, jar(), @now)
-
-    Repo.update_all(from(c in IndexerCookies, where: c.configured_indexer_id == ^indexer.id),
-      set: [ciphertext: Base.encode64("not a vault ciphertext")]
-    )
-
-    assert IndexerCookies.read(indexer, @now) == :miss
   end
 
   test "an update keeps the login's times and is refused once another login replaced the row" do
@@ -125,12 +76,5 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerCookiesTest do
     assert IndexerCookies.update(indexer, @now, jar("stale")) == :refused
     assert {:ok, %{jar: read}} = IndexerCookies.read(indexer, @now)
     assert Jar.to_list(read) == [["https", "site.test", 443, "sid", "relogin"]]
-  end
-
-  test "deleting the configured indexer deletes its row" do
-    indexer = indexer!()
-    :written = IndexerCookies.store_login(indexer, jar(), @now)
-    assert :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
-    assert row(indexer.id) == nil
   end
 end

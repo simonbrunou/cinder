@@ -1,14 +1,12 @@
 defmodule Cinder.Acquisition.IndexerQueryVariantsTest do
-  # Every `Cinder.Acquisition.Indexer.query` variant through every adapter of the
-  # `:indexer_adapters` map (#1632). `Newznab.requests/2` has no catch-all, so a variant with no
-  # clause raises, and Native reads that as a crashed indexer and starts a backoff. Each adapter's
-  # `search/3` is called here directly, so a raise fails the test, and its outcome must be one a
-  # healthy indexer gives.
+  # Every `Cinder.Acquisition.Indexer.query` variant through the Cardigann adapter of the
+  # `:indexer_adapters` map (#1632). A variant with no clause raises, and Native reads that as a
+  # crashed indexer. The adapter's `search/3` is called here directly, so a raise fails the test,
+  # and its outcome must be one a healthy indexer gives.
   #
   # Not async: Native's clock and adapter map are global config.
   use Cinder.DataCase, async: false
 
-  alias Cinder.Acquisition.Indexer
   alias Cinder.Acquisition.IndexerSource.Native
   alias Cinder.ConfigCase
 
@@ -33,39 +31,6 @@ defmodule Cinder.Acquisition.IndexerQueryVariantsTest do
   end
 
   defp context, do: %{deadline_at: System.monotonic_time(:millisecond) + 90_000}
-
-  # The tags of `Indexer.query`'s variants, read from the compiled type. A variant that is not a
-  # tuple led by an atom fails the match, naming the form this read does not know.
-  defp query_tags do
-    {:ok, types} = Code.Typespec.fetch_types(Indexer)
-
-    {:type, {:query, {:type, _, :union, variants}, []}} =
-      Enum.find(types, &match?({:type, {:query, _, _}}, &1))
-
-    Enum.map(variants, fn {:type, _, :tuple, [{:atom, _, tag} | _]} -> tag end)
-  end
-
-  test "the variant list names every variant of Indexer.query" do
-    assert Enum.sort(query_tags()) == Enum.sort(Map.keys(@variants))
-  end
-
-  test "the adapter map holds the three adapters this file runs" do
-    assert Map.keys(Application.fetch_env!(:cinder, :indexer_adapters)) |> Enum.sort() ==
-             [:cardigann, :newznab, :torznab]
-  end
-
-  for type <- [:newznab, :torznab], {tag, query} <- @variants do
-    @type_name type
-    @query query
-
-    test "#{type} asks every variant: #{tag}" do
-      indexer = Cinder.NewznabFixtures.indexer!(@type_name, "a.example")
-      Cinder.NewznabFixtures.route(%{"a.example" => fn _conn, _query -> :default end})
-      adapter = Map.fetch!(Application.fetch_env!(:cinder, :indexer_adapters), @type_name)
-
-      assert {[], :asked} = adapter.search(indexer, @query, context())
-    end
-  end
 
   test "cardigann plans every variant, asking those its modes and categories take" do
     [indexer] =

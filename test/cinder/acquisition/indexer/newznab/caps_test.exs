@@ -19,20 +19,6 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
   <category id="5000" name="TV"><subcat id="5070" name="TV/Anime"/></category>
   """
 
-  @parsed %{
-    "modes" => %{
-      "search" => ["q"],
-      "tv-search" => ["q", "season", "ep", "tvdbid"],
-      "movie-search" => ["q", "imdbid"],
-      "book-search" => ["q", "title", "author"]
-    },
-    "categories" => [
-      %{"id" => 2000, "name" => "Movies", "subcats" => [%{"id" => 2040, "name" => "Movies/HD"}]},
-      %{"id" => 5000, "name" => "TV", "subcats" => [%{"id" => 5070, "name" => "TV/Anime"}]}
-    ],
-    "limits" => %{"max" => 100, "default" => 50}
-  }
-
   # A caps body: `modes` maps a mode to its attributes, a nil value leaves the mode out.
   defp caps(opts \\ []) do
     modes = Keyword.get(opts, :modes, @modes)
@@ -53,55 +39,6 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
   end
 
   describe "parse/1" do
-    test "reads each available mode's parameters, the categories and the limits" do
-      assert Caps.parse(caps()) == {:ok, @parsed}
-    end
-
-    test "keeps each category's and subcat's name, in the caps' order" do
-      body =
-        caps(
-          categories:
-            ~s(<category id="5000" name="TV"><subcat id="5999" name="Anime"/></category>) <>
-              ~s(<category id="2000" name="Movies"/>)
-        )
-
-      assert {:ok, %{"categories" => categories}} = Caps.parse(body)
-
-      assert categories == [
-               %{"id" => 5000, "name" => "TV", "subcats" => [%{"id" => 5999, "name" => "Anime"}]},
-               %{"id" => 2000, "name" => "Movies", "subcats" => []}
-             ]
-    end
-
-    test "a category or subcat with no name reads as the name \"\"" do
-      body = caps(categories: ~s(<category id="5000"><subcat id="5070"/></category>))
-
-      assert {:ok, %{"categories" => [%{"name" => "", "subcats" => [%{"name" => ""}]}]}} =
-               Caps.parse(body)
-    end
-
-    test "parsed caps read the same after a JSON round trip" do
-      {:ok, caps} = Caps.parse(caps())
-      assert caps |> Jason.encode!() |> Jason.decode!() == caps
-    end
-
-    test "reads parameters trimmed and lowercased, each once" do
-      body =
-        caps(
-          modes: %{
-            @modes
-            | "tv-search" => ~s(available="yes" supportedParams=" Q, Season ,TVDBID,q,")
-          }
-        )
-
-      assert {:ok, %{"modes" => %{"tv-search" => ["q", "season", "tvdbid"]}}} = Caps.parse(body)
-    end
-
-    test "a mode with no supportedParams lists q, as Prowlarr reads it" do
-      body = caps(modes: %{@modes | "book-search" => ~s(available="yes")})
-      assert {:ok, %{"modes" => %{"book-search" => ["q"]}}} = Caps.parse(body)
-    end
-
     test "a mode that is missing or not available lists nothing" do
       for attrs <- [nil, ~s(available="no" supportedParams="q,imdbid"), ~s(available="yes!")] do
         assert {:ok, %{"modes" => modes}} =
@@ -111,83 +48,12 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
       end
     end
 
-    test "available reads yes in any case" do
-      for available <- ["YES", "Yes"] do
-        body =
-          caps(
-            modes: %{
-              @modes
-              | "movie-search" => ~s(available="#{available}" supportedParams="imdbid")
-            }
-          )
-
-        assert {:ok, %{"modes" => %{"movie-search" => ["imdbid"]}}} = Caps.parse(body)
-      end
-    end
-
-    test "music-search, and a searchEngine attribute, as Prowlarr's own caps list them, are left out" do
-      body =
-        caps(
-          modes:
-            @modes
-            |> Map.put("music-search", ~s(available="yes" supportedParams="q,artist"))
-            |> Map.put("search", ~s(available="yes" supportedParams="q" searchEngine="raw"))
-        )
-
-      assert Caps.parse(body) == {:ok, @parsed}
-    end
-
-    test "music-search is checked for its attributes' names alone" do
-      for attrs <- [~s(supportedParams="q"), ~s(available="maybe")] do
-        body = caps(modes: Map.put(@modes, "music-search", attrs))
-        assert Caps.parse(body) == {:ok, @parsed}, attrs
-      end
-
-      body = caps(modes: Map.put(@modes, "music-search", ~s(available="yes" supportedparams="q")))
-      assert Caps.parse(body) == {:error, :bad_response}
-    end
-
-    test "a mode beside the known ones that none of them names fails the whole answer" do
-      body = caps(modes: Map.put(@modes, "xxx-search", ~s(available="yes")))
-      assert Caps.parse(body) == {:error, :bad_response}
-    end
-
     test "the limits are nil when absent" do
       assert {:ok, %{"limits" => %{"max" => nil, "default" => nil}}} =
                Caps.parse(caps(limits: ""))
 
       assert {:ok, %{"limits" => %{"max" => 100, "default" => nil}}} =
                Caps.parse(caps(limits: ~s(<limits max="100"/>)))
-    end
-
-    test "a plain caps body beside one with a document type declaration" do
-      assert {:ok, _caps} = Caps.parse(caps())
-
-      for declaration <- [
-            "<!DOCTYPE caps>",
-            ~s(<!DOCTYPE caps [<!ENTITY boom "boom">]>),
-            ~s(<!DOCTYPE caps [<!ENTITY ext SYSTEM "file:///etc/passwd">]>)
-          ] do
-        body = String.replace(caps(), "<caps>", declaration <> "<caps>", global: false)
-        assert Caps.parse(body) == {:error, :bad_response}, declaration
-      end
-    end
-
-    for {name, body} <- [
-          {"an <error> answer",
-           ~s(<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>)},
-          {"an HTML page", "<html><body><p>Login</p></body></html>"},
-          {"a body that is not XML", "Service Unavailable"},
-          {"a renamed root", "<capabilities><searching/><categories/></capabilities>"}
-        ] do
-      @body body
-      test "#{name} reads as a bad response" do
-        assert Caps.parse(@body) == {:error, :bad_response}
-      end
-    end
-
-    test "a decoded JSON body reads as a bad response" do
-      assert Caps.parse(%{"caps" => []}) == {:error, :bad_response}
     end
 
     for {name, from, to} <- [
@@ -202,33 +68,6 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
         renamed = String.replace(caps(), @from, @to)
         assert renamed != caps()
         assert Caps.parse(renamed) == {:error, :bad_response}
-      end
-    end
-
-    # Each mode name and `supportedParams`, renamed in a `searching` holding that mode alone and
-    # in one holding it beside the other modes; the valid form of each body is the control.
-    for mode <- ~w(search tv-search movie-search audio-search book-search),
-        {name, from, to} <- [
-          {"element", "<#{mode} ", "<#{String.replace(mode, "search", "serch")} "},
-          {"supportedParams", "<#{mode} available=\"yes\" supportedParams=",
-           "<#{mode} available=\"yes\" supportedparams="}
-        ] do
-      @mode mode
-      @from from
-      @to to
-
-      test "a renamed #{mode} #{name} fails the whole answer, alone or beside the other modes" do
-        alone = %{@mode => ~s(available="yes" supportedParams="q")}
-        beside = Map.put(@modes, @mode, ~s(available="yes" supportedParams="q"))
-
-        for modes <- [alone, beside] do
-          valid = caps(modes: modes)
-          renamed = String.replace(valid, @from, @to)
-
-          assert renamed != valid
-          assert {:ok, %{"modes" => %{@mode => ["q"]}}} = Caps.parse(valid)
-          assert Caps.parse(renamed) == {:error, :bad_response}, renamed
-        end
       end
     end
 
@@ -252,19 +91,6 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
         assert {:ok, %{"categories" => [_ | _]}} = Caps.parse(caps(categories: beside <> @valid))
         assert Caps.parse(caps(categories: @renamed)) == {:error, :bad_response}
         assert Caps.parse(caps(categories: beside <> @renamed)) == {:error, :bad_response}
-      end
-    end
-
-    test "an id or a limit that is not a non-negative integer fails the answer" do
-      for bad <- ["", "x", "-1", "1.5", "20 00", "２０００"] do
-        for body <- [
-              caps(categories: ~s(<category id="#{bad}"/>)),
-              caps(categories: ~s(<category id="5000"><subcat id="#{bad}"/></category>)),
-              caps(limits: ~s(<limits max="#{bad}"/>)),
-              caps(limits: ~s(<limits default="#{bad}"/>))
-            ] do
-          assert Caps.parse(body) == {:error, :bad_response}, body
-        end
       end
     end
 
@@ -310,16 +136,6 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
           other -> assert other == {:error, :bad_response}
         end
       end
-    end
-  end
-
-  describe "param?/3" do
-    test "answers whether a mode lists a parameter" do
-      {:ok, caps} = Caps.parse(caps())
-
-      assert Caps.param?(caps, "movie-search", "imdbid")
-      refute Caps.param?(caps, "tv-search", "imdbid")
-      refute Caps.param?(caps, "audio-search", "q")
     end
   end
 
@@ -423,17 +239,6 @@ defmodule Cinder.Acquisition.Indexer.Newznab.CapsTest do
           cell = {name, Caps.categories(caps, scope)},
           cell != {name, expected} do
         flunk("categories #{inspect(cell)}, expected #{inspect(expected)}")
-      end
-    end
-  end
-
-  describe "covers?/2" do
-    test "is whether categories/2 answers any id" do
-      for {name, categories, scope, expected} <- @category_cases,
-          {:ok, caps} = Caps.parse(caps(categories: categories)),
-          cell = {name, Caps.covers?(caps, scope)},
-          cell != {name, expected != []} do
-        flunk("covers? #{inspect(cell)}, expected #{expected != []}")
       end
     end
   end

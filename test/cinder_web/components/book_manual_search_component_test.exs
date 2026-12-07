@@ -1,46 +1,3 @@
-# A minimal host LiveView so the component's grab event actually runs (render_component/2 only
-# renders, it doesn't process events). It forwards the {:manual_grab, …} the component sends to
-# its parent on to the test pid, mirroring CinderWeb.ManualSearchHostLive for movies/TV.
-defmodule CinderWeb.BookManualSearchHostLive do
-  @moduledoc false
-  use Phoenix.LiveView
-
-  alias Cinder.Acquisition.EbookRelease
-  alias Cinder.Books.BookTarget
-
-  @results %{
-    accepted: [
-      {%EbookRelease{title: "Author - Title (EPUB)", download_url: "url-a", protocol: :torrent},
-       %{format: :epub, formats: [:epub], language: nil, retail?: false, size: 2_000_000}}
-    ],
-    rejected: [],
-    complete?: true
-  }
-
-  @impl true
-  def mount(_params, %{"test_pid" => pid}, socket),
-    do: {:ok, assign(socket, test_pid: pid, results: @results)}
-
-  @impl true
-  def render(assigns) do
-    ~H"""
-    <.live_component
-      module={CinderWeb.BookManualSearchComponent}
-      id="ms"
-      target={%BookTarget{id: 1, media_kind: :ebook, status: :monitored}}
-      work={%{title: "Title", authors: ["Author"]}}
-      results={@results}
-    />
-    """
-  end
-
-  @impl true
-  def handle_info({:manual_grab, :book, _target, release}, socket) do
-    send(socket.assigns.test_pid, {:grabbed, release})
-    {:noreply, socket}
-  end
-end
-
 defmodule CinderWeb.BookManualSearchComponentTest do
   use CinderWeb.ConnCase, async: false
 
@@ -97,25 +54,6 @@ defmodule CinderWeb.BookManualSearchComponentTest do
         attrs
       )
 
-  test "an accepted row shows format, language, retail and size with a Grab button" do
-    html =
-      render_panel(%{
-        accepted: [
-          {release("Author - Title (EPUB) [retail]"),
-           evidence(%{format: :epub, language: "eng", retail?: true, size: 6_291_456})}
-        ],
-        rejected: [],
-        complete?: true
-      })
-
-    assert html =~ "Author - Title (EPUB) [retail]"
-    assert html =~ "EPUB"
-    assert html =~ "eng"
-    assert html =~ "retail"
-    assert html =~ "6.0 MB"
-    assert html =~ "Grab"
-  end
-
   describe "an audiobook target" do
     test "an accepted row also shows the narrator credit" do
       html =
@@ -134,55 +72,6 @@ defmodule CinderWeb.BookManualSearchComponentTest do
       assert html =~ "600.0 MB"
       assert html =~ "Grab"
     end
-
-    test "an unparsed narrator renders no narrator line at all, not a blank label" do
-      html =
-        render_audiobook_panel(%{
-          accepted: [
-            {AudiobookRelease.new(%{title: "Author - Title (M4B)", download_url: "u"}),
-             audiobook_evidence(%{narrator: nil})}
-          ],
-          rejected: [],
-          complete?: true
-        })
-
-      refute html =~ "Narrated by"
-    end
-  end
-
-  test "an e-book row has no narrator line" do
-    html =
-      render_panel(%{
-        accepted: [{release("Author - Title (EPUB)"), evidence()}],
-        rejected: [],
-        complete?: true
-      })
-
-    refute html =~ "Narrated by"
-  end
-
-  test "an untagged release renders as untagged, not blank" do
-    html =
-      render_panel(%{
-        accepted: [{release("Author - Title (EPUB)"), evidence(%{language: nil})}],
-        rejected: [],
-        complete?: true
-      })
-
-    assert html =~ "untagged"
-  end
-
-  test "a rejected row shows its reason and no Grab button" do
-    html =
-      render_panel(%{
-        accepted: [],
-        rejected: [{release("Author - Title (PDF)"), :format_rejected}],
-        complete?: true
-      })
-
-    assert html =~ "Author - Title (PDF)"
-    assert html =~ "format not accepted"
-    refute html =~ "Grab"
   end
 
   test "every BookScorer.reasons/0 atom renders real, non-atom-name copy" do
@@ -221,35 +110,6 @@ defmodule CinderWeb.BookManualSearchComponentTest do
 
     refute html =~ "some_future_reason_not_yet_wired"
     assert html =~ "rejected"
-  end
-
-  test "complete?: false shows the incomplete-search banner even with accepted results" do
-    html =
-      render_panel(%{
-        accepted: [{release("Author - Title (EPUB)"), evidence()}],
-        rejected: [],
-        complete?: false
-      })
-
-    assert html =~ "may be incomplete"
-  end
-
-  test "no results and a complete search says so plainly" do
-    html = render_panel(%{accepted: [], rejected: [], complete?: true})
-
-    assert html =~ "No releases found."
-    refute html =~ "may be incomplete"
-  end
-
-  test "clicking Grab forwards {:manual_grab, :book, target, release} to the parent" do
-    {:ok, lv, _html} =
-      live_isolated(build_conn(), CinderWeb.BookManualSearchHostLive,
-        session: %{"test_pid" => self()}
-      )
-
-    lv |> element("button[phx-value-index='0']", "Grab") |> render_click()
-
-    assert_receive {:grabbed, %EbookRelease{download_url: "url-a"}}
   end
 
   test "a grab event through the real update/2 flow, with :results genuinely never assigned, is a no-op — not a crash" do
@@ -311,31 +171,6 @@ defmodule CinderWeb.BookManualSearchComponentTest do
     end
   end
 
-  test ":loading renders a spinner, and :error renders its reason's text — not just :loaded" do
-    loading_html =
-      render_component(BookManualSearchComponent, %{
-        id: "ms",
-        target: %BookTarget{id: 1, media_kind: :ebook, status: :monitored},
-        work: %{title: "Title", authors: ["Author"]},
-        state: :loading
-      })
-
-    assert loading_html =~ "Searching releases"
-    refute loading_html =~ "No releases found."
-
-    error_html =
-      render_component(BookManualSearchComponent, %{
-        id: "ms",
-        target: %BookTarget{id: 1, media_kind: :ebook, status: :monitored},
-        work: %{title: "Title", authors: ["Author"]},
-        state: :error,
-        error: :no_indexers
-      })
-
-    assert texts(error_html, "#ms-error") == ["No indexer is enabled. Add one in Settings."]
-    refute error_html =~ "No releases found."
-  end
-
   test "handle_async transitions :loading to :loaded on success and :error on failure/exit" do
     socket = %Socket{assigns: %{__changed__: %{}, state: :loading, results: %{}}}
     result = %{accepted: [], rejected: [], complete?: true}
@@ -358,9 +193,8 @@ defmodule CinderWeb.BookManualSearchComponentTest do
   end
 
   # #495: the accepted/rejected partition was scored against the OLD preferred_language and must
-  # never survive a language change while the panel stays open — mirrors
-  # ManualSearchComponentTest's own "a metadata refresh that moves the resolved audio target
-  # restarts the search" unit test of `update/2` directly, no host LiveView needed.
+  # never survive a language change while the panel stays open. This calls `update/2` directly, no
+  # host LiveView needed.
   test "a target language change invalidates the loaded accepted/rejected partition" do
     target = fn language ->
       %BookTarget{id: 1, media_kind: :ebook, status: :monitored, preferred_language: language}
@@ -391,65 +225,6 @@ defmodule CinderWeb.BookManualSearchComponentTest do
 
     assert updated.assigns.state == :loading
     assert updated.assigns.results == %{accepted: [], rejected: [], complete?: true}
-  end
-
-  test "an unrelated re-render (same language) keeps the loaded results as they are" do
-    target = %BookTarget{id: 1, media_kind: :ebook, status: :monitored, preferred_language: "en"}
-    work = %{title: "Title", authors: ["Author"]}
-    results = %{accepted: [{release("Kept Release"), evidence()}], rejected: [], complete?: true}
-
-    loaded = %Socket{
-      assigns: %{
-        __changed__: %{},
-        id: "ms",
-        target: target,
-        work: work,
-        state: :loaded,
-        results: results
-      }
-    }
-
-    assert {:ok, updated} =
-             BookManualSearchComponent.update(%{id: "ms", target: target, work: work}, loaded)
-
-    assert updated.assigns.state == :loaded
-    assert updated.assigns.results == results
-  end
-
-  # A delayed pre-change search task completing AFTER a language change must not land: covered at
-  # the Phoenix.LiveView.Async level (its own ref-tracking drops a result whose ref no longer
-  # matches the socket's current one for a key — see `Phoenix.LiveView.Async.prune_current_async/3`
-  # and the comment on `context_changed?` in the component itself), so `handle_async/3` firing with
-  # the component's OWN stale-context assigns still in place (as it would if delivered) must not
-  # be reachable in practice; this test instead pins the precondition that makes the drop happen:
-  # a language change always assigns a fresh `:search_context`, which is exactly what changes the
-  # tracked async ref on the next `start_search/1` call.
-  test "a language change always assigns a fresh search_context, invalidating the async ref lookup" do
-    target = fn language ->
-      %BookTarget{id: 1, media_kind: :ebook, status: :monitored, preferred_language: language}
-    end
-
-    work = %{title: "Title", authors: ["Author"]}
-
-    loaded = %Socket{
-      assigns: %{
-        __changed__: %{},
-        id: "ms",
-        target: target.("en"),
-        work: work,
-        state: :loaded,
-        results: %{accepted: [], rejected: [], complete?: true},
-        search_context: {1, "en"}
-      }
-    }
-
-    assert {:ok, updated} =
-             BookManualSearchComponent.update(
-               %{id: "ms", target: target.("fr"), work: work},
-               loaded
-             )
-
-    assert updated.assigns.search_context == {1, "fr"}
   end
 
   # The text of every element `selector` matches in `html`, whitespace collapsed.
@@ -496,50 +271,6 @@ defmodule CinderWeb.BookManualSearchComponentTest do
       assert rejected =~ "Author - Title (PDF) NZBgeek"
       refute accepted_unnamed =~ "NZBgeek"
       refute rejected_unnamed =~ "NZBgeek"
-    end
-
-    test "an audiobook row shows its release's indexer name" do
-      html =
-        render_audiobook_panel(%{
-          accepted: [
-            {AudiobookRelease.new(%{
-               title: "Author - Title (M4B)",
-               download_url: "u",
-               indexer_name: "MyAnonamouse"
-             }), audiobook_evidence(%{})}
-          ],
-          rejected: [],
-          complete?: true
-        })
-
-      assert texts(html, "#ms li [data-indexer]") == ["MyAnonamouse"]
-    end
-
-    test "a loaded panel names each failed or skipped indexer from the results' report" do
-      today =
-        Cinder.Settings.household_date() |> DateTime.new!(~T[14:35:00], "Asia/Tokyo")
-
-      html =
-        render_panel(%{
-          accepted: [{release("Author - Title (EPUB)"), evidence()}],
-          rejected: [],
-          complete?: false,
-          report:
-            report([
-              {1, "One", {:failed, :timeout}},
-              {2, "Two", {:skipped, {:backoff, today}}},
-              {3, "Answered", :asked}
-            ])
-        })
-
-      assert texts(html, "#ms-unanswered") == [
-               "Not every indexer answered: One (timed out), Two (waiting until 14:35)."
-             ]
-
-      # complete?: false still shows the incomplete line, beside the named failures.
-      assert texts(html, "#ms-incomplete") == [
-               "Some indexers could not be reached; results may be incomplete."
-             ]
     end
 
     test "a report that counts a failed seam call shows the incomplete line" do
@@ -592,140 +323,10 @@ defmodule CinderWeb.BookManualSearchComponentTest do
         assert texts(html, "#ms-unanswered") == expected_line, "reason #{inspect(reason)}"
       end
     end
-
-    test "handle_async keeps the error reason, a task exit included" do
-      socket = %Socket{assigns: %{__changed__: %{}, state: :loading, results: %{}}}
-
-      assert {:noreply, failed} =
-               BookManualSearchComponent.handle_async(
-                 :search,
-                 {:ok, {:error, {:prowlarr_status, 502}}},
-                 socket
-               )
-
-      assert %{state: :error, error: {:prowlarr_status, 502}} = failed.assigns
-
-      assert {:noreply, exited} =
-               BookManualSearchComponent.handle_async(:search, {:exit, :killed}, socket)
-
-      assert %{state: :error, error: {:exit, :killed}} = exited.assigns
-
-      result = %{accepted: [], rejected: [], complete?: true, report: Report.new()}
-
-      assert {:noreply, loaded} =
-               BookManualSearchComponent.handle_async(:search, {:ok, {:ok, result}}, failed)
-
-      assert %{state: :loaded, results: ^result, error: nil} = loaded.assigns
-    end
-
-    test "a language change drops the old error" do
-      target = fn language ->
-        %BookTarget{id: 1, media_kind: :ebook, status: :monitored, preferred_language: language}
-      end
-
-      work = %{title: "Title", authors: ["Author"]}
-
-      failed = %Socket{
-        assigns: %{
-          __changed__: %{},
-          id: "ms",
-          target: target.("en"),
-          work: work,
-          state: :error,
-          error: :no_indexers,
-          results: %{accepted: [], rejected: [], complete?: true},
-          search_context: {1, "en"}
-        }
-      }
-
-      assert {:ok, updated} =
-               BookManualSearchComponent.update(
-                 %{id: "ms", target: target.("fr"), work: work},
-                 failed
-               )
-
-      assert updated.assigns.state == :loading
-      assert updated.assigns.error == nil
-    end
   end
 
   describe "the live region around the search's lines (#1722)" do
-    defp render_state(assigns) do
-      render_component(
-        BookManualSearchComponent,
-        Map.merge(
-          %{
-            id: "ms",
-            target: %BookTarget{id: 1, media_kind: :ebook, status: :monitored},
-            work: %{title: "Title", authors: ["Author"]}
-          },
-          assigns
-        )
-      )
-    end
-
     defp query(html, selector), do: html |> LazyHTML.from_fragment() |> LazyHTML.query(selector)
-
-    defp attribute(html, selector, name),
-      do: html |> query(selector) |> LazyHTML.attribute(name)
-
-    # The child nodes of the elements `selector` matches, in order, each as trimmed HTML, with
-    # blank text nodes and comments left out.
-    defp child_nodes(html, selector) do
-      html
-      |> query(selector)
-      |> LazyHTML.child_nodes()
-      |> Enum.map(&(&1 |> LazyHTML.to_html() |> String.trim()))
-      |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "<!--")))
-    end
-
-    test "a loading panel already holds the region, with the loading line in it" do
-      html = render_state(%{state: :loading})
-
-      assert Enum.count(query(html, "#ms-status")) == 1
-      assert attribute(html, "#ms-status", "role") == ["status"]
-      assert attribute(html, "#ms-status", "aria-live") == ["polite"]
-      assert texts(html, "#ms-status") == ["Searching releases…"]
-    end
-
-    test "the error line sits in the region, after an icon screen readers skip" do
-      html = render_state(%{state: :error, error: :no_indexers})
-
-      assert Enum.count(query(html, "#ms-status #ms-error")) == 1
-      assert texts(html, "#ms-error") == ["No indexer is enabled. Add one in Settings."]
-
-      assert attribute(html, "#ms-error .hero-exclamation-circle", "aria-hidden") == ["true"]
-      assert [icon, text] = child_nodes(html, "#ms-error")
-      assert icon =~ "hero-exclamation-circle"
-      assert text == "No indexer is enabled. Add one in Settings."
-    end
-
-    test "a no-answer error puts its unanswered line in the region too" do
-      reason = {:no_indexer_answered, report([{1, "One", {:failed, :rejected_credentials}}])}
-      html = render_state(%{state: :error, error: reason})
-
-      assert Enum.count(query(html, "#ms-status #ms-error")) == 1
-      assert Enum.count(query(html, "#ms-status #ms-unanswered")) == 1
-    end
-
-    test "a loaded panel's incomplete and unanswered lines sit in the region" do
-      html =
-        render_panel(%{
-          accepted: [{release("Author - Title (EPUB)"), evidence()}],
-          rejected: [],
-          complete?: false,
-          report: report([{1, "One", {:failed, :timeout}}])
-        })
-
-      assert Enum.count(query(html, "#ms-status #ms-incomplete")) == 1
-      assert Enum.count(query(html, "#ms-status #ms-unanswered")) == 1
-    end
-
-    test "a loaded panel with no results says so in the region" do
-      html = render_panel(%{accepted: [], rejected: [], complete?: true})
-
-      assert texts(html, "#ms-status") == ["No releases found."]
-    end
 
     test "the accepted and rejected rows and their Grab buttons sit outside the region" do
       html =

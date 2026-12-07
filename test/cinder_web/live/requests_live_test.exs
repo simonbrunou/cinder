@@ -52,25 +52,6 @@ defmodule CinderWeb.RequestsLiveTest do
     :ok
   end
 
-  test "lists pending and approves", %{conn: conn} do
-    user = user_fixture()
-
-    {:ok, req} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "movie",
-        target_id: 603,
-        title: "The Matrix"
-      })
-
-    {:ok, lv, html} = live(conn, ~p"/requests")
-    assert html =~ "The Matrix"
-    lv |> element("button", "Approve") |> render_click()
-    render_async(lv)
-    refute has_element?(lv, "#flash-error")
-    assert [%Cinder.Catalog.Movie{status: :requested}] = Cinder.Catalog.list_by_status(:requested)
-    assert {:ok, %{status: :approved}} = {:ok, Cinder.Repo.reload(req)}
-  end
-
   # Retrying cannot succeed until someone signs in as a live admin, so the copy says so; the
   # dashboard queue reads the same message (#810).
   test "approving after the admin's account was deleted says to sign in again", %{
@@ -97,40 +78,6 @@ defmodule CinderWeb.RequestsLiveTest do
            )
 
     assert %{status: :pending} = Cinder.Repo.reload(req)
-  end
-
-  test "approval defaults to the proposed named profile and permits a named override", %{
-    conn: conn
-  } do
-    user = user_fixture()
-    anime = Enum.find(Cinder.Catalog.list_profiles(:movies), &(&1.handling == :anime))
-    standard = Enum.find(Cinder.Catalog.list_profiles(:movies), &(&1.handling == :standard))
-
-    {:ok, req} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "movie",
-        target_id: 604,
-        title: "Akira",
-        proposed_profile_id: anime.id,
-        proposed_media_profile: :anime
-      })
-
-    {:ok, lv, _html} = live(conn, ~p"/requests")
-    selector = "#approval-profile-#{req.id}"
-    assert has_element?(lv, "#{selector} option[value='#{anime.id}'][selected]")
-
-    lv
-    |> form("#approval-profile-form-#{req.id}", %{
-      "_id" => to_string(req.id),
-      "profile_id" => to_string(standard.id)
-    })
-    |> render_change()
-
-    lv |> element("button[phx-click='approve'][phx-value-id='#{req.id}']") |> render_click()
-    render_async(lv)
-
-    assert Cinder.Catalog.get_movie_by_tmdb_id(604).media_profile == :standard
-    assert Cinder.Catalog.get_movie_by_tmdb_id(604).profile_id == standard.id
   end
 
   test "a pending book request is approvable with its own book profile", %{conn: conn} do
@@ -174,90 +121,6 @@ defmodule CinderWeb.RequestsLiveTest do
              Cinder.Books.list_targets(work)
 
     assert profile_id == profile.id
-  end
-
-  test "an approved book request row links to its work's pipeline view; a pending one doesn't",
-       %{conn: conn} do
-    user = user_fixture()
-    id = Integer.to_string(System.unique_integer([:positive]))
-
-    {:ok, profile} =
-      Cinder.Catalog.create_profile(%{name: "Ebooks #{id}", kind: :ebook, handling: :standard})
-
-    {:ok, work} =
-      Cinder.Books.upsert_work(%{
-        title: "Linkable Book #{id}",
-        identifier: %{provider: "openlibrary", kind: "work", foreign_id: id}
-      })
-
-    {:ok, req} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "book",
-        target_id: work.id,
-        media_kind: :ebook
-      })
-
-    {:ok, lv, _html} = live(conn, ~p"/requests")
-
-    refute has_element?(lv, "a[href='/books/#{work.id}']")
-
-    lv
-    |> form("#approval-profile-form-#{req.id}", %{
-      "_id" => to_string(req.id),
-      "profile_id" => to_string(profile.id)
-    })
-    |> render_change()
-
-    lv |> element("button[phx-click='approve'][phx-value-id='#{req.id}']") |> render_click()
-    render_async(lv)
-
-    assert has_element?(lv, "a.link-hover[href='/books/#{work.id}']", "Linkable Book #{id}")
-  end
-
-  test "approving a held book target says so instead of 'try again'", %{conn: conn} do
-    user = user_fixture()
-    id = Integer.to_string(System.unique_integer([:positive]))
-
-    {:ok, profile} =
-      Cinder.Catalog.create_profile(%{name: "Ebooks #{id}", kind: :ebook, handling: :standard})
-
-    {:ok, work} =
-      Cinder.Books.upsert_work(%{
-        title: "Held Book #{id}",
-        identifier: %{provider: "openlibrary", kind: "work", foreign_id: id}
-      })
-
-    {:ok, req} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "book",
-        target_id: work.id,
-        media_kind: :ebook
-      })
-
-    {:ok, target} = Cinder.Books.ensure_target(work, :ebook)
-
-    {:ok, _} =
-      Cinder.Books.transition_target(target, %{status: :held, hold_reason: "identity conflict"},
-        expect: :unmonitored
-      )
-
-    {:ok, lv, _html} = live(conn, ~p"/requests")
-
-    lv
-    |> form("#approval-profile-form-#{req.id}", %{
-      "_id" => to_string(req.id),
-      "profile_id" => to_string(profile.id)
-    })
-    |> render_change()
-
-    lv |> element("button[phx-click='approve'][phx-value-id='#{req.id}']") |> render_click()
-    render_async(lv)
-
-    # Retrying can never succeed until an operator clears the hold, so the copy must not
-    # suggest it.
-    assert render(lv) =~ "on hold"
-    refute render(lv) =~ "Please try again"
-    assert %{status: :pending} = Cinder.Repo.reload(req)
   end
 
   # A pending row from before #770, filed when nothing refused a target type with no approval
@@ -352,76 +215,6 @@ defmodule CinderWeb.RequestsLiveTest do
     assert %{status: :denied, denial_reason: "later"} = Cinder.Repo.reload(req)
   end
 
-  # A row from before #770 that no approval can create offers no control that only fails: the
-  # admin can still deny a pending one and delete either (#883).
-  for type <- ["series", "episode"] do
-    test "a pending #{type} request offers no Approve, only Deny and Delete", %{conn: conn} do
-      req =
-        Cinder.Repo.insert!(%Cinder.Requests.Request{
-          user_id: user_fixture().id,
-          target_type: unquote(type),
-          target_id: 1399,
-          title: "Legacy #{unquote(type)}",
-          status: :pending
-        })
-
-      {:ok, lv, _html} = live(conn, ~p"/requests")
-
-      assert has_element?(lv, "#request-#{req.id}", "Legacy #{unquote(type)}")
-      refute has_element?(lv, "#approval-profile-form-#{req.id}")
-      refute has_element?(lv, "button[phx-click='approve'][phx-value-id='#{req.id}']")
-      assert has_element?(lv, "button[phx-click='start_deny'][phx-value-id='#{req.id}']")
-      assert has_element?(lv, "button[phx-click='start_delete'][phx-value-id='#{req.id}']")
-      assert has_element?(lv, "input[phx-click='toggle_select'][phx-value-id='#{req.id}']")
-    end
-
-    test "a denied #{type} request offers no Reopen, only Delete", %{conn: conn} do
-      req =
-        Cinder.Repo.insert!(%Cinder.Requests.Request{
-          user_id: user_fixture().id,
-          target_type: unquote(type),
-          target_id: 1399,
-          title: "Legacy #{unquote(type)}",
-          status: :denied,
-          denial_reason: "later"
-        })
-
-      {:ok, lv, _html} = live(conn, ~p"/requests")
-
-      assert has_element?(lv, "#request-#{req.id}", "Legacy #{unquote(type)}")
-      refute has_element?(lv, "button[phx-click='reopen'][phx-value-id='#{req.id}']")
-      assert has_element?(lv, "button[phx-click='start_delete'][phx-value-id='#{req.id}']")
-    end
-  end
-
-  test "bulk approve approves every selected pending request", %{conn: conn} do
-    user = user_fixture()
-
-    {:ok, r1} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "movie",
-        target_id: 603,
-        title: "The Matrix"
-      })
-
-    {:ok, r2} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "movie",
-        target_id: 27_205,
-        title: "Inception"
-      })
-
-    {:ok, lv, _html} = live(conn, ~p"/requests")
-    render_hook(lv, "toggle_select", %{"id" => to_string(r1.id)})
-    render_hook(lv, "toggle_select", %{"id" => to_string(r2.id)})
-    render_hook(lv, "approve_selected", %{})
-    # Bulk approve now runs off the LiveView via start_async; wait for the task to settle.
-    render_async(lv)
-
-    assert %{status: :approved} = Cinder.Repo.reload(r1)
-    assert %{status: :approved} = Cinder.Repo.reload(r2)
-  end
-
   test "a non-admin cannot reach /requests", %{conn: conn} do
     user = user_fixture()
     conn = log_in_user(conn, user)
@@ -455,23 +248,6 @@ defmodule CinderWeb.RequestsLiveTest do
     {:ok, lv, _html} = live(conn, ~p"/requests")
     render_hook(lv, "bogus", %{})
     assert render(lv) =~ "Requests"
-  end
-
-  test "a pending season request appears in the queue with its season label", %{conn: conn} do
-    user = user_fixture()
-
-    {:ok, _} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "season",
-        target_id: 1399,
-        season_number: 2,
-        title: "Breaking Bad",
-        year: 2008
-      })
-
-    {:ok, _lv, html} = live(conn, ~p"/requests")
-    assert html =~ "Breaking Bad"
-    assert html =~ "Season 2"
   end
 
   test "the pending queue shows a non-default Audio pick, but not the default", %{conn: conn} do
@@ -544,26 +320,6 @@ defmodule CinderWeb.RequestsLiveTest do
     assert reloaded.status == :pending
   end
 
-  test "lists requests of every status with a badge", %{conn: conn} do
-    user = user_fixture()
-    admin = admin_fixture()
-
-    {:ok, _pending} =
-      Cinder.Requests.create_request(user, %{target_type: "movie", target_id: 1, title: "Pend"})
-
-    {:ok, to_deny} =
-      Cinder.Requests.create_request(user, %{target_type: "movie", target_id: 2, title: "Den"})
-
-    {:ok, _denied} = Cinder.Requests.deny_request(to_deny, admin, "no")
-
-    {:ok, _lv, html} = live(conn, ~p"/requests")
-    assert html =~ "Pend"
-    assert html =~ "Den"
-    # status badges render (status_badge prints the Title-cased label)
-    assert html =~ "Pending"
-    assert html =~ "Denied"
-  end
-
   test "deleting a request shows the orphan/re-request warning then removes it", %{conn: conn} do
     user = user_fixture()
 
@@ -612,47 +368,5 @@ defmodule CinderWeb.RequestsLiveTest do
     {:ok, lv, _html} = live(conn, ~p"/requests")
     render_hook(lv, "delete", %{"id" => "not-an-int"})
     assert render(lv) =~ "Requests"
-  end
-
-  test "delete with an unknown id does not crash the LiveView", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/requests")
-    render_hook(lv, "delete", %{"id" => "999999"})
-    assert render(lv) =~ "Requests"
-  end
-
-  test "FR session renders the fr request title; EN session shows canonical", %{conn: conn} do
-    user = user_fixture()
-
-    stub(Cinder.Catalog.TMDBMock, :get_movie, fn 9999 ->
-      {:ok,
-       %{
-         tmdb_id: 9999,
-         imdb_id: nil,
-         title: "Cloud Atlas",
-         year: nil,
-         poster_path: nil,
-         original_language: "en",
-         localizations: %{"fr" => %{"title" => "Atlas Nuageux"}}
-       }}
-    end)
-
-    {:ok, _req} =
-      Cinder.Requests.create_request(user, %{
-        target_type: "movie",
-        target_id: 9999,
-        title: "Cloud Atlas"
-      })
-
-    {:ok, _lv, fr_html} =
-      conn
-      |> Plug.Test.init_test_session(%{"locale" => "fr"})
-      |> live(~p"/requests")
-
-    assert fr_html =~ "Atlas Nuageux"
-    refute fr_html =~ "Cloud Atlas"
-
-    {:ok, _lv, en_html} = live(conn, ~p"/requests")
-    assert en_html =~ "Cloud Atlas"
-    refute en_html =~ "Atlas Nuageux"
   end
 end

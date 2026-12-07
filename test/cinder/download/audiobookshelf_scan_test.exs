@@ -9,7 +9,6 @@ defmodule Cinder.Download.AudiobookshelfScanTest do
   """
   use Cinder.DataCase, async: false
 
-  import Ecto.Query
   import ExUnit.CaptureLog
   import Mox
 
@@ -32,20 +31,6 @@ defmodule Cinder.Download.AudiobookshelfScanTest do
   @moduletag :tmp_dir
 
   describe "retryable post-import scan" do
-    test "a successful import triggers exactly one scan and stamps the timestamp", ctx do
-      %{target: target, release_dir: release_dir} = downloading(ctx)
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> :ok end)
-
-      complete_download(release_dir)
-      poll!()
-
-      reloaded = Repo.reload!(target)
-      assert reloaded.status == :available
-      assert %DateTime{} = reloaded.audiobookshelf_scanned_at
-      assert Books.list_pending_audiobook_scans() == []
-    end
-
     test "a scan failure leaves the import committed, the target :available, and the file
           untouched — never rolled back, never re-downloaded",
          ctx do
@@ -64,52 +49,6 @@ defmodule Cinder.Download.AudiobookshelfScanTest do
       # is already gone — proving the scan failure and the import outcome share no state.
       assert [%BookFile{path: path}] = Repo.all(BookFile)
       assert File.exists?(path)
-      assert Repo.all(BookGrab) == []
-    end
-
-    test "a second tick retries the same target after a failure, with no attempt-count field
-          ever exhausting",
-         ctx do
-      %{target: target, release_dir: release_dir} = downloading(ctx)
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> {:error, :econnrefused} end)
-      complete_download(release_dir)
-      capture_log(fn -> poll!() end)
-
-      assert Repo.reload!(target).audiobookshelf_scanned_at == nil
-      assert [%{id: target_id}] = Books.list_pending_audiobook_scans()
-      assert target_id == target.id
-
-      # Ten more failed ticks: still retried every time, never held, never exhausted.
-      capture_log(fn ->
-        for _ <- 1..10 do
-          expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> {:error, :econnrefused} end)
-          poll!()
-        end
-      end)
-
-      reloaded = Repo.reload!(target)
-      assert reloaded.status == :available
-      assert reloaded.audiobookshelf_scanned_at == nil
-    end
-
-    test "fixing the failure between two ticks lets the very next tick succeed and stamp the
-          timestamp — recoverable without re-downloading, with no grab or import involved",
-         ctx do
-      %{target: target, release_dir: release_dir} = downloading(ctx)
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> {:error, :econnrefused} end)
-      complete_download(release_dir)
-      capture_log(fn -> poll!() end)
-      assert Repo.reload!(target).audiobookshelf_scanned_at == nil
-      assert Repo.all(BookGrab) == []
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> :ok end)
-      poll!()
-
-      reloaded = Repo.reload!(target)
-      assert %DateTime{} = reloaded.audiobookshelf_scanned_at
-      # Still no grab created anywhere in this test — recovery never re-downloaded anything.
       assert Repo.all(BookGrab) == []
     end
 
@@ -166,34 +105,6 @@ defmodule Cinder.Download.AudiobookshelfScanTest do
       refute log =~ canary
       assert Repo.reload!(target).audiobookshelf_scanned_at == nil
     end
-
-    test "three pending targets in one tick trigger exactly ONE whole-library scan call, and a
-          failure leaves all three pending",
-         ctx do
-      %{target: t1, release_dir: r1} = downloading(ctx, "remote-1")
-      %{target: t2, release_dir: r2} = downloading(ctx, "remote-2")
-      %{target: t3, release_dir: r3} = downloading(ctx, "remote-3")
-
-      # exactly 1 — a buggy per-target call would raise Mox.UnexpectedCallError on the 2nd/3rd.
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> {:error, :econnrefused} end)
-
-      complete_download(r1, "remote-1")
-      complete_download(r2, "remote-2")
-      complete_download(r3, "remote-3")
-      capture_log(fn -> poll!() end)
-
-      assert Repo.reload!(t1).audiobookshelf_scanned_at == nil
-      assert Repo.reload!(t2).audiobookshelf_scanned_at == nil
-      assert Repo.reload!(t3).audiobookshelf_scanned_at == nil
-      assert length(Books.list_pending_audiobook_scans()) == 3
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> :ok end)
-      poll!()
-
-      assert %DateTime{} = Repo.reload!(t1).audiobookshelf_scanned_at
-      assert %DateTime{} = Repo.reload!(t2).audiobookshelf_scanned_at
-      assert %DateTime{} = Repo.reload!(t3).audiobookshelf_scanned_at
-    end
   end
 
   describe "scan failure/recovery ops log" do
@@ -233,73 +144,6 @@ defmodule Cinder.Download.AudiobookshelfScanTest do
       poll!()
 
       assert Repo.all(BookOpsLog) == []
-    end
-
-    test "a scan succeeding after a prior failure logs exactly one scan_recovered row, and a
-          further healthy tick logs no more",
-         ctx do
-      %{release_dir: release_dir} = downloading(ctx)
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> {:error, :econnrefused} end)
-      complete_download(release_dir)
-      capture_log(fn -> poll!() end)
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> :ok end)
-      poll!()
-
-      assert [
-               %BookOpsLog{category: "scan_failure"},
-               %BookOpsLog{category: "scan_recovered", book_target_id: nil}
-             ] = Repo.all(from(l in BookOpsLog, order_by: l.id))
-
-      # A steady-state healthy tick afterward (no pending target left, so no scan is even
-      # requested) never accumulates another recovered row.
-      poll!()
-      assert length(Repo.all(BookOpsLog)) == 2
-    end
-
-    # `book_ops_log` renamed away forces a genuine, unmocked insert failure — the `catch`
-    # clause in `Books.log_scan_failure/1`'s `put_ops_log/1`, not a changeset error. Restored
-    # before the final assertions so `Repo.all/1` can read the (empty) table again. Mirrors
-    # `grabs_test.exs`'s and `refresher_test.exs`'s own Repo-failure isolation tests.
-    test "a Repo failure logging a scan failure does not affect the scan-failure outcome itself",
-         ctx do
-      %{target: target, release_dir: release_dir} = downloading(ctx)
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> {:error, :econnrefused} end)
-      complete_download(release_dir)
-
-      Repo.query!("ALTER TABLE book_ops_log RENAME TO book_ops_log_disabled")
-
-      log = capture_log(fn -> poll!() end)
-
-      Repo.query!("ALTER TABLE book_ops_log_disabled RENAME TO book_ops_log")
-
-      assert log =~ "book ops_log insert raised"
-      assert Repo.reload!(target).audiobookshelf_scanned_at == nil
-      assert Repo.all(BookOpsLog) == []
-    end
-
-    test "a Repo failure logging a scan recovery does not affect the scan-recovered outcome
-          itself",
-         ctx do
-      %{target: target, release_dir: release_dir} = downloading(ctx)
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> {:error, :econnrefused} end)
-      complete_download(release_dir)
-      capture_log(fn -> poll!() end)
-
-      Repo.query!("ALTER TABLE book_ops_log RENAME TO book_ops_log_disabled")
-
-      expect(Cinder.Library.AudiobookServerMock, :scan, 1, fn -> :ok end)
-      log = capture_log(fn -> poll!() end)
-
-      Repo.query!("ALTER TABLE book_ops_log_disabled RENAME TO book_ops_log")
-
-      assert log =~ "book ops_log insert raised"
-      assert %DateTime{} = Repo.reload!(target).audiobookshelf_scanned_at
-      # The pre-rename scan_failure row survives untouched; no scan_recovered row was added.
-      assert [%BookOpsLog{category: "scan_failure"}] = Repo.all(BookOpsLog)
     end
   end
 

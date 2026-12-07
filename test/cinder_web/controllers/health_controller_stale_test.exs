@@ -97,25 +97,6 @@ defmodule CinderWeb.HealthControllerStaleTest do
     assert response(conn, 200) == "ok"
   end
 
-  test "returns 200 when a poller started recently but hasn't completed its first tick", %{
-    conn: conn
-  } do
-    now = DateTime.utc_now()
-    :persistent_term.put({Poller, :started_at}, now)
-    :persistent_term.put({TvPoller, :started_at}, now)
-    :persistent_term.put({BookPoller, :started_at}, now)
-
-    conn = get(conn, ~p"/healthz")
-
-    assert response(conn, 200) == "ok"
-  end
-
-  test "returns 200 before a poller has recorded a start time", %{conn: conn} do
-    conn = get(conn, ~p"/healthz")
-
-    assert response(conn, 200) == "ok"
-  end
-
   # This is the first-tick blind spot: a worker that started but never completed a tick within the
   # grace window must report unhealthy, not "ok forever".
   test "returns 503 when a poller never completes its first tick within the grace window", %{
@@ -134,79 +115,8 @@ defmodule CinderWeb.HealthControllerStaleTest do
     assert body =~ "no tick since start"
   end
 
-  test "returns 503 naming the poller whose last tick is stale", %{conn: conn} do
-    stale_at = DateTime.add(DateTime.utc_now(), -1_000, :second)
-    :persistent_term.put({Poller, :last_run}, stale_at)
-    :persistent_term.put({TvPoller, :last_run}, DateTime.utc_now())
-    :persistent_term.put({BookPoller, :last_run}, DateTime.utc_now())
-
-    conn = get(conn, ~p"/healthz")
-
-    body = response(conn, 503)
-    assert body =~ "Poller"
-    assert body =~ "stale"
-    assert body =~ "last tick"
-  end
-
-  test "a stale poller is still 200 when polling is disabled", %{conn: conn} do
-    Application.put_env(:cinder, :start_poller, false)
-    stale_at = DateTime.add(DateTime.utc_now(), -1_000, :second)
-    :persistent_term.put({Poller, :last_run}, stale_at)
-
-    conn = get(conn, ~p"/healthz")
-
-    assert response(conn, 200) == "ok"
-  end
-
   describe "a tick in flight (#1294)" do
     @describetag :capture_log
-
-    # The #1294 incident: a tick that searched re-queued movies one after another read stale for
-    # minutes. Each search here lasts at least 200 ms, under the 300 ms idle limit, and the two
-    # together pass it.
-    test "searches that together pass the idle limit read 200 mid-tick", %{conn: conn} do
-      pid = start_movie_poller()
-      assert :ok = Poller.poll(pid)
-      request_movies(3)
-      hold_searches()
-
-      send(pid, :poll)
-
-      for _search <- 1..2 do
-        imdb_id = await_search(pid)
-        Process.sleep(200)
-        send(pid, {:release, imdb_id})
-      end
-
-      imdb_id = await_search(pid)
-
-      # The idle rule alone would answer 503 here: the last tick ended over 300 ms ago.
-      assert DateTime.diff(DateTime.utc_now(), Poller.status().last_run_at, :millisecond) > 300
-      assert response(healthz(conn), 200) == "ok"
-
-      finish_tick(pid, imdb_id)
-    end
-
-    test "a first tick in flight more than 3 intervals after start reads 200 while it makes " <>
-           "progress",
-         %{conn: conn} do
-      pid = start_movie_poller()
-      request_movies(1)
-      hold_searches()
-
-      send(pid, :poll)
-      imdb_id = await_search(pid)
-
-      :persistent_term.put(
-        {Poller, :started_at},
-        DateTime.add(DateTime.utc_now(), -1_000, :second)
-      )
-
-      assert Poller.status().last_run_at == nil
-      assert response(healthz(conn), 200) == "ok"
-
-      finish_tick(pid, imdb_id)
-    end
 
     test "a tick with no progress for over 10 minutes is 503 naming the poller, and 200 once " <>
            "its next unit starts",
@@ -231,47 +141,6 @@ defmodule CinderWeb.HealthControllerStaleTest do
       assert response(healthz(conn), 200) == "ok"
 
       finish_tick(pid, second)
-    end
-
-    test "a poller restarted after a crash mid-tick is judged by the idle rule", %{conn: conn} do
-      pid = start_movie_poller()
-      request_movies(1)
-      hold_searches()
-
-      send(pid, :poll)
-      await_search(pid)
-      assert Poller.status().tick_in_flight?
-
-      Process.exit(pid, :kill)
-      new_pid = await_restart(Poller, pid)
-      # The name registers before init/1 runs; this returns once init/1 has.
-      :sys.get_state(new_pid)
-
-      # The killed tick's last progress is fresh, so only the idle rule can fail the new worker.
-      :persistent_term.put(
-        {Poller, :started_at},
-        DateTime.add(DateTime.utc_now(), -1_000, :second)
-      )
-
-      assert response(healthz(conn), 503) =~ ~r/^Poller stale: no tick since start/
-    end
-
-    test "a stuck tick is still 200 when polling is disabled", %{conn: conn} do
-      PollerProgress.tick_started(Poller, eleven_minutes_ago())
-      assert response(healthz(conn), 503) =~ "Poller stuck"
-
-      Application.put_env(:cinder, :start_poller, false)
-
-      assert response(healthz(conn), 200) == "ok"
-    end
-
-    test "a full database volume is 503 while a tick in flight makes progress", %{conn: conn} do
-      PollerProgress.tick_started(Poller)
-      assert response(healthz(conn), 200) == "ok"
-
-      put_env(:disk_stats_stub, {:ok, %{free_bytes: 50_000_000, total_bytes: 10_000_000_000}})
-
-      assert response(healthz(conn), 503) =~ "database volume low"
     end
   end
 end

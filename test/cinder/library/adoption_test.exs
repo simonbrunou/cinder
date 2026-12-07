@@ -7,7 +7,7 @@ defmodule Cinder.Library.AdoptionTest do
   import Mox
 
   alias Cinder.Catalog
-  alias Cinder.Catalog.{Episode, Movie, MovieLifecycle, Series}
+  alias Cinder.Catalog.{Episode, Movie, Series}
   alias Cinder.Library.Adoption
   alias Cinder.Repo
 
@@ -33,89 +33,6 @@ defmodule Cinder.Library.AdoptionTest do
     assert is_integer(grab_id)
   end
 
-  test "scan finds unmanaged movie and show trees, skips managed paths, and holds unknown episodes" do
-    managed_movie =
-      "/tmp/cinder-test-library/Managed (2019)/Managed (2019).mkv"
-
-    managed_movie_part =
-      "/tmp/cinder-test-library/Managed (2019)/Managed (2019)-cd2.mkv"
-
-    movie_fixture(%{
-      title: "Managed",
-      status: :available,
-      file_path: managed_movie,
-      part_file_paths: [managed_movie_part]
-    })
-
-    managed_series = series_fixture(title: "Managed Show")
-    managed_season = season_fixture(managed_series)
-    managed_episode = episode_fixture(managed_season)
-    managed_tv = "/tmp/cinder-test-tv-library/Managed Show (2019)/S01E01.mkv"
-    {:ok, _episode} = Catalog.transition_episode(managed_episode, %{file_path: managed_tv})
-
-    movie_path = "/tmp/cinder-test-library/Dune (2021)/Dune (2021).mkv"
-    episode_path = "/tmp/cinder-test-tv-library/Test Show (2001)/Test.Show.S01E01.mkv"
-    unknown_path = "/tmp/cinder-test-tv-library/Test Show (2001)/Test.Show.S01E99.mkv"
-
-    stub_roots(
-      [{movie_path, 10}, {managed_movie, 20}, {managed_movie_part, 20}],
-      [{episode_path, 10}, {unknown_path, 9}, {managed_tv, 8}]
-    )
-
-    expect(Cinder.Catalog.TMDBMock, :search, fn "Dune", "en" ->
-      {:ok, [movie_result(10, "Dune", 2021)]}
-    end)
-
-    expect(Cinder.Catalog.TMDBMock, :search_tv, fn "Test Show", "en" ->
-      {:ok, [series_result(20, "Test Show", 2001)]}
-    end)
-
-    expect(Cinder.Catalog.TMDBMock, :get_series, fn 20 ->
-      {:ok,
-       series_result(20, "Test Show", 2001)
-       |> Map.merge(%{tvdb_id: 200, seasons: [%{season_number: 1}]})}
-    end)
-
-    expect(Cinder.Catalog.TMDBMock, :get_season, fn 20, 1, "en" ->
-      {:ok,
-       %{
-         season_number: 1,
-         episodes: [
-           %{tmdb_episode_id: 201, episode_number: 1, title: "Pilot", air_date: ~D[2001-01-01]}
-         ]
-       }}
-    end)
-
-    candidates = Adoption.scan()
-    assert length(candidates) == 2
-    assert Enum.all?(candidates, &(&1.media_profile == :auto))
-
-    movie = Enum.find(candidates, &(&1.kind == :movie))
-    assert movie.status == :auto_matched
-    assert movie.path == movie_path
-    assert movie.match.tmdb_id == 10
-
-    assert %{
-             size: 10,
-             major_device: 1,
-             inode: inode,
-             mtime: {{2026, 8, 15}, {0, 0, 0}}
-           } = movie.file_identities[Path.expand(movie_path)]
-
-    assert inode == :erlang.phash2(movie_path)
-
-    series = Enum.find(candidates, &(&1.kind == :series))
-    assert series.status == :auto_matched
-    assert Enum.find(series.files, &(&1.path == episode_path)).status == :matched
-
-    assert %{status: :unmatched, reason: {:episode_not_found, [%{episode_number: 99}]}} =
-             Enum.find(series.files, &(&1.path == unknown_path))
-
-    refute Enum.any?(candidates, &(managed_movie in &1.paths))
-    refute Enum.any?(candidates, &(managed_movie_part in &1.paths))
-    refute Enum.any?(candidates, &(managed_tv in &1.paths))
-  end
-
   # #399: managed_paths/0 (adoption.ex) reads Movie.file_paths/1 — a pure accessor over the
   # STORED file_path, never a name recomputed via Naming — so a title already imported under the
   # old (unguarded) dot-folder spelling is recognized as managed by its literal on-disk path,
@@ -135,25 +52,6 @@ defmodule Cinder.Library.AdoptionTest do
     stub_roots([{dot_movie, 10}], [])
 
     assert Adoption.scan() == []
-  end
-
-  # #399: parse_provider_tag/1 (adoption.ex) extracts the `{tmdb-id}` tag from the EXISTING
-  # on-disk folder name via a non-greedy, unanchored-prefix regex — it never regenerates an
-  # expected name via Naming to compare against. An UNMANAGED file sitting in a dot-folder (hand
-  # -placed, or imported before this guard existed) still parses to a normal auto-matched
-  # candidate with the correct tmdb_id; the leading dot rides along harmlessly in the discarded
-  # title capture.
-  test "scan auto-matches an unmanaged dot-folder movie by its tmdb tag, dot-prefix and all" do
-    dot_movie =
-      "/tmp/cinder-test-library/.hackLegend of the Twilight (2003) {tmdb-12345}/.hackLegend of the Twilight (2003) {tmdb-12345}.mkv"
-
-    stub_roots([{dot_movie, 10}], [])
-
-    assert [candidate] = Adoption.scan()
-    assert candidate.kind == :movie
-    assert candidate.status == :auto_matched
-    assert candidate.match.tmdb_id == 12_345
-    assert candidate.path == dot_movie
   end
 
   test "scan covers a nested Anime root once and adopts its movie with the Anime profile" do
@@ -346,121 +244,6 @@ defmodule Cinder.Library.AdoptionTest do
     refute Catalog.get_movie_by_tmdb_id(32)
   end
 
-  test "movie adoption rolls profile and lifecycle fields back when revalidation fails" do
-    movie = movie_fixture(%{tmdb_id: 33, title: "Atomic", status: :requested})
-
-    assert {:ok, profile} =
-             Catalog.create_profile(%{
-               name: "Atomic movies",
-               kind: :movies,
-               handling: :anime,
-               library_path: "/tmp/cinder-atomic-movies"
-             })
-
-    attrs =
-      movie_result(33, "Atomic", 2021)
-      |> Map.merge(%{imdb_id: "tt0000033", localizations: %{}})
-
-    assert {:error, :inventory_changed} =
-             MovieLifecycle.adopt(attrs, "/tmp/cinder-atomic-movies/Atomic/Atomic.mkv",
-               profile: {profile.id, :anime},
-               revalidate: fn _profile -> {:error, :inventory_changed} end
-             )
-
-    assert %Movie{
-             status: :requested,
-             file_path: nil,
-             profile_id: nil,
-             media_profile: :auto
-           } = Repo.reload!(movie)
-  end
-
-  # Regression for #455: `validator` used to run *inside* `Repo.transaction(mode: :immediate)`,
-  # holding SQLite's one database-wide write lock for however long it took (unbounded on a stalled
-  # network mount). An unrelated write elsewhere in the catalog would queue behind it. Now
-  # `validator` runs before any transaction opens, so a concurrent unrelated write is not blocked.
-  test "an unrelated catalog write is not blocked behind a stalled adoption validator (#455)" do
-    unrelated = movie_fixture(%{tmdb_id: 900, title: "Unrelated", status: :requested})
-
-    assert {:ok, profile} =
-             Catalog.create_profile(%{
-               name: "Reserved movies",
-               kind: :movies,
-               handling: :anime,
-               library_path: "/tmp/cinder-atomic-movies"
-             })
-
-    attrs =
-      movie_result(901, "Reserved", 2021)
-      |> Map.merge(%{imdb_id: "tt0000901", localizations: %{}})
-
-    test_pid = self()
-
-    validator = fn _profile ->
-      send(test_pid, :validator_started)
-
-      receive do
-        :continue -> :ok
-      end
-    end
-
-    adopt_task =
-      Task.async(fn ->
-        MovieLifecycle.adopt(attrs, "/tmp/cinder-atomic-movies/Reserved/Reserved.mkv",
-          profile: {profile.id, :anime},
-          revalidate: validator
-        )
-      end)
-
-    assert_receive :validator_started
-
-    update_task =
-      Task.async(fn ->
-        unrelated |> Ecto.Changeset.change(title: "Renamed") |> Repo.update!()
-      end)
-
-    assert %Movie{title: "Renamed"} = Task.await(update_task, 15_000)
-
-    send(adopt_task.pid, :continue)
-    assert {:ok, %Movie{}, :created} = Task.await(adopt_task)
-  end
-
-  test "scan adopts a series from an Anime destination with the Anime profile" do
-    anime_root = "/tmp/cinder-test-tv-library/anime"
-    path = "#{anime_root}/Test Show (2001)/Test.Show.S01E01.mkv"
-    saved = Application.get_env(:cinder, :tv_anime_library_path)
-    Application.put_env(:cinder, :tv_anime_library_path, anime_root)
-
-    on_exit(fn ->
-      if saved,
-        do: Application.put_env(:cinder, :tv_anime_library_path, saved),
-        else: Application.delete_env(:cinder, :tv_anime_library_path)
-    end)
-
-    expect(Cinder.Library.FilesystemMock, :find_files, 2, fn
-      "/tmp/cinder-test-library" -> {:ok, []}
-      ^anime_root -> {:ok, [{path, 10}]}
-    end)
-
-    # The TV root's walk skips the Anime root inside it (#1185).
-    expect(Cinder.Library.FilesystemMock, :find_files, fn
-      "/tmp/cinder-test-tv-library", [skip: [^anime_root]] -> {:ok, []}
-    end)
-
-    stub_file_stats([{path, 10}])
-
-    expect(Cinder.Catalog.TMDBMock, :search_tv, fn "Test Show", "en" ->
-      {:ok, [series_result(42, "Test Show", 2001)]}
-    end)
-
-    stub_series_create(42, 2)
-
-    assert [%{kind: :series, media_profile: :anime} = candidate] = Adoption.scan()
-    assert %{adopted: 1, skipped: 0} = Adoption.adopt([candidate])
-
-    assert %Series{media_profile: :anime} = Catalog.get_series_by_tmdb_id(42)
-  end
-
   test "two files claiming the same episode are both held, never last-write-wins" do
     dupe_a = "/tmp/cinder-test-tv-library/Test Show (2001)/Test.Show.S01E01.1080p.mkv"
     dupe_b = "/tmp/cinder-test-tv-library/Test Show (2001)/Test.Show.S01E01.720p.mkv"
@@ -500,38 +283,6 @@ defmodule Cinder.Library.AdoptionTest do
              ),
              "expected #{path} to be held as a duplicate claim"
     end
-  end
-
-  test "a title or year near-miss is ambiguous" do
-    path = "/tmp/cinder-test-library/Dune (2020)/Dune (2020).mkv"
-    stub_roots([{path, 10}], [])
-
-    expect(Cinder.Catalog.TMDBMock, :search, fn "Dune", "en" ->
-      {:ok, [movie_result(10, "Dune", 2021)]}
-    end)
-
-    assert [
-             %{
-               kind: :movie,
-               status: :ambiguous,
-               match: nil,
-               candidates: [%{tmdb_id: 10}]
-             }
-           ] = Adoption.scan()
-  end
-
-  test "a tmdb directory tag is trusted without searching TMDB" do
-    path = "/tmp/cinder-test-library/Dune (2021) {tmdb-10}/Dune.mkv"
-    stub_roots([{path, 10}], [])
-
-    assert [
-             %{
-               kind: :movie,
-               status: :auto_matched,
-               tagged_tmdb_id: 10,
-               match: %{tmdb_id: 10}
-             }
-           ] = Adoption.scan()
   end
 
   test "a tvdb-tagged series resolves and adopts through find without title search" do

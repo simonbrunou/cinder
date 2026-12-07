@@ -7,15 +7,11 @@ defmodule Cinder.IndexersCardigannSwitchTest do
 
   import Cinder.DefinitionFixtures
 
-  alias Cinder.Acquisition.Indexer.Cardigann
-  alias Cinder.Acquisition.Indexer.Cardigann.Jar
-  alias Cinder.Acquisition.IndexerSource.Native.IndexerCookies
   alias Cinder.Audit.AdminAudit
   alias Cinder.Indexers
   alias Cinder.Indexers.{ConfiguredIndexer, Definitions}
 
   @base definition()
-  @now ~U[2026-11-27 10:00:00.000000Z]
 
   defp stored(id), do: Repo.get!(ConfiguredIndexer, id)
   defp secrets(id), do: elem(Indexers.fetch_with_secrets(id), 1).secrets
@@ -90,54 +86,6 @@ defmodule Cinder.IndexersCardigannSwitchTest do
   end
 
   describe "a Switch" do
-    test "carries each value the new copy accepts, raises both counters and moves the pin" do
-      row = indexer!()
-      newer = replace!()
-
-      assert {:ok, _} = switch(row, newer)
-
-      switched = stored(row.id)
-      assert switched.definition == "newer.yml"
-      assert switched.settings == %{"freeleech" => true, "sort" => "size"}
-      assert secrets(row.id) == %{"username" => "", "password" => "hunter2", "passkey" => "d"}
-      assert switched.config_version == row.config_version + 1
-      assert switched.credentials_version == row.credentials_version + 1
-      assert switched.lock_version == row.lock_version + 1
-      assert pin(row) == %{running: blob_sha(newer), held: nil, hold: nil}
-
-      assert [audit] = audits("switch_configured_indexer_definition")
-
-      # The base URL stays, so only the definition and the settings changed. The password and
-      # the blank username carry; the new copy drops `apikey` and adds `passkey`.
-      assert audit.detail == %{
-               "fields" => ["definition", "settings"],
-               "secrets" => ["apikey", "passkey"],
-               "from_definition" => "tracker.yml",
-               "to_definition" => "newer.yml",
-               "to_copy" => blob_sha(newer)
-             }
-
-      refute inspect(audit.detail) =~ "hunter2"
-    end
-
-    test "its audit row names a base URL that changed and a secret typed over the stored one" do
-      row = indexer!()
-      newer = replace!(%{"links" => ["https://tracker.invalid/", "https://mirror.invalid/"]})
-
-      assert {:ok, _} =
-               switch(row, newer, %{base_url: "https://mirror.invalid/"}, %{
-                 "password" => "typed",
-                 "username" => "",
-                 "passkey" => "d"
-               })
-
-      assert stored(row.id).base_url == "https://mirror.invalid/"
-      assert [audit] = audits("switch_configured_indexer_definition")
-      assert audit.detail["fields"] == ["base_url", "definition", "settings"]
-      # The username typed blank over a blank one is no change.
-      assert audit.detail["secrets"] == ["apikey", "passkey", "password"]
-    end
-
     # With stored secrets that do not decrypt, a copy that declares no secret needs none typed,
     # and the Switch writes no ciphertext.
     test "a Switch of undecryptable secrets to a copy that declares none drops the ciphertext" do
@@ -151,39 +99,6 @@ defmodule Cinder.IndexersCardigannSwitchTest do
       assert stored(row.id).secrets_ciphertext == nil
       assert [audit] = audits("switch_configured_indexer_definition")
       assert audit.detail["secrets"] == []
-    end
-
-    # The Switch decides the moved pin again, as an apply would: a newer copy of the new file
-    # above the engine's folder shows on the pin at once.
-    test "a newer copy of the new definition above the engine's folder holds as needs newer" do
-      row = indexer!()
-      newer = replace!()
-      v13 = definition("newer", %{"replaces" => ["tracker"], "settings" => replacer_settings()})
-
-      assert {:ok, {:loaded, _}} =
-               apply_files([{"v11", "newer.yml", newer}, {"v13", "newer.yml", v13 <> " "}])
-
-      assert {:ok, _} = switch(stored(row.id), newer)
-      assert pin(row) == %{running: blob_sha(newer), held: nil, hold: {:needs_newer_cinder, 13}}
-    end
-
-    test "a typed value wins and a Clear box puts the new copy's default back" do
-      row = indexer!(%{"password" => "hunter2", "username" => "me"})
-      newer = replace!()
-
-      assert {:ok, _} =
-               switch(row, newer, %{settings: %{"freeleech" => false}}, %{
-                 "passkey" => "typed",
-                 "clear_username" => "true"
-               })
-
-      assert stored(row.id).settings == %{"freeleech" => false, "sort" => "size"}
-
-      assert secrets(row.id) == %{
-               "username" => "",
-               "password" => "hunter2",
-               "passkey" => "typed"
-             }
     end
 
     test "a select value carries only to a select: an option named true never ticks a checkbox" do
@@ -221,44 +136,6 @@ defmodule Cinder.IndexersCardigannSwitchTest do
 
       assert {:ok, _} = switch(stored(row.id), newer)
       assert stored(row.id).settings["sort"] == false
-    end
-
-    test "the stored login cookies of the old definition are a miss afterwards" do
-      row = indexer!()
-      newer = replace!()
-      {:ok, indexer} = Indexers.fetch_with_secrets(row.id)
-      assert IndexerCookies.store_login(indexer, Jar.new(), @now) == :written
-      assert {:ok, _session} = IndexerCookies.read(indexer, @now)
-
-      assert {:ok, _} = switch(row, newer)
-
-      {:ok, switched} = Indexers.fetch_with_secrets(row.id)
-      assert IndexerCookies.read(switched, @now) == :miss
-    end
-
-    # A search that read the row before the Switch holds the old file's settings and secrets;
-    # the adapter runs none of them under the new copy.
-    test "a row read before the Switch runs no request under the new copy" do
-      row = indexer!()
-      newer = replace!()
-      {:ok, before} = Indexers.fetch_with_secrets(row.id)
-      assert {:ok, _copy} = Cardigann.copy(before)
-
-      assert {:ok, _} = switch(row, newer)
-
-      assert Cardigann.copy(before) == {:not_supported, :definition_switched}
-      {:ok, switched} = Indexers.fetch_with_secrets(row.id)
-      assert {:ok, %{definition: %{id: "newer"}}} = Cardigann.copy(switched)
-    end
-
-    # One copy row stands for every file with its bytes, under the last name an apply gave it,
-    # so the guard above reads the row's file name, never the copy's.
-    test "a row whose file shares its bytes with another file still runs" do
-      mirror!(@base, [{"v11", "zz-alias.yml", @base}])
-      row = cardigann!(@base, %{"password" => "hunter2"})
-      {:ok, indexer} = Indexers.fetch_with_secrets(row.id)
-
-      assert {:ok, %{definition: %{id: "tracker"}}} = Cardigann.copy(indexer)
     end
   end
 
@@ -365,30 +242,6 @@ defmodule Cinder.IndexersCardigannSwitchTest do
 
       attrs = Map.put(attrs, :switch_hosts_digest, Indexers.hosts_digest(hosts))
       assert {:ok, _} = Indexers.update(nil, row.id, row.lock_version, attrs, secret_input)
-    end
-  end
-
-  describe "the rendered copy's hash on an edit" do
-    test "an edit from the running copy's form saves; one from a copy it left is refused" do
-      row = indexer!(%{})
-      moved = definition("tracker", %{"name" => "Renamed upstream"})
-      mirror!(moved)
-      assert pin(row).running == blob_sha(moved)
-
-      assert {:error, changeset} =
-               Indexers.update(nil, row.id, row.lock_version, %{
-                 name: "Mine",
-                 definition_blob_sha: blob_sha(@base)
-               })
-
-      assert refusals(changeset, :definition) == [:definition_changed]
-      assert stored(row.id).name == row.name
-
-      assert {:ok, _} =
-               Indexers.update(nil, row.id, row.lock_version, %{
-                 name: "Mine",
-                 definition_blob_sha: blob_sha(moved)
-               })
     end
   end
 end

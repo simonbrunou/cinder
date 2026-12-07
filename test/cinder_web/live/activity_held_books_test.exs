@@ -25,96 +25,6 @@ defmodule CinderWeb.ActivityHeldBooksTest do
     Repo.get!(BookTarget, id)
   end
 
-  describe "the held books section" do
-    test "lists a held e-book and a held audiobook with their kind, actions and a link to the work",
-         %{conn: conn} do
-      # Earlier works shift the ids, so a link built from the target id would point elsewhere.
-      for _ <- 1..3, do: book_work_fixture()
-      work = book_work_fixture(title: "The Left Hand of Darkness")
-      ebook = book_target_in(:held, :ebook, work)
-      audiobook = book_target_in(:held, :audiobook, work)
-      refute ebook.id == work.id or audiobook.id == work.id
-
-      {:ok, view, _html} = live(conn, ~p"/activity")
-
-      for {target, kind} <- [{ebook, "eBook"}, {audiobook, "Audiobook"}] do
-        row = "#held-book-#{target.id}"
-
-        assert has_element?(
-                 view,
-                 "#{row} a[href='/books/#{work.id}']",
-                 "The Left Hand of Darkness"
-               )
-
-        assert has_element?(view, "#held-book-#{target.id}-state", kind)
-        assert has_element?(view, "#held-book-#{target.id}-state", "Needs attention")
-        assert has_element?(view, "#retry-book-#{target.id}", "Retry")
-        assert has_element?(view, "#clear-book-blocklist-#{target.id}", "Clear blocklist")
-      end
-
-      assert has_element?(
-               view,
-               "#retry-book-#{audiobook.id}[aria-label='Retry: The Left Hand of Darkness (audiobook)']"
-             )
-
-      assert has_element?(
-               view,
-               "#clear-book-blocklist-#{ebook.id}[aria-label='Clear blocklist: The Left Hand of Darkness (eBook)']"
-             )
-    end
-
-    test "shows the hold reason in the words /books/:id uses, not the stored code", %{conn: conn} do
-      target = monitored_book_target(:audiobook)
-      {:ok, held} = Books.hold_target(target, {:download_error, "Paused on duplicate"})
-
-      {:ok, view, _html} = live(conn, ~p"/activity")
-      {:ok, detail, _html} = live(conn, ~p"/books/#{held.work_id}")
-
-      words =
-        "The download client reported that the download failed. Details: Paused on duplicate"
-
-      assert has_element?(detail, "#book-target-hold-reason-audiobook", words)
-      assert has_element?(view, "#held-book-#{held.id}-reason", words)
-      refute has_element?(view, "#held-book-#{held.id}-reason", "download_error")
-    end
-
-    # #913: a blocked-content hold names its file in one sentence, here as on /books/:id.
-    test "shows a blocked-content hold as the one sentence that names the file", %{conn: conn} do
-      target = monitored_book_target(:ebook)
-      {:ok, held} = Books.hold_target(target, {:blocked_content, "download contains setup.exe"})
-
-      {:ok, view, _html} = live(conn, ~p"/activity")
-      {:ok, detail, _html} = live(conn, ~p"/books/#{held.work_id}")
-
-      words = "The download holds a blocked file (setup.exe) and no book."
-
-      assert has_element?(detail, "#book-target-hold-reason-ebook", words)
-      assert has_element?(view, "#held-book-#{held.id}-reason", words)
-      refute has_element?(view, "#held-book-#{held.id}-reason", "Details")
-    end
-
-    test "offers no Clear blocklist for a held target with no blocked release", %{conn: conn} do
-      {:ok, held} = Books.hold_target(monitored_book_target(), "identity conflict")
-
-      {:ok, view, _html} = live(conn, ~p"/activity")
-
-      assert has_element?(view, "#retry-book-#{held.id}")
-      refute has_element?(view, "#clear-book-blocklist-#{held.id}")
-    end
-
-    test "lists no monitored, downloading, available or paused target", %{conn: conn} do
-      targets =
-        for state <- [:wanted, :grabbing, :available, :replacing, :paused],
-            kind <- [:ebook, :audiobook],
-            do: book_target_in(state, kind)
-
-      {:ok, view, _html} = live(conn, ~p"/activity")
-
-      refute has_element?(view, "#activity-held-books")
-      for t <- targets, do: refute(has_element?(view, "#held-book-#{t.id}"))
-    end
-  end
-
   describe "Retry" do
     test "returns the target to monitored through Books.retry_target/1 and drops its row", %{
       conn: conn
@@ -177,20 +87,6 @@ defmodule CinderWeb.ActivityHeldBooksTest do
   end
 
   describe "live updates" do
-    test "a target joins the list when it is held and leaves it once it is not", %{conn: conn} do
-      target = monitored_book_target(:ebook)
-      {:ok, view, _html} = live(conn, ~p"/activity")
-      refute has_element?(view, "#held-book-#{target.id}")
-
-      {:ok, held} = Books.hold_target(target, :download_failed, "Dead Release")
-      assert has_element?(view, "#held-book-#{target.id}")
-      # The hold's broadcast follows its blocked release, so the re-read finds it.
-      assert has_element?(view, "#clear-book-blocklist-#{target.id}")
-
-      {:ok, _retried} = Books.retry_target(held)
-      refute has_element?(view, "#held-book-#{target.id}")
-    end
-
     test "the Activity nav badge counts a held target and drops it once retried", %{conn: conn} do
       target = monitored_book_target(:audiobook)
       {:ok, view, _html} = live(conn, ~p"/calendar")

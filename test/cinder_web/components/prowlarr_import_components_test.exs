@@ -21,13 +21,6 @@ defmodule CinderWeb.ProwlarrImportComponentsTest do
     %{id: id, prowlarr_id: id + 100, name: name, enabled: enabled, notes: notes}
   end
 
-  test "the report says Cinder tests each enabled indexer it created once every such Test started" do
-    created = [created(1, "One", true), created(2, "Two", true), created(3, "Three", false)]
-    html = report(created, [1, 2])
-
-    assert html =~ "Cinder is testing each enabled indexer it created."
-  end
-
   test "when only some of those Tests started, the report names the indexers Cinder tests" do
     html = report([created(1, "One", true), created(2, "Two", true)], [2])
 

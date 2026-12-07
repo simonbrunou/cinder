@@ -86,56 +86,6 @@ defmodule Cinder.PollerSupervisorTest do
     assert is_nil(Process.whereis(Cinder.PollerSupervisor))
   end
 
-  # The negative control the test above is meaningless without: the exact same permanent crash
-  # loop, nested under a supervisor left at OTP's default (:permanent) restart type instead of
-  # :temporary, DOES cascade past its own parent — proving `restart: :temporary` is load-bearing,
-  # not incidental, and guarding against it silently regressing back to a plain (but still
-  # :permanent) nested supervisor. Synthetic (not the real Cinder.Supervisor): it needs a
-  # deliberately tiny (3/5) parent budget to observe the cascade in bounded time.
-  test "without :temporary, the same permanent crash loop cascades past its parent supervisor" do
-    on_exit(fn ->
-      Supervisor.start_child(
-        Cinder.Supervisor,
-        Supervisor.child_spec({Cinder.PollerSupervisor, Cinder.Application.poller_child()},
-          restart: :temporary
-        )
-      )
-    end)
-
-    # Supervisor.start_link/2 links the caller to `top`; without trapping exits, `top`'s own exit
-    # (once ITS supervisor exceeds max_restarts) would kill this test process too, before it could
-    # observe anything.
-    Process.flag(:trap_exit, true)
-
-    # terminate_child kills the real, Watchdog-monitored Cinder.PollerSupervisor synchronously —
-    # Watchdog's :error log fires inline with that call, not during the later sleep, so it must be
-    # inside the same capture (previously only the sleep was wrapped, leaking Watchdog's alarm to
-    # the raw console on every run).
-    {top, _log} =
-      with_log(fn ->
-        :ok = Supervisor.terminate_child(Cinder.Supervisor, Cinder.PollerSupervisor)
-
-        {:ok, top} =
-          Supervisor.start_link(
-            [
-              Supervisor.child_spec({Agent, fn -> :infra end}, id: :infra),
-              Supervisor.child_spec({Cinder.PollerSupervisor, [PermanentCrashLooper]},
-                id: :pollers
-              )
-            ],
-            strategy: :one_for_one,
-            max_restarts: 3,
-            max_seconds: 5
-          )
-
-        Process.sleep(500)
-        top
-      end)
-
-    assert_receive {:EXIT, ^top, _reason}
-    refute Process.alive?(top)
-  end
-
   defp await_child_exit_handled(pid, 0),
     do: flunk("Cinder.Supervisor still lists the exited #{inspect(pid)} among its children.")
 

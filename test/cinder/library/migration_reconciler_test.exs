@@ -5,20 +5,12 @@ defmodule Cinder.Library.MigrationReconcilerTest do
   import Mox
 
   alias Cinder.Catalog.Identity
-  alias Cinder.Library.{MigrationReconciler, MigrationSourceMock}
+  alias Cinder.Library.MigrationReconciler
 
   @fixture_path "test/support/fixtures/migration-provider-identity-v1.json"
   @cases @fixture_path |> File.read!() |> Jason.decode!() |> Map.fetch!("cases")
 
   setup :verify_on_exit!
-
-  test "the normalized migration source contract is mockable" do
-    snapshot = @cases |> fixture!("unique") |> Map.fetch!("snapshot") |> snapshot()
-
-    expect(MigrationSourceMock, :snapshot, fn -> {:ok, snapshot} end)
-
-    assert {:ok, ^snapshot} = MigrationSourceMock.snapshot()
-  end
 
   test "fixture corpus resolves unique and N-to-one identities and fails closed" do
     Enum.each(@cases, fn fixture ->

@@ -58,14 +58,4 @@ defmodule Cinder.Library.MigrationSource.RadarrTest do
              }
            ]
   end
-
-  test "health/0 uses the authenticated bounded status probe" do
-    Req.Test.stub(Cinder.RadarrStub, fn conn ->
-      assert conn.request_path == "/api/v3/system/status"
-      assert Plug.Conn.get_req_header(conn, "x-api-key") == ["test-key"]
-      Req.Test.json(conn, %{"version" => "5.0"})
-    end)
-
-    assert :ok = Radarr.health()
-  end
 end

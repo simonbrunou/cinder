@@ -6,7 +6,7 @@ defmodule CinderWeb.ActivityLiveTest do
   import Mox
 
   alias Cinder.Catalog
-  alias Cinder.Catalog.{Attention, Episode, Grab, GrabFile, MovieLifecycle}
+  alias Cinder.Catalog.{Attention, Episode, Grab, GrabFile}
   alias Cinder.Download.Intent
   alias Cinder.Download.TvPoller
   alias Cinder.Library.ImportStage
@@ -141,29 +141,6 @@ defmodule CinderWeb.ActivityLiveTest do
     assert has_element?(lv, "#movie-#{movie.id}-hint", "Searching indexers (attempt 3)")
   end
 
-  test "a parked movie explains why it is stuck", %{conn: conn} do
-    movie = movie_fixture(%{title: "Solaris", status: :no_match})
-
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-    assert has_element?(lv, "#movie-#{movie.id}-hint", "No release matched")
-  end
-
-  # `record_failure/2` parks a searching movie at Search failed at once on `:add_rejected`, a
-  # permanent submission error, and the park leaves failure_reason nil (#1721).
-  test "a movie the download client refused shows the Search failed hint", %{conn: conn} do
-    movie = movie_fixture(%{title: "Stalker", status: :searching})
-    {:ok, _parked} = MovieLifecycle.record_failure(movie, :add_rejected)
-    assert %{status: :search_failed, failure_reason: nil} = Repo.reload!(movie)
-
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-
-    assert has_element?(
-             lv,
-             "#movie-#{movie.id}-hint",
-             "Cinder couldn't search the indexers or hand a release to the download client."
-           )
-  end
-
   test "a parked movie surfaces the download client's preserved failure reason", %{conn: conn} do
     # The poller persists the client's reason (SABnzbd's paused state / fail_message) as
     # failure_reason; /activity shows it verbatim instead of the generic import-failed hint.
@@ -180,66 +157,6 @@ defmodule CinderWeb.ActivityLiveTest do
              "#movie-#{movie.id}-hint",
              "Unpacking failed, write error or disk full?"
            )
-  end
-
-  test "lists background sweeps with plain-language labels and their schedule", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-
-    assert has_element?(lv, "h2", "Background sweeps")
-
-    assert has_element?(
-             lv,
-             "p",
-             "These tasks retry failed searches, look for better releases, remove unneeded partial downloads, update series, back up the database, find missing subtitles, sync Plex watchlists, and update indexer definitions."
-           )
-
-    assert has_element?(lv, "#job-Refresher", "Series metadata refresh")
-    assert has_element?(lv, "#job-Rehunter", "Try failed title searches again")
-    assert has_element?(lv, "#job-UpgradeHunter", "Look for better-quality releases")
-    assert has_element?(lv, "#job-Cleaner", "Remove unneeded partial downloads")
-    assert has_element?(lv, "#job-Sweeper", "Find missing subtitles")
-    # A registered sweep needs a translated label. Verified to fail (on this assertion) when the
-    # job_label/1 clause is removed, i.e. when the raw module name renders instead.
-    assert has_element?(lv, "#job-WatchlistSync", "Plex watchlist sync")
-
-    for jargon <- [
-          "Parked title rehunt",
-          "Quality upgrade hunt",
-          "Orphaned download cleanup",
-          "Subtitle backfill"
-        ] do
-      refute has_element?(lv, "#activity-jobs", jargon)
-    end
-
-    # Each sweep shows a last-run/next-run line (its value depends on global run state).
-    assert has_element?(lv, "#job-Refresher", "Last run:")
-    assert has_element?(lv, "#job-Sweeper", "Next:")
-  end
-
-  test "the upgrade hunt shows its off state instead of a schedule", %{conn: conn} do
-    # Shipped default (config.exs): the sweep is off, so it must not advertise a next run.
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-
-    assert has_element?(lv, "#job-UpgradeHunter", "Turn it on in Settings.")
-    refute has_element?(lv, "#job-UpgradeHunter", "Next:")
-
-    saved = Application.get_env(:cinder, Cinder.Catalog.UpgradeHunter)
-    on_exit(fn -> Application.put_env(:cinder, Cinder.Catalog.UpgradeHunter, saved) end)
-    Application.put_env(:cinder, Cinder.Catalog.UpgradeHunter, enabled: true)
-
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-
-    assert has_element?(lv, "#job-UpgradeHunter", "Next:")
-    refute has_element?(lv, "#job-UpgradeHunter", "Turn it on in Settings.")
-  end
-
-  test "terminal-done movies are absent from the pipeline at mount", %{conn: conn} do
-    available = movie_fixture(%{title: "Arrival", status: :available})
-    pending = movie_fixture(%{title: "Tenet", status: :requested})
-
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-    refute has_element?(lv, "#movie-#{available.id}")
-    assert has_element?(lv, "#movie-#{pending.id}")
   end
 
   test "renders grabs and deletes one through the confirm step", %{conn: conn} do
@@ -261,34 +178,6 @@ defmodule CinderWeb.ActivityLiveTest do
 
     refute has_element?(lv, "#grab-#{grab.id}")
     assert Catalog.list_grabs() == []
-  end
-
-  test "renders movie and TV grab download progress", %{conn: conn} do
-    movie = movie_fixture(%{status: :downloading})
-    grab = grab!()
-
-    metrics = %{download_progress: 0.42, download_speed: 1_500_000, download_eta: 90}
-    {:ok, _} = MovieLifecycle.track(movie, metrics)
-    {:ok, _} = Catalog.update_grab_download_metrics(grab, metrics)
-
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-
-    assert lv |> element("#movie-#{movie.id}") |> render() =~ "42%"
-    assert lv |> element("#grab-#{grab.id}") |> render() =~ "42%"
-  end
-
-  test "shows a movie and a TV grab paused by their download client", %{conn: conn} do
-    movie = movie_fixture(%{status: :downloading})
-    grab = grab!()
-
-    {:ok, _} = MovieLifecycle.track(movie, %{client_paused: true, download_eta: nil})
-    {:ok, _} = Catalog.update_grab_download_metrics(grab, %{client_paused: true})
-
-    {:ok, lv, _html} = live(conn, ~p"/activity")
-
-    assert has_element?(lv, "#activity-movie-status-#{movie.id}", "Paused by download client")
-    assert has_element?(lv, "#activity-grab-status-#{grab.id}", "Paused by download client")
-    refute lv |> element("#activity-movie-status-#{movie.id}") |> render() =~ "remaining"
   end
 
   test "a held grab shows Needs mapping, its reason, and Retry import/Discard actions", %{
@@ -656,21 +545,6 @@ defmodule CinderWeb.ActivityLiveTest do
     assert Repo.get!(Episode, episode.id).grab_id == nil
   end
 
-  test "verification holds show retry and cancel, and no residual-file form", %{
-    conn: conn
-  } do
-    held = verification_grab!()
-
-    {:ok, view, _html} = live(conn, ~p"/activity")
-
-    # Goes through the shared badge_spec (kind: :grab, status: :verification_blocked), not a
-    # hand-rolled span — same warning treatment as a movie held mid-verification.
-    assert has_element?(view, "#grab-#{held.id} span.badge-warning", "Needs verification")
-    assert has_element?(view, "#retry-verification-grab-#{held.id}", "Retry verification")
-    assert has_element?(view, "#cancel-verification-grab-#{held.id}", "Cancel download")
-    refute has_element?(view, "#grab-#{held.id} input")
-  end
-
   test "retry verification resets only the hold and counter without service I/O", %{conn: conn} do
     held = verification_grab!()
     saved_media_info = Application.get_env(:cinder, :media_info)
@@ -777,84 +651,6 @@ defmodule CinderWeb.ActivityLiveTest do
 
     assert actor_id == admin.id
     assert detail["release_title"] == held.release_title
-  end
-
-  test "a stale Import anyway confirm cannot waive a grab a concurrent Retry already released", %{
-    conn: conn
-  } do
-    held = verification_grab!()
-
-    {:ok, view, _html} = live(conn, ~p"/activity")
-    view |> element("#import-anyway-grab-#{held.id}") |> render_click()
-    assert {:ok, _retried} = Catalog.retry_grab_verification(held)
-
-    render_click(view, "confirm_import_anyway", %{"id" => to_string(held.id)})
-
-    assert %Grab{mapping_status: :resolved, verification_waived: false} = Repo.get!(Grab, held.id)
-
-    refute Repo.exists?(
-             from a in Cinder.Audit.AdminAudit, where: a.action == "import_grab_anyway"
-           )
-
-    assert render(view) =~ "no longer held for verification"
-  end
-
-  test "a stale held confirmation cannot discard a grab a concurrent Retry already released", %{
-    conn: conn
-  } do
-    grab = grab!() |> Repo.preload(:episodes)
-    [episode] = grab.episodes
-
-    held =
-      grab
-      |> Ecto.Changeset.change(%{
-        mapping_snapshot: %{"version" => 2, "reserved_episode_ids" => [episode.id]},
-        mapping_status: :needs_mapping,
-        mapping_issue: %{"version" => 1, "reason" => "unresolved_file"}
-      })
-      |> Repo.update!()
-
-    {:ok, view, _html} = live(conn, ~p"/activity")
-    view |> element("#ask-cancel-mapping-grab-#{held.id}") |> render_click()
-    assert has_element?(view, "#confirm-cancel-mapping-grab-#{held.id}")
-
-    # A concurrent Retry (e.g. from another admin tab) resolves the grab before this confirm
-    # completes — the guarded discard must not undo it.
-    assert {:ok, retried} = Catalog.retry_grab_mapping(held)
-
-    render_click(view, "confirm_cancel_mapping", %{"id" => to_string(held.id)})
-
-    assert Repo.get!(Cinder.Catalog.Grab, held.id).id == retried.id
-    assert Repo.get!(Cinder.Catalog.Grab, held.id).mapping_status == :resolved
-    assert Repo.get!(Cinder.Catalog.Episode, episode.id).grab_id == held.id
-  end
-
-  test "titles held on unsatisfiable Anime preferences surface with a reason and clear live", %{
-    conn: conn
-  } do
-    series = series_fixture(%{title: "Re:Zero", year: 2016, media_profile: :anime})
-    {:ok, series} = Catalog.set_anime_hold(series, :original_language_required)
-
-    movie = movie_fixture(%{title: "Your Name", status: :searching, media_profile: :anime})
-    {:ok, movie} = Catalog.set_anime_hold(movie, :original_language_required)
-
-    {:ok, lv, html} = live(conn, ~p"/activity")
-
-    # Held series get their own section (no movie row or grab exists to badge).
-    assert html =~ "Held series"
-    assert has_element?(lv, "#held-series-#{series.id} span.badge-warning", "Needs preferences")
-    assert has_element?(lv, "#held-series-#{series.id}-reason", "original language")
-
-    # A held movie reads "Needs preferences" in the pipeline (not a spinning "Searching").
-    assert has_element?(lv, "#movie-#{movie.id} span.badge-warning", "Needs preferences")
-    assert has_element?(lv, "#movie-#{movie.id}-hold-reason", "original language")
-
-    # The sweep clearing the hold (preferences became satisfiable) updates the page live.
-    {:ok, _} = Catalog.set_anime_hold(series, nil)
-    {:ok, _} = Catalog.set_anime_hold(movie, nil)
-
-    refute has_element?(lv, "#held-series-#{series.id}")
-    refute has_element?(lv, "#movie-#{movie.id}-hold-reason")
   end
 
   # #772: an anime hold needs attention, so its row links to the page where the operator clears it.

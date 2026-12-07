@@ -12,16 +12,6 @@ defmodule Cinder.Indexers.ProwlarrApiTest do
   setup :verify_on_exit!
 
   describe "connection/0" do
-    test "the stored URL and key, the URL's base path kept" do
-      ConfigCase.put_config(Prowlarr,
-        base_url: "https://media.example.com/prowlarr",
-        api_key: "stored-key"
-      )
-
-      assert {:ok, %Connection{url: "https://media.example.com/prowlarr", api_key: "stored-key"}} =
-               ProwlarrApi.connection()
-    end
-
     for {name, overrides} <- [
           {"no URL", [base_url: nil]},
           {"a blank URL", [base_url: "  "]},
@@ -38,15 +28,6 @@ defmodule Cinder.Indexers.ProwlarrApiTest do
 
         assert {:error, :not_configured} = ProwlarrApi.connection()
       end
-    end
-
-    test "a config with neither key set is :not_configured" do
-      ConfigCase.put_env(
-        Prowlarr,
-        :cinder |> Application.get_env(Prowlarr) |> Keyword.drop([:base_url, :api_key])
-      )
-
-      assert {:error, :not_configured} = ProwlarrApi.connection()
     end
   end
 

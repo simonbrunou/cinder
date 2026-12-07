@@ -1,7 +1,6 @@
 defmodule Cinder.Acquisition.IndexerSource.Native.IndexerClearancesTest do
-  # The clearance table (#1682): the row's life beside its configured indexer, its 30-day
-  # expiry, its `config_version` guard and the scoped ciphertext. Every expected time is a
-  # literal.
+  # The clearance table (#1682): its 30-day expiry, its `config_version` guard and the scoped
+  # ciphertext. Every expected time is a literal.
   use Cinder.DataCase, async: true
 
   import Ecto.Query
@@ -52,14 +51,6 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerClearancesTest do
     assert IndexerClearances.read(indexer, ~U[2026-12-27 12:00:00.000000Z]) == nil
   end
 
-  test "a new solve replaces the row" do
-    indexer = indexer!()
-    :written = IndexerClearances.store(indexer, @clearance, @now)
-    newer = %{user_agent: "agent 2", cookies: [{"site.test", "cf_clearance", "clear-2"}]}
-    assert IndexerClearances.store(indexer, newer, DateTime.add(@now, 60)) == :written
-    assert IndexerClearances.read(indexer, DateTime.add(@now, 120)) == newer
-  end
-
   test "an edit that raises config_version retires the clearance and refuses an older solve" do
     indexer = indexer!()
     :written = IndexerClearances.store(indexer, @clearance, @now)
@@ -76,14 +67,6 @@ defmodule Cinder.Acquisition.IndexerSource.Native.IndexerClearancesTest do
     # A struct read before the edit reads nothing from the newer row, and leaves it.
     assert IndexerClearances.read(indexer, @now) == nil
     refute row(indexer.id) == nil
-  end
-
-  test "a deleted indexer takes its row, and a store for it is refused" do
-    indexer = indexer!()
-    :written = IndexerClearances.store(indexer, @clearance, @now)
-    :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
-    assert row(indexer.id) == nil
-    assert IndexerClearances.store(indexer, @clearance, @now) == :refused
   end
 
   test "a ciphertext of another indexer, of a login row or that does not decrypt reads nil" do

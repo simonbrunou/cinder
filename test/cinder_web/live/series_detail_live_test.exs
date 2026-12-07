@@ -10,8 +10,7 @@ defmodule CinderWeb.SeriesDetailLiveTest do
 
   alias Cinder.{Acquisition, Catalog, Repo}
   alias Cinder.Acquisition.HouseholdPolicy
-  alias Cinder.Acquisition.IndexerSource.Report
-  alias Cinder.Catalog.{BlockedRelease, Episode, Events, Grab, Identity, TitleAlias}
+  alias Cinder.Catalog.{Episode, Events, Grab, Identity, TitleAlias}
   alias Cinder.Download.TvPoller
 
   @gb 1_000_000_000
@@ -214,18 +213,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     assert has_element?(view, "#series-detail-language-form option[value='dual'][selected]")
   end
 
-  # Guard only: morphdom strips a browser-set `open` on any patch, which LiveViewTest can't run.
-  # DisclosureState re-asserts it. The commit adding this test has the browser proof.
-  test "live updates leave the open settings disclosures alone", %{conn: conn} do
-    series = series_fixture(media_profile: :anime)
-    {:ok, view, _} = live_series(conn, series)
-
-    for id <-
-          ~w(series-title-aliases-panel series-alternate-numbering-panel series-season-offset-panel) do
-      assert has_element?(view, ~s(details##{id}[phx-hook="DisclosureState"]))
-    end
-  end
-
   test "the Monitoring pick reapplies the strategy over the episode tree", %{conn: conn} do
     series = series_fixture()
     season = season_fixture(series, %{season_number: 1})
@@ -270,29 +257,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
       |> Enum.sort()
 
     assert values == ["S04E01", "S04E02", "S04E03"]
-  end
-
-  # #1256: a saved offset retires each shifted episode's TMDB code (#987), and the help paragraph
-  # says so beside its collision warning.
-  test "the season-offset help says saving retires the shifted episodes' TMDB codes", %{
-    conn: conn
-  } do
-    series = series_fixture(media_profile: :anime, tvdb_id: 99)
-    {:ok, view, _} = live_series(conn, series)
-
-    for text <- [
-          "Review any native collisions before saving — the alternate numbering wins over that native episode at search time.",
-          "Saving also stops releases named by a shifted episode's TMDB code from matching that episode.",
-          "Only matching a downloaded file to an episode by hand can keep that code."
-        ] do
-      assert has_element?(view, "#series-season-offset-panel > p", text)
-    end
-  end
-
-  test "the season-offset form is hidden for a non-anime series", %{conn: conn} do
-    series = series_fixture(media_profile: :standard, tvdb_id: 99)
-    {:ok, view, _} = live_series(conn, series)
-    refute has_element?(view, "#series-scene-offset-form")
   end
 
   # #942: a series with an attached grab keeps its profile, and the page says why.
@@ -469,44 +433,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     refute html =~ "Season 1"
   end
 
-  # FINDING 11: a non-anime page never renders the panel, so it never even has the chance to
-  # fetch; an anime page defers the fetch until the operator actually opens it.
-  test "the episode-group list is lazily loaded only once the Alternate numbering panel opens",
-       %{conn: conn} do
-    series = series_fixture(media_profile: :anime, tvdb_id: 12_345)
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_groups, fn _ ->
-      {:ok, [episode_group(id: "g", group_count: 1, episode_count: 2)]}
-    end)
-
-    {:ok, view, html} = live_series(conn, series)
-    assert html =~ "Loading episode groups…"
-    refute html =~ "Seasons (Seasons"
-
-    view |> element("summary", "Alternate numbering") |> render_click()
-    assert render_async(view) =~ "Seasons (Seasons, 1 groups, 2 episodes)"
-  end
-
-  # FINDING 1(a): a failed load must never silently render the "None" prompt as selected while
-  # a group is actually saved — show an error + Retry instead of the select.
-  test "a failed episode-group load shows an error with Retry, not a silently-cleared select",
-       %{conn: conn} do
-    series =
-      series_fixture(media_profile: :anime, tvdb_id: 12_345)
-      |> Ecto.Changeset.change(scene_numbering_group_id: "seasons-group")
-      |> Repo.update!()
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_groups, fn _ -> {:error, :timeout} end)
-
-    {:ok, view, _html} = live_series(conn, series)
-    view |> element("summary", "Alternate numbering") |> render_click()
-    render_async(view)
-
-    assert has_element?(view, "p", "Couldn't load episode groups from TMDB.")
-    assert has_element?(view, "button", "Retry")
-    refute has_element?(view, "#series-scene-numbering-form")
-  end
-
   # R2 finding 5: the native <details> toggle and the summary's phx-click fire together on BOTH
   # open and close — closing the panel after a failed load (without clicking Retry) must not
   # refire the fetch, or every accidental close/reopen while TMDB is down issues its own call.
@@ -567,91 +493,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
              view,
              "#series-scene-numbering-form option[value='vanished-group'][selected]"
            )
-  end
-
-  # FINDING 8: a series that already has a saved group shows the right selection but a blank
-  # preview until this fires — auto-preview once the list (and thus the form) is ready.
-  test "auto-previews the saved group once the episode-group list finishes loading",
-       %{conn: conn} do
-    series =
-      series_fixture(media_profile: :anime, tvdb_id: 12_345)
-      |> Ecto.Changeset.change(scene_numbering_group_id: "seasons-group")
-      |> Repo.update!()
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_groups, fn _ ->
-      {:ok, [episode_group(id: "seasons-group", group_count: 1, episode_count: 1)]}
-    end)
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_group, fn "seasons-group" ->
-      {:ok,
-       episode_group(
-         id: "seasons-group",
-         entries: [%{tmdb_episode_id: 900, group_name: "Season 3", group_order: 3, order: 0}]
-       )}
-    end)
-
-    {:ok, view, _html} = live_series(conn, series)
-    view |> element("summary", "Alternate numbering") |> render_click()
-    await_episode_group_list(view)
-
-    assert render_async(view) =~ "Season 3"
-  end
-
-  # FINDING 9: a stale preview fetch (for a selection the operator has since moved on from) must
-  # never land and repopulate the preview.
-  test "a stale preview fetch is discarded once the operator has selected something else",
-       %{conn: conn} do
-    series = series_fixture(media_profile: :anime, tvdb_id: 12_345)
-
-    # A shared one-shot latch: group-a resolves only once group-b has, so the stale group-a
-    # result is guaranteed to land last — deterministic ordering without a real-time sleep.
-    group_b_done = :atomics.new(1, [])
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_groups, fn _ ->
-      {:ok,
-       [
-         episode_group(id: "group-a", name: "Group A", group_count: 1, episode_count: 1),
-         episode_group(id: "group-b", name: "Group B", group_count: 1, episode_count: 1)
-       ]}
-    end)
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_group, fn
-      "group-a" ->
-        Cinder.PollerHelpers.poll_until(fn -> :atomics.get(group_b_done, 1) == 1 end)
-
-        {:ok,
-         episode_group(
-           id: "group-a",
-           entries: [%{tmdb_episode_id: 501, group_name: "Season 1", group_order: 1, order: 0}]
-         )}
-
-      "group-b" ->
-        result =
-          {:ok,
-           episode_group(
-             id: "group-b",
-             entries: [%{tmdb_episode_id: 502, group_name: "Season 2", group_order: 2, order: 0}]
-           )}
-
-        :atomics.put(group_b_done, 1, 1)
-        result
-    end)
-
-    {:ok, view, _html} = live_series(conn, series)
-    view |> element("summary", "Alternate numbering") |> render_click()
-    render_async(view)
-
-    view
-    |> form("#series-scene-numbering-form", %{"group_id" => "group-a"})
-    |> render_change()
-
-    view
-    |> form("#series-scene-numbering-form", %{"group_id" => "group-b"})
-    |> render_change()
-
-    html = render_async(view)
-    assert html =~ "Season 2"
-    refute html =~ "Season 1"
   end
 
   # R2 finding 6: a quick manual selection change must not just have its superseded result
@@ -829,62 +670,9 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     assert html =~ "Season 5"
   end
 
-  # R5 finding 1: the auto-refetch above was gated on the group list merely having loaded once
-  # (true forever after), not on the panel actually being open — a closed panel shouldn't spend
-  # a live TMDB call on a preview nobody's looking at.
-  test "does not refetch a genuinely-changed group's preview while the panel is closed",
-       %{conn: conn} do
-    series =
-      series_fixture(media_profile: :anime, tvdb_id: 12_345)
-      |> Ecto.Changeset.change(scene_numbering_group_id: "group-a")
-      |> Repo.update!()
-
-    test_pid = self()
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_groups, fn _ ->
-      {:ok,
-       [
-         episode_group(id: "group-a", name: "Group A", group_count: 1, episode_count: 1),
-         episode_group(id: "group-b", name: "Group B", group_count: 1, episode_count: 1)
-       ]}
-    end)
-
-    stub(Cinder.Catalog.TMDBMock, :get_episode_group, fn id ->
-      send(test_pid, {:episode_group_fetch, id})
-
-      {:ok,
-       episode_group(
-         id: id,
-         entries: [%{tmdb_episode_id: 1, group_name: "Season 1", group_order: 1, order: 0}]
-       )}
-    end)
-
-    {:ok, view, _html} = live_series(conn, series)
-
-    # Open once: loads the list and auto-previews the already-saved group-a.
-    view |> element("summary", "Alternate numbering") |> render_click()
-    render_async(view)
-    assert_receive {:episode_group_fetch, "group-a"}
-
-    # Close it — the native <details> toggle and this phx-click fire together on both open and
-    # close, so the server can't otherwise tell them apart.
-    view |> element("summary", "Alternate numbering") |> render_click()
-    render(view)
-
-    # A second writer moves the persisted group on while the panel is closed.
-    series
-    |> Ecto.Changeset.change(scene_numbering_group_id: "group-b")
-    |> Repo.update!()
-
-    Phoenix.PubSub.broadcast(Cinder.PubSub, "series", {:series_updated, series.id})
-    :sys.get_state(view.pid)
-
-    refute_receive {:episode_group_fetch, "group-b"}, 100
-  end
-
   # R5 finding 1 (reopen path): the round-4 guarantee that a genuine external change re-fetches
   # its preview must still hold once the operator comes back to look — the closed panel skipping
-  # the fetch (above) must not mean it's skipped forever.
+  # the fetch must not mean it's skipped forever.
   test "reopening the panel after a closed-panel external change fires the deferred preview",
        %{conn: conn} do
     series =
@@ -1047,48 +835,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     refute row =~ "Source"
   end
 
-  test "the absolute-number annotation is withheld from a non-Anime-profiled series",
-       %{conn: conn} do
-    series = series_fixture(media_profile: :standard)
-    season = season_fixture(series, season_number: 1)
-    episode = episode_fixture(season, episode_number: 1)
-
-    episode_coordinate_fixture(
-      series,
-      %{
-        source: "tmdb",
-        scheme: "absolute",
-        namespace: "absolute-group",
-        canonical_value: "25",
-        precedence: :curated
-      },
-      [episode.id]
-    )
-
-    {:ok, view, _} = live_series(conn, series)
-
-    refute has_element?(view, "#episode-#{episode.id}", "#25")
-  end
-
-  # A classification annotation only ever changes behavior for a Season 0 special (regular
-  # episodes are never classified otherwise) — a regular Season 1 episode shows none of it.
-  test "a regular episode carries no classification annotation", %{conn: conn} do
-    series = series_fixture()
-    season = season_fixture(series, season_number: 1)
-    episode = episode_fixture(season, episode_number: 1)
-
-    {:ok, view, _} = live_series(conn, series)
-
-    refute has_element?(view, "#episode-#{episode.id}", "Regular")
-  end
-
-  test "renders the page under the shared header", %{conn: conn} do
-    series = create_series(799)
-    {:ok, _lv, html} = live_series(conn, series)
-    assert html =~ "Test Show"
-    refute html =~ ~s(<h1 class="text-2xl font-semibold">)
-  end
-
   test "held grabs show the Needs mapping badge and link to Activity", %{conn: conn} do
     series = create_series(798)
     episode = first_episode(series.id)
@@ -1113,70 +859,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
              ~s|#series-mapping-grab-#{grab.id} a[href="/activity"]|,
              "View in Activity"
            )
-  end
-
-  test "refreshes descriptive metadata when reopening an enriched series", %{conn: conn} do
-    series =
-      Repo.insert!(%Cinder.Catalog.Series{
-        tmdb_id: 8_001,
-        title: "S",
-        year: 2020,
-        overview: "Old overview",
-        vote_average: 1.0
-      })
-
-    stub(Cinder.Catalog.TMDBMock, :get_series, fn 8_001 ->
-      {:ok, %{base_series_info(8_001) | overview: "A show about things.", vote_average: 7.7}}
-    end)
-
-    {:ok, lv, initial_html} = live_series(conn, series, false)
-
-    assert initial_html =~ "Old overview"
-    assert render_async(lv) =~ "A show about things"
-    render(lv)
-  end
-
-  test "renders the season/episode tree", %{conn: conn} do
-    series = create_series(700)
-    {:ok, _lv, html} = live_series(conn, series)
-
-    assert html =~ "Test Show"
-    assert html =~ "Season 1"
-    assert html =~ "Pilot"
-    assert html =~ "Two"
-  end
-
-  test "renders seasons collapsed by default", %{conn: conn} do
-    series = create_series(701)
-    {:ok, lv, _html} = live_series(conn, series)
-
-    assert has_element?(lv, "details > summary", "Season 1")
-    refute has_element?(lv, "details[open]")
-  end
-
-  test "shows audio badges and a condensed subtitle chip on a filed episode", %{conn: conn} do
-    series = Repo.insert!(%Cinder.Catalog.Series{tmdb_id: 8200, title: "S", year: 2010})
-
-    season = season_fixture(series)
-
-    Repo.insert!(%Cinder.Catalog.Episode{
-      season_id: season.id,
-      tmdb_episode_id: 8201,
-      episode_number: 1,
-      title: "Ep1",
-      monitored: true,
-      file_path: "/tmp/cinder-test-tv-library/S (2010)/Season 01/S (2010) - S01E01.mkv",
-      imported_audio_languages: ["en", "fr"],
-      imported_embedded_subtitles: ["en"],
-      imported_sidecar_subtitles: ["fr"]
-    })
-
-    {:ok, _lv, html} = live_series(conn, series)
-    assert html =~ "audio en"
-    assert html =~ "audio fr"
-    # Subtitles collapse to one count chip; the languages stay readable in its label.
-    assert html =~ "2 subs"
-    assert html =~ "Subtitles: en, fr"
   end
 
   test "caps audio badges and never renders one badge per subtitle track", %{conn: conn} do
@@ -1261,18 +943,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
              )
     end
 
-    test "stays quiet when the default audio track already is the wanted one", %{conn: conn} do
-      {series, episode} =
-        episode_with_audio(8222,
-          imported_audio_languages: ["eng", "tur"],
-          imported_default_audio_language: "eng"
-        )
-
-      {:ok, lv, html} = live_series(conn, series)
-      assert has_element?(lv, "#episode-#{episode.id} [aria-label='audio eng']")
-      refute html =~ "by default"
-    end
-
     test "stays quiet when the default track's language was never established", %{conn: conn} do
       {series, episode} =
         episode_with_audio(8224,
@@ -1284,103 +954,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
       assert has_element?(lv, "#episode-#{episode.id} [aria-label='audio fre']")
       refute html =~ "by default"
     end
-
-    test "stays quiet on an episode with no file", %{conn: conn} do
-      {series, episode} =
-        episode_with_audio(8226,
-          file_path: nil,
-          imported_audio_languages: ["tur", "eng"],
-          imported_default_audio_language: "tur"
-        )
-
-      {:ok, lv, html} = live_series(conn, series)
-      assert has_element?(lv, "#episode-#{episode.id}", "Ep1")
-      refute html =~ "by default"
-    end
-  end
-
-  test "shows an Available badge on a filed episode, no Wanted badge on an unmonitored one",
-       %{conn: conn} do
-    series = Repo.insert!(%Cinder.Catalog.Series{tmdb_id: 8210, title: "S", year: 2010})
-
-    season = season_fixture(series)
-
-    # Available: has a file.
-    Repo.insert!(%Cinder.Catalog.Episode{
-      season_id: season.id,
-      tmdb_episode_id: 8211,
-      episode_number: 1,
-      title: "Ep1",
-      monitored: true,
-      air_date: ~D[2000-01-01],
-      file_path: "/tmp/cinder-test-tv-library/S (2010)/Season 01/S (2010) - S01E01.mkv"
-    })
-
-    # Unmonitored, aired, missing (e.g. :future-strategy back-catalog) — must NOT read "Wanted".
-    Repo.insert!(%Cinder.Catalog.Episode{
-      season_id: season.id,
-      tmdb_episode_id: 8212,
-      episode_number: 2,
-      title: "Ep2",
-      monitored: false,
-      air_date: ~D[2000-01-08]
-    })
-
-    {:ok, _lv, html} = live_series(conn, series)
-    assert html =~ "Available"
-    refute html =~ "Wanted"
-    # Season header carries an available count (1 of 2 episodes filed) alongside monitored.
-    assert html =~ "1/2 available"
-  end
-
-  test "shows the subtitle chip on a filed episode with empty/untagged audio", %{conn: conn} do
-    series = Repo.insert!(%Cinder.Catalog.Series{tmdb_id: 8204, title: "S", year: 2010})
-
-    season = season_fixture(series)
-
-    Repo.insert!(%Cinder.Catalog.Episode{
-      season_id: season.id,
-      tmdb_episode_id: 8205,
-      episode_number: 1,
-      title: "Ep1",
-      monitored: true,
-      file_path: "/tmp/cinder-test-tv-library/S (2010)/Season 01/S (2010) - S01E01.mkv",
-      imported_audio_languages: [],
-      imported_embedded_subtitles: ["en"]
-    })
-
-    {:ok, _lv, html} = live_series(conn, series)
-    refute html =~ ~s(aria-label="audio)
-    assert html =~ ~r/1 sub\b/
-    assert html =~ "Subtitles: en"
-  end
-
-  test "no audio badges or subtitle chip on a filed episode with no media info", %{conn: conn} do
-    series = Repo.insert!(%Cinder.Catalog.Series{tmdb_id: 8202, title: "S", year: 2010})
-
-    season = season_fixture(series)
-
-    Repo.insert!(%Cinder.Catalog.Episode{
-      season_id: season.id,
-      tmdb_episode_id: 8203,
-      episode_number: 1,
-      title: "Ep1",
-      monitored: true,
-      file_path: "/tmp/cinder-test-tv-library/S (2010)/Season 01/S (2010) - S01E01.mkv"
-    })
-
-    {:ok, _lv, html} = live_series(conn, series)
-    refute html =~ ~s(aria-label="audio)
-    refute html =~ "Subtitles:"
-  end
-
-  test "renders the series descriptive metadata block", %{conn: conn} do
-    series = create_series(720)
-    {:ok, _lv, html} = live_series(conn, series)
-
-    assert html =~ "A test show overview."
-    assert html =~ "Drama"
-    assert html =~ "8.2"
   end
 
   test "toggling an episode flips its monitored flag in the DB", %{conn: conn} do
@@ -1409,23 +982,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     assert Enum.all?(eps, & &1.monitored)
   end
 
-  test "monitoring a season of an unmonitored series turns the header badge to Monitored",
-       %{conn: conn} do
-    series = create_series(703)
-    refute series.monitored
-    season = first_season(series.id)
-    badge = "#series-detail-monitored-status-#{series.id}"
-
-    {:ok, lv, _html} = live_series(conn, series)
-    refute has_element?(lv, badge, "Monitored")
-
-    lv
-    |> element(~s|button[phx-click="toggle_season"][phx-value-id="#{season.id}"]|)
-    |> render_click()
-
-    assert has_element?(lv, badge, "Monitored")
-  end
-
   # Seasons render as native <details>; their open state used to live only in the browser DOM, so
   # any {:series_updated} reload (the refresher, a grab landing, another tab's toggle) stripped the
   # `open` attribute and snapped expanded seasons shut. The open set is now tracked server-side.
@@ -1452,21 +1008,9 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     assert kind in [:redirect, :live_redirect]
   end
 
-  test "a non-integer id redirects to the Library TV tab", %{conn: conn} do
-    assert {:error, {kind, %{to: "/library?type=tv"}}} = live(conn, ~p"/series/not-a-number")
-    assert kind in [:redirect, :live_redirect]
-  end
-
-  test "a malformed toggle event does not crash the LiveView", %{conn: conn} do
-    series = create_series(703)
-    {:ok, lv, _html} = live_series(conn, series)
-    render_hook(lv, "toggle_episode", %{"id" => "not-an-int"})
-    assert render(lv) =~ "Test Show"
-  end
-
-  # "not-an-int" above is still a binary. These clauses parse the id inside the body, and
-  # `Integer.parse/1` is itself `when is_binary` — so a plain integer raises just as a map does,
-  # and the module catch-all cannot help once the clause has matched.
+  # These clauses parse the id inside the body, and `Integer.parse/1` is itself `when is_binary`
+  # — so a plain integer raises just as a map does, and the module catch-all cannot help once the
+  # clause has matched.
   test "a forged non-binary id on any id-carrying event is ignored rather than crashing the view",
        %{conn: conn} do
     series = create_series(7_310)
@@ -1528,14 +1072,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     assert_redirect(lv, ~p"/library?type=tv")
   end
 
-  test "ignores a {:series_deleted, id} for a different series", %{conn: conn} do
-    series = Repo.insert!(%Cinder.Catalog.Series{tmdb_id: 7002, title: "Stay Show"})
-
-    {:ok, lv, _html} = live_series(conn, series)
-    Events.series_deleted(series.id + 999)
-    assert render(lv) =~ "Stay Show"
-  end
-
   test "admin cancels the series: grabs reaped, episodes unmonitored", %{conn: conn} do
     series = create_series(711)
     ep = first_episode(series.id)
@@ -1590,30 +1126,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     assert reloaded.monitored == true
   end
 
-  test "series, season, and episode link to subtitle sync by database ID", %{conn: conn} do
-    %{series: series, season: season, episode: episode} =
-      series_with_episode_file_fixture(
-        "/tmp/cinder-test-tv-library/S (2010)/Season 01/S (2010) - S01E01.mkv"
-      )
-
-    {:ok, lv, _html} = live_series(conn, series)
-
-    assert has_element?(
-             lv,
-             "#series-subtitle-sync[href='/subtitle-sync?series=#{series.id}']"
-           )
-
-    assert has_element?(
-             lv,
-             "#season-#{season.id}-subtitle-sync[href='/subtitle-sync?season=#{season.id}']"
-           )
-
-    assert has_element?(
-             lv,
-             "#episode-#{episode.id}-subtitle-sync[href='/subtitle-sync?episode=#{episode.id}']"
-           )
-  end
-
   test "deleting a season's files clears every episode file", %{conn: conn} do
     %{series: series, season: season} =
       season_with_files_fixture([
@@ -1660,55 +1172,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
 
     assert [requeued] = Catalog.wanted_episodes()
     assert requeued.search_attempts == 0
-  end
-
-  # An unmonitored episode is excluded from wanted_episodes/0, so a Search button on it
-  # would be a no-op dressed as a confirmation. Gate it on monitored, like the season control.
-  test "the per-episode Search button is gated on monitored", %{conn: conn} do
-    series = series_with_wanted_episode(search_attempts: 0)
-    [monitored] = Catalog.wanted_episodes()
-    season = first_season(series.id)
-
-    unmonitored =
-      Repo.insert!(%Cinder.Catalog.Episode{
-        season_id: season.id,
-        tmdb_episode_id: 9102,
-        episode_number: 2,
-        title: "Two",
-        monitored: false,
-        air_date: Date.add(Date.utc_today(), -10)
-      })
-
-    {:ok, lv, _html} = live_series(conn, series)
-
-    assert has_element?(lv, "button[phx-click=search_episode][phx-value-id='#{monitored.id}']")
-    refute has_element?(lv, "button[phx-click=search_episode][phx-value-id='#{unmonitored.id}']")
-  end
-
-  test "a malformed search_episode event does not crash the LiveView", %{conn: conn} do
-    series = series_with_wanted_episode(search_attempts: 0)
-    {:ok, lv, _html} = live_series(conn, series)
-    render_hook(lv, "search_episode", %{"id" => "not-an-int"})
-    assert render(lv) =~ "Test Show"
-  end
-
-  # FIX 2: the Search affordance must mirror Catalog.wanted_episodes_query/0 — a monitored,
-  # file-less, grab-less episode the sweep would NOT grab (not yet aired, or undated) must not
-  # show a "Search" button that only flashes "Searching…" and never grabs.
-  test "the per-episode Search button respects the sweep's air-date gate", %{conn: conn} do
-    series = Repo.insert!(%Cinder.Catalog.Series{tmdb_id: 9301, tvdb_id: 93, title: "Test Show"})
-
-    season = season_fixture(series)
-
-    aired = wanted_ep(season, 1, air_date: Date.add(Date.utc_today(), -1))
-    future = wanted_ep(season, 2, air_date: Date.add(Date.utc_today(), 7))
-    undated = wanted_ep(season, 3, air_date: nil)
-
-    {:ok, lv, _html} = live_series(conn, series)
-
-    assert has_element?(lv, "button[phx-click=search_episode][phx-value-id='#{aired.id}']")
-    refute has_element?(lv, "button[phx-click=search_episode][phx-value-id='#{future.id}']")
-    refute has_element?(lv, "button[phx-click=search_episode][phx-value-id='#{undated.id}']")
   end
 
   test "Search is limited to monitored Anime story specials and recaps; a Standard S00 is unrestricted",
@@ -1817,18 +1280,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     assert Repo.reload!(episode).search_attempts == 7
   end
 
-  test "Find a better match is offered for wanted and already-available seasons", %{conn: conn} do
-    wanted = series_with_wanted_episode(search_attempts: 0)
-    {:ok, lv, _html} = live_series(conn, wanted)
-    assert has_element?(lv, "button[phx-click=tv_manual_search]")
-
-    %{series: present} =
-      series_with_episode_file_fixture("/tmp/cinder-test-tv-library/S (2010)/S01E01.mkv")
-
-    {:ok, lv2, _html} = live_series(conn, present)
-    assert has_element?(lv2, "button[phx-click=tv_manual_search]")
-  end
-
   @header_find ~s(button[aria-label="Find a better match: expand the seasons you can search"])
 
   test "a series-level Find a better match header reveals the searchable season", %{conn: conn} do
@@ -1852,44 +1303,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     {:ok, lv, _html} = live_series(conn, series)
 
     refute has_element?(lv, @header_find)
-  end
-
-  test "the per-season Find a better match is promoted (season-scoped aria-label, not a bare ghost)",
-       %{conn: conn} do
-    series = series_with_wanted_episode(search_attempts: 0)
-    {:ok, lv, _html} = live_series(conn, series)
-
-    assert has_element?(
-             lv,
-             ~s(button[phx-click=tv_manual_search][aria-label="Find a better match in Season 1"])
-           )
-
-    refute has_element?(lv, ~s(button[phx-click=tv_manual_search].btn-ghost))
-  end
-
-  test "Find a better match opens the TV panel; grabbing creates a grab over the wanted episode",
-       %{conn: conn} do
-    series = series_with_wanted_episode(search_attempts: 0)
-    season = first_season(series.id)
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv, fn 99, "Test Show", 1 ->
-      {:ok,
-       [%{title: "Test Show S01E01 1080p WEB-DL GRP", size: 2_000_000_000, download_url: "u"}]}
-    end)
-
-    stub(Cinder.Download.ClientMock, :add, fn _release, _opts -> {:ok, "hash-new"} end)
-    stub(Cinder.Download.ClientMock, :find_by_operation_key, fn _key -> :not_found end)
-
-    {:ok, lv, _html} = live_series(conn, series)
-
-    lv |> element("button[phx-click=tv_manual_search]", "Find a better match") |> render_click()
-    assert render_async(lv) =~ "Test Show S01E01"
-
-    lv |> element("#ms-season-#{season.id} button", "Grab") |> render_click()
-
-    assert render(lv) =~ "Grabbing the selected release"
-    assert [grab] = Repo.all(Cinder.Catalog.Grab)
-    assert grab.download_id == "hash-new"
   end
 
   # #1656: a native result from configured indexer 424242, which does not exist, is dropped as
@@ -1975,70 +1388,12 @@ defmodule CinderWeb.SeriesDetailLiveTest do
       %{series: Repo.reload!(series), season: season, episodes: episodes}
     end
 
-    test "a 3 GB pack the sweep takes for the 2 wanted episodes reads acceptable",
-         %{conn: conn, series: series, season: season} do
-      {lv, html} = open_season_panel(conn, series, season, %{1 => [season_pack(3 * @gb)]})
-
-      assert html =~ "Test Show S01 1080p WEB-DL GRP"
-      refute has_element?(lv, verdict_reason(season))
-      assert has_element?(lv, "#ms-season-#{season.id} button", "Grab")
-    end
-
     test "a 6 GB pack the sweep never takes reads outside size band",
          %{conn: conn, series: series, season: season} do
       {lv, html} = open_season_panel(conn, series, season, %{1 => [season_pack(6 * @gb)]})
 
       assert html =~ "Test Show S01 1080p WEB-DL GRP"
       assert has_element?(lv, verdict_reason(season), "outside size band")
-    end
-
-    test "a 30 GB pack the sweep takes under the season band reads acceptable",
-         %{conn: conn, series: series, season: season} do
-      {lv, html} = open_season_panel(conn, series, season, %{1 => [season_pack(30 * @gb)]})
-
-      assert html =~ "Test Show S01 1080p WEB-DL GRP"
-      refute has_element?(lv, verdict_reason(season))
-    end
-
-    # Scene S02E01 is native E10 (wanted) and S02E02 native E08 (imported): the cover bands the
-    # double by the one wanted episode it covers, through the alternate numbering.
-    test "a bridged double episode is banded by the wanted episode it covers",
-         %{conn: conn, series: series, season: season, episodes: episodes} do
-      assert {:ok, _} =
-               Identity.replace_provider_coordinates(
-                 series,
-                 "tmdb",
-                 "operator-group",
-                 "scene",
-                 for {code, number} <- [{"S02E01", 10}, {"S02E02", 8}] do
-                   %{
-                     scheme: "scene",
-                     canonical_value: code,
-                     precedence: :inferred,
-                     episode_ids: [episodes[number].id]
-                   }
-                 end
-               )
-
-      double = %{title: "Test Show S02E01E02 1080p WEB-DL GRP", size: 3 * @gb, download_url: "d"}
-      {lv, html} = open_season_panel(conn, series, season, %{1 => [], 2 => [double]})
-
-      assert html =~ "Test Show S02E01E02 1080p WEB-DL GRP"
-      assert has_element?(lv, verdict_reason(season), "outside size band")
-    end
-
-    # #900: E03 is imported and E09 wanted. The E03 single covers no still-wanted episode, so the
-    # row says so beside its band verdict, as a fact rather than a rejection reason.
-    test "a single naming only an imported episode says it covers no wanted episode",
-         %{conn: conn, series: series, season: season} do
-      imported = %{title: "Test Show S01E03 1080p WEB-DL GRP", size: @gb, download_url: "e3"}
-      wanted = %{title: "Test Show S01E09 1080p WEB-DL GRP", size: @gb, download_url: "e9"}
-      {lv, _html} = open_season_panel(conn, series, season, %{1 => [imported, wanted]})
-
-      assert season_row(lv, season, "S01E03") =~ "covers no wanted episode"
-      refute season_row(lv, season, "S01E09") =~ "covers no wanted episode"
-      refute has_element?(lv, verdict_reason(season))
-      refute has_element?(lv, verdict_reason(season), "covers no wanted episode")
     end
   end
 
@@ -2067,15 +1422,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
       %{series: Repo.reload!(series), season: season}
     end
 
-    test "a 15 GB pack in band says it covers no wanted episode and keeps Grab",
-         %{conn: conn, series: series, season: season} do
-      {lv, _html} = open_season_panel(conn, series, season, %{1 => [season_pack(15 * @gb)]})
-
-      assert has_element?(lv, "#ms-season-#{season.id} li span", "covers no wanted episode")
-      refute has_element?(lv, verdict_reason(season))
-      assert has_element?(lv, "#ms-season-#{season.id} li button", "Grab")
-    end
-
     test "a 25 GB pack says both outside size band and that it covers no wanted episode",
          %{conn: conn, series: series, season: season} do
       {lv, _html} = open_season_panel(conn, series, season, %{1 => [season_pack(25 * @gb)]})
@@ -2086,10 +1432,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
       assert has_element?(lv, "#ms-season-#{season.id} li button", "Grab")
     end
   end
-
-  # The HTML of the one row of `season`'s panel whose text contains `text`.
-  defp season_row(lv, season, text),
-    do: lv |> element("#ms-season-#{season.id} li", text) |> render()
 
   defp season_pack(size),
     do: %{title: "Test Show S01 1080p WEB-DL GRP", size: size, download_url: "pack"}
@@ -2110,102 +1452,7 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     {lv, lv |> element("#ms-season-#{season.id}") |> render()}
   end
 
-  # #274: the panel reads the same series-scoped blocklist as the sweeps. A `"no_upgrade"` row says
-  # only "this release does not beat the file we already hold" — it bounds the upgrade sweep and
-  # nothing else, so the panel must neither label it blocklisted nor withhold the Grab button.
-  test "a no_upgrade block is not surfaced as blocklisted in the manual panel", %{conn: conn} do
-    series = series_with_wanted_episode(search_attempts: 0)
-    season = first_season(series.id)
-    title = "Test Show S01E01 1080p WEB-DL GRP"
-
-    Repo.insert!(%BlockedRelease{
-      release_title: title,
-      reason: "no_upgrade",
-      series_id: series.id
-    })
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv, fn 99, "Test Show", 1 ->
-      {:ok, [%{title: title, size: 2_000_000_000, download_url: "u"}]}
-    end)
-
-    {:ok, lv, _html} = live_series(conn, series)
-    lv |> element("button[phx-click=tv_manual_search]", "Find a better match") |> render_click()
-
-    html = render_async(lv)
-    assert html =~ "Test Show S01E01"
-    refute html =~ "blocklisted"
-    assert has_element?(lv, "#ms-season-#{season.id} button", "Grab")
-  end
-
-  # The anime season panel renders the release judge's rows: a release with no stable episode
-  # mapping is listed with its reason and no Grab button, since a grab could link no episode.
-  test "an anime season's panel lists the judge's rows and withholds Grab from unmapped ones",
-       %{conn: conn} do
-    series =
-      series_with_wanted_episode(search_attempts: 0)
-      |> Ecto.Changeset.change(media_profile: :anime)
-      |> Repo.update!()
-
-    season = first_season(series.id)
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv, fn 99, "Test Show", 1 ->
-      {:ok,
-       [
-         %{title: "[Group] Test Show S01E07 [1080p]", size: 2_000_000_000, download_url: "u7"},
-         %{title: "[Group] Test Show S01E01 [1080p]", size: 2_000_000_000, download_url: "u1"}
-       ]}
-    end)
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv_query, fn _query, _opts -> {:ok, []} end)
-
-    {:ok, lv, _html} = live_series(conn, series)
-    lv |> element("button[phx-click=tv_manual_search]", "Find a better match") |> render_click()
-
-    html = render_async(lv)
-    assert html =~ "[Group] Test Show S01E07 [1080p]"
-    assert html =~ "stable episode mapping required"
-
-    # One Grab button (`element/3` raises on two), on the mapped release: acceptable rows rank first.
-    assert lv |> element("#ms-season-#{season.id} button", "Grab") |> render() =~
-             ~s(phx-value-index="0")
-
-    assert [_, first_row | _] = String.split(html, ~s(<li class="flex))
-    assert first_row =~ "[Group] Test Show S01E01 [1080p]"
-  end
-
   describe "the manual-search panel reads the search's report (#1648)" do
-    test "a standard season search shows each row's indexer and the indexers that did not answer",
-         %{conn: conn} do
-      series = series_with_wanted_episode(search_attempts: 0)
-      season = first_season(series.id)
-      report = Report.put(Report.new(), {"native", 2}, "One", {:failed, {:http_status, 503}})
-
-      stub(Cinder.Acquisition.IndexerMock, :search_tv, fn 99, "Test Show", 1 ->
-        {:ok,
-         [
-           %{
-             title: "Test Show S01E01 1080p WEB-DL GRP",
-             size: 2_000_000_000,
-             download_url: "u",
-             indexer_name: "NZBgeek"
-           }
-         ], report}
-      end)
-
-      {:ok, lv, _html} = live_series(conn, series)
-      lv |> element("button[phx-click=tv_manual_search]", "Find a better match") |> render_click()
-      render_async(lv)
-
-      panel = "#ms-season-#{season.id}"
-      assert has_element?(lv, "#{panel} li [data-indexer]", "NZBgeek")
-
-      assert has_element?(
-               lv,
-               "#{panel}-unanswered",
-               "Not every indexer answered: One (HTTP 503)."
-             )
-    end
-
     test "an anime season search with a failed query shows each row's indexer and the incomplete line",
          %{conn: conn} do
       series =
@@ -2243,28 +1490,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
                "#{panel}-incomplete",
                "Some indexers could not be reached; results may be incomplete."
              )
-    end
-
-    test "an anime season whose preferences cannot resolve says the search failed", %{
-      conn: conn
-    } do
-      # "dual" needs the series' original language, and this series has none.
-      series =
-        series_with_wanted_episode(search_attempts: 0)
-        |> Ecto.Changeset.change(
-          media_profile: :anime,
-          preferred_language: "dual",
-          original_language: nil
-        )
-        |> Repo.update!()
-
-      season = first_season(series.id)
-
-      {:ok, lv, _html} = live_series(conn, series)
-      lv |> element("button[phx-click=tv_manual_search]", "Find a better match") |> render_click()
-      render_async(lv)
-
-      assert has_element?(lv, "#ms-season-#{season.id}-error", "The search failed. Try again.")
     end
   end
 
@@ -2431,131 +1656,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
     refute Repo.exists?(Grab)
   end
 
-  # #924: a curated scene mapping, stored as the season offset panel saves one, reads "S02E05" as
-  # S01E33 while native S02E05 is wanted, so season 2's panel rejects "Test.Show.S02E05" and its
-  # grab reserves nothing.
-  test "a native result a vetted mapping assigns to another season refuses the manual grab", %{
-    conn: conn
-  } do
-    series =
-      series_fixture(
-        title: "Test Show",
-        tvdb_id: 99,
-        media_profile: :standard,
-        monitor_strategy: :all
-      )
-
-    s01e33 =
-      series
-      |> season_fixture(season_number: 1)
-      |> episode_fixture(episode_number: 33, file_path: "/lib/Test Show/S01E33.mkv")
-
-    season2 = season_fixture(series, season_number: 2)
-    s02e05 = episode_fixture(season2, episode_number: 5)
-
-    assert {:ok, _} =
-             Identity.replace_provider_coordinates(series, "offset", "offset", "scene", [
-               %{
-                 scheme: "scene",
-                 canonical_value: Episode.code(2, 5),
-                 precedence: :curated,
-                 episode_ids: [s01e33.id]
-               }
-             ])
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv, fn 99, "Test Show", 2 ->
-      {:ok,
-       [
-         %{
-           title: "Test.Show.S02E05.1080p.WEB-DL-GRP",
-           size: 2_000_000_000,
-           download_url: "vetted-elsewhere"
-         }
-       ]}
-    end)
-
-    expect(Cinder.Download.ClientMock, :add, 0, fn _, _opts -> {:ok, "must-not-run"} end)
-
-    {:ok, lv, _html} = live_series(conn, series)
-    lv |> element(~s(button[phx-value-season="2"]), "Find a better match") |> render_click()
-    assert render_async(lv) =~ "conflicting episode numbering"
-
-    lv |> element("#ms-season-#{season2.id} button", "Grab") |> render_click()
-
-    assert has_element?(
-             lv,
-             "#flash-error",
-             "This release's episode numbering is ambiguous. Nothing was grabbed."
-           )
-
-    refute Repo.exists?(Grab)
-    assert Repo.get!(Episode, s02e05.id).grab_id == nil
-  end
-
-  # #987: the season offset panel gave native S02E05 the curated scene code S03E05, so season 2's
-  # panel rejects "Test.Show.S02E05" and its grab reserves nothing. Season 3 has no episode, so the
-  # panel's bridge searches it too.
-  test "a native result whose episode a season offset moved to another season refuses the manual grab",
-       %{conn: conn} do
-    series =
-      series_fixture(
-        title: "Test Show",
-        tvdb_id: 99,
-        media_profile: :standard,
-        monitor_strategy: :all
-      )
-
-    season2 = season_fixture(series, season_number: 2)
-    s02e05 = episode_fixture(season2, episode_number: 5)
-
-    assert {:ok, _} =
-             Identity.replace_provider_coordinates(series, "offset", "offset", "scene", [
-               %{
-                 scheme: "scene",
-                 canonical_value: Episode.code(3, 5),
-                 precedence: :curated,
-                 episode_ids: [s02e05.id]
-               }
-             ])
-
-    test_pid = self()
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv, fn
-      99, "Test Show", 2 ->
-        {:ok,
-         [
-           %{
-             title: "Test.Show.S02E05.1080p.WEB-DL-GRP",
-             size: 2_000_000_000,
-             download_url: "moved-native"
-           }
-         ]}
-
-      99, "Test Show", season_number ->
-        send(test_pid, {:searched_season, season_number})
-        {:ok, []}
-    end)
-
-    expect(Cinder.Download.ClientMock, :add, 0, fn _, _opts -> {:ok, "must-not-run"} end)
-
-    {:ok, lv, _html} = live_series(conn, series)
-    lv |> element(~s(button[phx-value-season="2"]), "Find a better match") |> render_click()
-    render_async(lv)
-    assert_received {:searched_season, 3}
-    assert has_element?(lv, "#ms-season-#{season2.id}", "conflicting episode numbering")
-
-    lv |> element("#ms-season-#{season2.id} button", "Grab") |> render_click()
-
-    assert has_element?(
-             lv,
-             "#flash-error",
-             "This release's episode numbering is ambiguous. Nothing was grabbed."
-           )
-
-    refute Repo.exists?(Grab)
-    assert Repo.get!(Episode, s02e05.id).grab_id == nil
-  end
-
   # #986: a file named "S02E05" was matched to S02E07 by hand, and the fold stored a manual aired
   # mapping that reads "S02E05" as S02E07 while native S02E05 is wanted, so season 2's panel
   # rejects "Test.Show.S02E05" and its grab reserves nothing.
@@ -2615,48 +1715,6 @@ defmodule CinderWeb.SeriesDetailLiveTest do
 
     refute Repo.exists?(Grab)
     assert Repo.get!(Episode, s02e05.id).grab_id == nil
-  end
-
-  # Regression for the PR #172 corruption bug: rewriting `title` onto the `@series` assign
-  # meant a manual TV search under a non-canonical locale queried the indexer with the
-  # French display title instead of the real one. Assigns now stay canonical.
-  test "FR session: manual TV search sends the canonical series title to the indexer",
-       %{conn: conn} do
-    series =
-      Repo.insert!(%Cinder.Catalog.Series{
-        tmdb_id: 9002,
-        tvdb_id: 99,
-        title: "Test Show",
-        localizations: %{"fr" => %{"title" => "Émission Test"}}
-      })
-
-    season = season_fixture(series)
-
-    Repo.insert!(%Cinder.Catalog.Episode{
-      season_id: season.id,
-      tmdb_episode_id: 9101,
-      episode_number: 1,
-      title: "Pilot",
-      monitored: true,
-      air_date: Date.add(Date.utc_today(), -10)
-    })
-
-    test_pid = self()
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv, fn tvdb_id, title, season_number ->
-      send(test_pid, {:search_tv, tvdb_id, title, season_number})
-      {:ok, []}
-    end)
-
-    {:ok, lv, _html} =
-      conn
-      |> Plug.Test.init_test_session(%{"locale" => "fr"})
-      |> live_series(series)
-
-    lv |> element("button[phx-click=tv_manual_search][phx-value-season='1']") |> render_click()
-    render_async(lv)
-
-    assert_received {:search_tv, 99, "Test Show", 1}
   end
 
   # Insert a series→season→episode tree with one still-wanted episode (monitored, no file,

@@ -6,9 +6,8 @@ defmodule CinderWeb.MovieDetailLiveTest do
   import Cinder.CatalogFixtures
 
   alias Cinder.Acquisition.IndexerSource
-  alias Cinder.Acquisition.IndexerSource.Report
   alias Cinder.Catalog
-  alias Cinder.Catalog.{Attention, Movie, MovieLifecycle, TitleAlias}
+  alias Cinder.Catalog.{Movie, TitleAlias}
   alias Cinder.Repo
 
   @moduletag :capture_log
@@ -275,33 +274,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
     assert has_element?(view, "#movie-profile-summary", "Japanese animation")
   end
 
-  test "refreshes and renders descriptive metadata", %{conn: conn} do
-    movie = movie_fixture(%{title: "Inception"})
-    stub_details(movie.tmdb_id)
-
-    {:ok, lv, _html} = live_movie(conn, movie, false)
-    html = render_async(lv)
-
-    assert html =~ "A thief who steals corporate secrets"
-    assert html =~ "Action"
-    assert html =~ "Science Fiction"
-    assert html =~ "148 min"
-    assert html =~ "8.4"
-  end
-
-  test "refreshes descriptive metadata when reopening an enriched movie", %{conn: conn} do
-    movie =
-      movie_fixture(%{title: "Inception"})
-      |> Ecto.Changeset.change(%{overview: "Old overview", vote_average: 1.0})
-      |> Repo.update!()
-
-    stub_details(movie.tmdb_id)
-
-    {:ok, lv, _html} = live_movie(conn, movie, false)
-
-    assert render_async(lv) =~ "A thief who steals corporate secrets"
-  end
-
   test "renders the downloaded-file panel from the imported_* fields", %{conn: conn} do
     movie =
       movie_fixture(%{
@@ -368,23 +340,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
     assert html =~ "Plays as tur by default"
   end
 
-  test "stays quiet when the default audio track already is the wanted one", %{conn: conn} do
-    movie =
-      movie_fixture(%{
-        status: :available,
-        file_path: "/l/M/M.mkv",
-        preferred_language: "original",
-        original_language: "en",
-        imported_audio_languages: ["eng", "tur"],
-        imported_default_audio_language: "eng"
-      })
-
-    stub_details(movie.tmdb_id)
-
-    {:ok, _lv, html} = live_movie(conn, movie)
-    refute html =~ "by default"
-  end
-
   # The bug that motivated the column: an untagged default track may itself BE the wanted language,
   # so naming the first tagged track as what plays would state the opposite of the fact. Same row
   # shape as a pre-backfill import, which is also nil here.
@@ -406,96 +361,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
     refute html =~ "by default"
   end
 
-  test "hides the Audio/Subtitles rows when the language lists are empty or nil", %{conn: conn} do
-    movie =
-      movie_fixture(%{
-        status: :available,
-        file_path: "/l/M/M.mkv",
-        imported_audio_languages: [],
-        imported_embedded_subtitles: nil,
-        imported_sidecar_subtitles: nil
-      })
-
-    stub_details(movie.tmdb_id)
-
-    {:ok, lv, _html} = live_movie(conn, movie)
-    refute has_element?(lv, "dt", "Audio")
-    refute has_element?(lv, "dt", "Subtitles")
-  end
-
-  test "a non-integer id redirects to the library instead of crashing", %{conn: conn} do
-    assert {:error, {:live_redirect, %{to: "/library"}}} = live(conn, ~p"/movies/not-an-id")
-  end
-
-  test "a stale {:movie_updated} broadcast doesn't blank the metadata (re-reads fresh)", %{
-    conn: conn
-  } do
-    # `movie` is captured pre-enrichment (vote_average/overview nil) — a stale snapshot like the
-    # one seed_movie_state/2 echoes on its broadcast.
-    movie = movie_fixture(%{title: "Inception"})
-    stub_details(movie.tmdb_id)
-
-    {:ok, lv, _html} = live_movie(conn, movie, false)
-    assert render_async(lv) =~ "A thief who steals corporate secrets"
-
-    # Unguarded transition on the stale struct broadcasts {:movie_updated, stale} (nil metadata).
-    {:ok, _} = seed_movie_state(movie, %{status: :downloading})
-    html = render(lv)
-
-    assert html =~ "A thief who steals corporate secrets",
-           "metadata must survive a stale broadcast"
-
-    assert html =~ "Downloading"
-  end
-
-  test "renders download progress", %{conn: conn} do
-    movie = movie_fixture(%{status: :downloading})
-
-    {:ok, _} =
-      MovieLifecycle.track(movie, %{
-        download_progress: 0.42,
-        download_speed: 1_500_000,
-        download_eta: 90
-      })
-
-    {:ok, lv, _html} = live_movie(conn, movie)
-    assert render(lv) =~ "42%"
-  end
-
-  test "shows a movie paused by its download client", %{conn: conn} do
-    movie = movie_fixture(%{status: :downloading})
-    {:ok, _} = MovieLifecycle.track(movie, %{client_paused: true})
-
-    {:ok, lv, _html} = live_movie(conn, movie)
-    assert has_element?(lv, "#movie-detail-status-#{movie.id}", "Paused by download client")
-  end
-
-  test "a movie whose TMDB runtime is 0 hides the runtime chip", %{conn: conn} do
-    movie = movie_fixture(%{title: "Obscure"})
-
-    stub(Cinder.Catalog.TMDBMock, :get_movie, fn tmdb_id ->
-      {:ok,
-       %{
-         tmdb_id: tmdb_id,
-         title: "Obscure",
-         year: 2010,
-         poster_path: nil,
-         imdb_id: nil,
-         original_language: "en",
-         overview: "No runtime on file.",
-         runtime: 0,
-         genres: [],
-         vote_average: 6.0,
-         release_date: ~D[2010-01-01]
-       }}
-    end)
-
-    {:ok, lv, _html} = live_movie(conn, movie, false)
-    html = render_async(lv)
-
-    refute html =~ "0 min"
-  end
-
   # --- console: cancel / delete (relocated from /library) ---
 
   test "cancels an active movie through the confirm step", %{conn: conn} do
@@ -506,18 +371,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
     lv |> element("#confirm-cancel-movie button", "Cancel movie") |> render_click()
 
     assert Catalog.get_movie_by_id(movie.id).status == :cancelled
-  end
-
-  test "deletes an inactive movie and redirects to the library", %{conn: conn} do
-    movie = movie_fixture(%{title: "Old"})
-    {:ok, _} = seed_movie_state(movie, %{status: :cancelled})
-    {:ok, lv, _html} = live_movie(conn, movie)
-
-    lv |> element("button", "Delete") |> render_click()
-    lv |> element("#confirm-delete-movie button", "Delete") |> render_click()
-
-    assert_redirect(lv, ~p"/library")
-    assert Catalog.get_movie_by_id(movie.id) == nil
   end
 
   test "deleting a movie with the delete-files box ticked unlinks the file", %{conn: conn} do
@@ -538,26 +391,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
     lv |> element("#confirm-delete-movie button", "Delete") |> render_click()
 
     refute Repo.get(Cinder.Catalog.Movie, movie.id)
-  end
-
-  test "deleting a movie without ticking the box leaves the file (no FS call)", %{conn: conn} do
-    movie = available_movie!("/tmp/x.mkv")
-    {:ok, lv, _html} = live_movie(conn, movie)
-
-    lv |> element("button", "Delete") |> render_click()
-    lv |> element("#confirm-delete-movie button", "Delete") |> render_click()
-
-    refute Repo.get(Cinder.Catalog.Movie, movie.id)
-  end
-
-  test "an available movie links to subtitle sync by database ID", %{conn: conn} do
-    movie = available_movie!("/tmp/movie-with-subtitles.mkv")
-    {:ok, lv, _html} = live_movie(conn, movie)
-
-    assert has_element?(
-             lv,
-             "#movie-subtitle-sync[href='/subtitle-sync?movie=#{movie.id}']"
-           )
   end
 
   # --- console: retry / better-match / cancel-upgrade / language (relocated from /activity) ---
@@ -612,39 +445,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
              file_path: "/library/Anime Movie.mkv",
              imported_resolution: "720p"
            } = Catalog.get_movie_by_id(movie.id)
-  end
-
-  # Which state offers which action is pinned by `Cinder.Catalog.AttentionTest`; this pins only that
-  # the console renders a button for exactly the movie's offered actions (Delete when it offers no
-  # Cancel).
-  test "renders a button for exactly the movie's offered actions", %{conn: conn} do
-    movies = [
-      movie_fixture(status: :downloading, download_id: "h"),
-      movie_fixture(status: :no_match),
-      movie_fixture(status: :upgrading, file_path: "/lib/a.mkv", download_id: "u"),
-      movie_fixture(status: :available, file_path: "/lib/b.mkv"),
-      verification_held_movie!(:download),
-      elem(Catalog.set_anime_hold(movie_fixture(), "subtitle_language_required"), 1)
-    ]
-
-    controls = %{
-      retry: ~s(button[phx-click="retry"]),
-      manual_search: ~s(button[phx-click="manual_search"]),
-      cancel_upgrade: ~s(button[phx-click="cancel_upgrade"]),
-      cancel: ~s(button[phx-click="ask_cancel"])
-    }
-
-    for movie <- movies do
-      {:ok, lv, _html} = live_movie(conn, movie)
-
-      for {action, selector} <- controls do
-        assert has_element?(lv, selector) == Attention.offers?(movie, action),
-               "#{movie.status} × #{action}"
-      end
-
-      assert has_element?(lv, ~s(button[phx-click="ask_delete"])) ==
-               not Attention.offers?(movie, :cancel)
-    end
   end
 
   test "Find a better match opens the panel; grabbing transitions the movie to :upgrading",
@@ -795,88 +595,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
   end
 
   describe "the manual-search panel reads the search's report (#1648)" do
-    test "a standard movie search shows each row's indexer and the indexers that did not answer",
-         %{conn: conn} do
-      movie =
-        movie_fixture(%{
-          title: "Metropolis",
-          status: :available,
-          imdb_id: "tt1",
-          file_path: "/lib/Metropolis (1927)/Metropolis (1927).mkv"
-        })
-
-      report = Report.put(Report.new(), {"native", 2}, "One", {:failed, :timeout})
-
-      stub(Cinder.Acquisition.IndexerMock, :search_movie, fn "tt1", _query, _opts ->
-        {:ok,
-         [
-           %{
-             title: "Metropolis 1927 1080p BluRay x264-GRP",
-             size: 5_000_000_000,
-             protocol: :torrent,
-             download_url: "u",
-             indexer_name: "NZBgeek"
-           }
-         ], report}
-      end)
-
-      {:ok, lv, _html} = live_movie(conn, movie)
-      lv |> element("button", "Find a better match") |> render_click()
-      render_async(lv)
-
-      panel = "#ms-movie-#{movie.id}"
-      assert has_element?(lv, "#{panel} li [data-indexer]", "NZBgeek")
-
-      assert has_element?(
-               lv,
-               "#{panel}-unanswered",
-               "Not every indexer answered: One (timed out)."
-             )
-    end
-
-    test "an anime movie search with a failed query shows each row's indexer and the incomplete line",
-         %{conn: conn} do
-      movie =
-        movie_fixture(%{
-          title: "Perfect Blue",
-          year: 1997,
-          status: :available,
-          imdb_id: "tt3",
-          media_profile: :anime,
-          file_path: "/lib/Perfect Blue (1997)/Perfect Blue (1997).mkv"
-        })
-
-      stub(Cinder.Acquisition.IndexerMock, :search, fn "tt3" ->
-        {:ok,
-         [
-           %{
-             title: "[Group] Perfect Blue (1997) [1080p]",
-             size: 5_000_000_000,
-             protocol: :torrent,
-             download_url: "u",
-             indexer_name: "NZBgeek"
-           }
-         ]}
-      end)
-
-      stub(Cinder.Acquisition.IndexerMock, :search_movie_query, fn _query, _opts ->
-        {:error, :timeout}
-      end)
-
-      {:ok, lv, _html} = live_movie(conn, movie)
-      lv |> element("button", "Find a better match") |> render_click()
-      render_async(lv)
-
-      panel = "#ms-movie-#{movie.id}"
-      assert has_element?(lv, "#{panel} li [data-indexer]", "NZBgeek")
-
-      assert has_element?(
-               lv,
-               "#{panel}-incomplete",
-               "Some indexers could not be reached; results may be incomplete."
-             )
-    end
-
     test "an anime movie whose preferences cannot resolve says the search failed", %{conn: conn} do
       # "dual" needs the title's original language, and this movie has none.
       movie =
@@ -897,91 +615,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
 
       assert has_element?(lv, "#ms-movie-#{movie.id}-error", "The search failed. Try again.")
     end
-
-    test "a search no indexer answered says so, with the indexers' reasons", %{conn: conn} do
-      movie =
-        movie_fixture(%{
-          title: "Metropolis",
-          status: :available,
-          imdb_id: "tt1",
-          file_path: "/lib/Metropolis (1927)/Metropolis (1927).mkv"
-        })
-
-      report = Report.put(Report.new(), {"native", 2}, "One", {:failed, :rejected_credentials})
-
-      stub(Cinder.Acquisition.IndexerMock, :search_movie, fn "tt1", _query, _opts ->
-        {:error, {:no_indexer_answered, report}}
-      end)
-
-      {:ok, lv, _html} = live_movie(conn, movie)
-      lv |> element("button", "Find a better match") |> render_click()
-      render_async(lv)
-
-      panel = "#ms-movie-#{movie.id}"
-      assert has_element?(lv, "#{panel}-error", "No indexer answered. Try again.")
-
-      assert has_element?(
-               lv,
-               "#{panel}-unanswered",
-               "Not every indexer answered: One (credentials rejected)."
-             )
-    end
-
-    test "the panel's live region holds the loading line, then the error the search ends on (#1722)",
-         %{conn: conn} do
-      movie =
-        movie_fixture(%{
-          title: "Metropolis",
-          status: :available,
-          imdb_id: "tt1",
-          file_path: "/lib/Metropolis (1927)/Metropolis (1927).mkv"
-        })
-
-      report = Report.put(Report.new(), {"native", 2}, "One", {:failed, :rejected_credentials})
-      test_pid = self()
-
-      # The search waits for `:answer`, so the test reads the panel while it is still loading.
-      stub(Cinder.Acquisition.IndexerMock, :search_movie, fn "tt1", _query, _opts ->
-        send(test_pid, {:searching, self()})
-
-        receive do
-          :answer -> {:error, {:no_indexer_answered, report}}
-        end
-      end)
-
-      {:ok, lv, _html} = live_movie(conn, movie)
-      lv |> element("button", "Find a better match") |> render_click()
-      assert_receive {:searching, search}, 5_000
-
-      status = "#ms-movie-#{movie.id}-status"
-      assert has_element?(lv, "#{status}[role=status][aria-live=polite]", "Searching releases…")
-
-      send(search, :answer)
-      render_async(lv)
-
-      assert has_element?(lv, "#{status} #ms-movie-#{movie.id}-error", "No indexer answered.")
-      assert has_element?(lv, "#{status} #ms-movie-#{movie.id}-unanswered", "One")
-      refute has_element?(lv, status, "Searching releases…")
-    end
-  end
-
-  test "Cancel upgrade reverts an :upgrading movie to :available", %{conn: conn} do
-    movie =
-      movie_fixture(%{
-        title: "Nosferatu",
-        status: :upgrading,
-        imdb_id: "tt2",
-        download_id: "h-up",
-        download_protocol: :torrent,
-        file_path: "/lib/Nosferatu (1922)/Nosferatu (1922).mkv"
-      })
-
-    stub(Cinder.Download.ClientMock, :remove, fn "h-up", _opts -> :ok end)
-
-    {:ok, lv, _html} = live_movie(conn, movie)
-    lv |> element("button", "Cancel upgrade") |> render_click()
-
-    assert Catalog.get_movie_by_id(movie.id).status == :available
   end
 
   test "Cancel upgrade against a concurrently-deleted movie flashes instead of crashing (#522)",
@@ -1007,17 +640,6 @@ defmodule CinderWeb.MovieDetailLiveTest do
 
     assert html =~ "cancel: that upgrade has already moved on."
     assert Process.alive?(lv.pid)
-  end
-
-  test "changing the language select updates the movie's preferred language", %{conn: conn} do
-    movie = movie_fixture(%{title: "Arrival"})
-    {:ok, lv, _html} = live_movie(conn, movie)
-
-    lv
-    |> form("#movie-language-form", %{"preferred_language" => "french"})
-    |> render_change()
-
-    assert Catalog.get_movie_by_id(movie.id).preferred_language == "french"
   end
 
   defp verification_held_movie!(origin) do

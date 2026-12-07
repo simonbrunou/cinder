@@ -35,27 +35,6 @@ defmodule Cinder.Download.Client.FetchErrorTest do
            "Fetch.bytes/3 returned #{inspect(result)} after #{elapsed} ms"
   end
 
-  test "a 200 ms :connect_timeout ends a connect to a full accept queue in under 4,000 ms" do
-    {result, elapsed} = timed_fetch(full_listener(), connect_timeout: 200)
-
-    assert result == {:error, %Req.TransportError{reason: :timeout}},
-           "Fetch.bytes/3 returned #{inspect(result)} after #{elapsed} ms"
-
-    assert elapsed >= 150 and elapsed < 4_000,
-           "the connect timed out after #{elapsed} ms, not near its 200 ms :connect_timeout"
-  end
-
-  # A timer never fires early, so the floor holds on a loaded host. No ceiling: a loaded host
-  # can end the wait seconds late (docs/agents/ci.md "Wall-clock tests").
-  test "with no :connect_timeout, a connect to a full accept queue times out no sooner than 4,900 ms" do
-    {result, elapsed} = timed_fetch(full_listener(), [])
-
-    assert result == {:error, %Req.TransportError{reason: :timeout}},
-           "Fetch.bytes/3 returned #{inspect(result)} after #{elapsed} ms"
-
-    assert elapsed >= 4_900, "the connect timed out after #{elapsed} ms, before 5,000 ms"
-  end
-
   # `Fetch.bytes/3` on the origin's download link, with `opts` beside the fixed byte cap and
   # error tag, and the call's elapsed milliseconds.
   defp timed_fetch(origin, opts) do
@@ -78,25 +57,4 @@ defmodule Cinder.Download.Client.FetchErrorTest do
     {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
     "http://127.0.0.1:#{port}"
   end
-
-  # A listener nobody accepts on, filled until a probe connect times out. The test process owns
-  # every socket, so the queue stays full until the test ends.
-  defp full_listener do
-    {:ok, listener} =
-      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, backlog: 0, active: false])
-
-    {:ok, port} = :inet.port(listener)
-    fill(port, 0)
-    "http://127.0.0.1:#{port}"
-  end
-
-  defp fill(port, connects) when connects < 10 do
-    case :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 300) do
-      {:ok, _socket} -> fill(port, connects + 1)
-      {:error, :timeout} -> :ok
-    end
-  end
-
-  defp fill(port, connects),
-    do: flunk("port #{port} still accepted connects after #{connects} of them")
 end

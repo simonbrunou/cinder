@@ -91,7 +91,7 @@ defmodule Cinder.TestPartitions do
   @halt_status 3
 
   # The repo-wide fences of docs/agents/testing.md "The fence run". They run alone before the
-  # partitions start, so a red fence, such as a doc line over 100 characters, stops the run in
+  # partitions start, so a red fence, such as a `lib/` file over its line cap, stops the run in
   # seconds instead of after the slowest partition (#1416, #1466). The partitions run them again.
   @fence_paths ["test/code_health_test.exs", "test/code_health"]
 

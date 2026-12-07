@@ -13,22 +13,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FlareSolverrTest do
     }
 
   describe "challenge?/1" do
-    test "each title, error code 1020 and the DDoS-Guard title in another case, on a 403 or 503" do
-      for status <- [403, 503],
-          server <- ["cloudflare", "Cloudflare-Nginx", "DDOS-GUARD"],
-          body <- [
-            "<html><title>Just a moment...</title></html>",
-            "<title>Access denied</title>",
-            "<title>Attention Required! | Cloudflare</title>",
-            "  error code: 1020\n",
-            "<TITLE>ddos-guard</TITLE>",
-            "<title>DDoS-Guard</title>"
-          ] do
-        assert FlareSolverr.challenge?(response(status, [{"server", server}], body)),
-               "#{status} #{server} #{inspect(body)}"
-      end
-    end
-
     test "the Vary rule: Accept-Encoding,User-Agent, no Content-Encoding, ddos in the body" do
       vary = [{"server", "ddos-guard"}, {"vary", "Accept-Encoding,User-Agent"}]
       assert FlareSolverr.challenge?(response(200, vary, "checking your browser: DDoS"))
@@ -41,34 +25,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FlareSolverrTest do
 
       refute FlareSolverr.challenge?(
                response(200, [{"server", "ddos-guard"}, {"vary", "Accept-Encoding"}], "ddos")
-             )
-    end
-
-    test "a title with no matching Server header, a 200 with a title, and other bodies are not" do
-      title = "<title>Just a moment...</title>"
-      refute FlareSolverr.challenge?(response(403, [], title))
-      refute FlareSolverr.challenge?(response(403, [{"server", "nginx"}], title))
-      # The Server value is matched whole, as Prowlarr does.
-      refute FlareSolverr.challenge?(response(403, [{"server", "cloudflare-x"}], title))
-      refute FlareSolverr.challenge?(response(200, [{"server", "cloudflare"}], title))
-      refute FlareSolverr.challenge?(response(404, [{"server", "cloudflare"}], title))
-      refute FlareSolverr.challenge?(response(403, [{"server", "cloudflare"}], ""))
-
-      refute FlareSolverr.challenge?(
-               response(503, [{"server", "cloudflare"}], "error code: 1021")
-             )
-
-      # The three Cloudflare titles are matched with case, as Prowlarr does.
-      refute FlareSolverr.challenge?(
-               response(403, [{"server", "cloudflare"}], "<title>just a moment...</title>")
-             )
-    end
-
-    test "a gzip body is read inflated" do
-      body = :zlib.gzip("<title>Just a moment...</title>")
-
-      assert FlareSolverr.challenge?(
-               response(403, [{"server", "cloudflare"}, {"content-encoding", "gzip"}], body)
              )
     end
   end

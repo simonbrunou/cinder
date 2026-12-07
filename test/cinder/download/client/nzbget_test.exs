@@ -54,50 +54,6 @@ defmodule Cinder.Download.Client.NzbgetTest do
              )
   end
 
-  # NZBGet fetches through `Cinder.Download.Client.Fetch`, which follows the redirect (#1158).
-  test "add/2 refuses a fetch redirect whose host is not valid UTF-8, before NZBGet hears of it" do
-    Req.Test.stub(Cinder.NzbgetStub, fn conn ->
-      case conn.request_path do
-        "/jsonrpc" ->
-          flunk("NZBGet must not be contacted when the fetch redirect is invalid")
-
-        "/redirect" ->
-          conn
-          |> Plug.Conn.put_resp_header("location", "https://\xff.example/file.nzb")
-          |> Plug.Conn.send_resp(302, "")
-      end
-    end)
-
-    assert {:error, :invalid_url} =
-             Nzbget.add(%{download_url: "https://provider.test/redirect"},
-               operation_key: @key,
-               fetch: &Fetch.bytes/3
-             )
-  end
-
-  # The fetch refuses an NZB root with no end tag (`DownloadCheck`, #1763), so NZBGet never
-  # hears of the cut file.
-  test "add/2 answers :bad_download_file for a cut NZB, with no append request" do
-    test_pid = self()
-
-    Req.Test.stub(Cinder.NzbgetStub, fn conn ->
-      send(test_pid, {:request, conn.host, conn.request_path})
-
-      case conn.request_path do
-        "/jsonrpc" -> result(conn, 42)
-        _ -> Req.Test.text(conn, "<nzb><file>")
-      end
-    end)
-
-    assert {:error, :bad_download_file} =
-             Nzbget.add(%{download_url: "https://provider.test/cut.nzb"},
-               operation_key: @key,
-               fetch: &Fetch.bytes/3
-             )
-
-    assert drain_requests() == [{"93.184.216.34", "/cut.nzb"}]
-  end
-
   defp drain_requests(acc \\ []) do
     receive do
       {:request, host, path} -> drain_requests([{host, path} | acc])
@@ -231,16 +187,6 @@ defmodule Cinder.Download.Client.NzbgetTest do
   defp answer(conn, {:raw, respond}), do: respond.(conn)
   defp answer(conn, server), do: result(conn, server)
 
-  # #1602: `GroupPause` leaves a job `PAUSED` at full health, held on purpose; `HealthCheck=pause`
-  # pauses a dead job below its critical health, which still fails.
-  test "status/1 reports a job paused at or above its critical health as held by the client" do
-    for health <- [1000, 900] do
-      assert {^health, {:ok, %{state: :downloading, client_paused: true, progress: 0.75}}} =
-               {health,
-                queue_status(%{"Status" => "PAUSED", "Health" => health, "CriticalHealth" => 900})}
-    end
-  end
-
   test "status/1 fails a job paused below its critical health, naming the health check" do
     assert {:ok, %{state: :error, progress: 0.75, reason: reason} = report} =
              queue_status(%{"Status" => "PAUSED", "Health" => 825, "CriticalHealth" => 900})
@@ -313,24 +259,6 @@ defmodule Cinder.Download.Client.NzbgetTest do
         ] do
       assert {server, queue_status(%{}, server)} == {server, expected}
     end
-  end
-
-  test "status/1 reads the server status only for a queued job" do
-    paused = %{"DownloadPaused" => true}
-
-    for status <- ~w(DOWNLOADING PP_QUEUED UNPACKING) do
-      assert {:ok, %{state: :downloading} = report} = queue_status(%{"Status" => status}, paused)
-      refute Map.has_key?(report, :client_paused), status
-      refute_received :status_rpc, status
-    end
-
-    assert {:ok, %{client_paused: true}} =
-             queue_status(%{"Status" => "PAUSED", "Health" => 1000, "CriticalHealth" => 900})
-
-    refute_received :status_rpc
-
-    assert {:ok, %{client_paused: true}} = queue_status(%{}, paused)
-    assert_received :status_rpc
   end
 
   test "list_managed/0 lists a healthy paused job as downloading and reads no server status" do

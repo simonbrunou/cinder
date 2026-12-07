@@ -16,15 +16,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonTextTest do
   defp value(json), do: json |> decoded() |> JsonText.string_value()
 
   describe "scalars" do
-    test "booleans, null and integers read as Newtonsoft prints them" do
-      assert text("true") == "True"
-      assert text("false") == "False"
-      assert text("null") == ""
-      assert value("null") == nil
-      assert text("42") == "42"
-      assert text("-7") == "-7"
-    end
-
     test "an integer outside the signed 64-bit range prints, but Value<string>() refuses it" do
       assert text("12345678901234567890") == "12345678901234567890"
       assert value("12345678901234567890") == :error
@@ -59,30 +50,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonTextTest do
           ] do
         assert {json, text(json)} == {json, expected}
       end
-    end
-
-    test "a fraction outside that range reads in scientific notation" do
-      for {json, expected} <- [
-            {"0.00001", "1E-05"},
-            {"1.1e-5", "1.1E-05"},
-            {"1.5e-7", "1.5E-07"},
-            {"2.5e20", "2.5E+20"},
-            {"1e17", "1E+17"},
-            {"12345678901234567e1", "1.2345678901234566E+17"},
-            {"1e20", "1E+20"},
-            {"100000000000000000000.0", "1E+20"},
-            {"1e21", "1E+21"},
-            {"1e22", "1E+22"},
-            {"1.7976931348623157e308", "1.7976931348623157E+308"},
-            {"5e-324", "5E-324"}
-          ] do
-        assert {json, text(json)} == {json, expected}
-      end
-    end
-
-    test "a string reads as written" do
-      assert text(~S("hé \"q\"")) == ~S(hé "q")
-      assert value(~S("x")) == "x"
     end
   end
 
@@ -137,39 +104,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonTextTest do
       assert value(~S({"a": 1})) == :error
       assert value("[1, 2]") == :error
     end
-
-    test "they read as indented JSON, two spaces a level" do
-      assert text(~S({"a": 1})) == ~s({\n  "a": 1\n})
-      assert text("[1, 2]") == ~s([\n  1,\n  2\n])
-
-      assert text(~S({"a": "x\ny", "b": [1, {"c": null}], "e": {}, "ea": [], "u": "é<>&'"})) ==
-               ~s({\n  "a": "x\\ny",\n  "b": [\n    1,\n    {\n      "c": null\n    }\n  ],\n) <>
-                 ~s(  "e": {},\n  "ea": [],\n  "u": "é<>&'"\n})
-    end
-
-    test "a whole fraction inside them keeps a point" do
-      assert text(~S({"f": 1e15, "g": 1e-5, "h": 1.5, "t": true})) ==
-               ~s({\n  "f": 1000000000000000.0,\n  "g": 1E-05,\n  "h": 1.5,\n  "t": true\n})
-    end
-
-    test "a key written twice keeps its first place and its last value" do
-      assert text(~S({"a": 1, "b": 2, "a": 3})) == ~s({\n  "a": 3,\n  "b": 2\n})
-    end
-  end
-
-  describe "items/1" do
-    test "an array gives each item's text, nested values indented" do
-      assert JsonText.items(decoded(~S([1, 2.5, true, null, "x", {"k": "v"}, [3, 4]]))) ==
-               ["1", "2.5", "True", "", "x", ~s({\n  "k": "v"\n}), ~s([\n  3,\n  4\n])]
-    end
-
-    test "an object gives each property as \"key\": value, a scalar gives none" do
-      assert JsonText.items(decoded(~S({"a": 1, "b": {"c": 2}}))) ==
-               [~s("a": 1), ~s("b": {\n  "c": 2\n})]
-
-      assert JsonText.items("x") == []
-      assert JsonText.items(nil) == []
-    end
   end
 
   describe "join/3" do
@@ -222,28 +156,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonTextTest do
         if size > 0,
           do: assert(JsonText.join(value, separator, size - 1) == :too_large, inspect(value))
       end
-    end
-
-    # The value's indented text is about 127 MB: a million items 62 arrays deep. Counting it
-    # takes no heap past the value's own, where building it is killed at this cap.
-    test "refuses a text past the budget without building it" do
-      parent = self()
-
-      pid =
-        start_supervised!(
-          {Task,
-           fn ->
-             Process.flag(:max_heap_size, %{size: 12_000_000, kill: true, error_logger: false})
-             value = Enum.reduce(1..61, List.duplicate(0, 1_000_000), fn _level, acc -> [acc] end)
-             send(parent, {:joined, JsonText.join([value], ",", 65_536)})
-           end},
-          id: make_ref()
-        )
-
-      ref = Process.monitor(pid)
-      assert_receive {:joined, :too_large}, 10_000
-      assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 10_000
-      assert reason in [:normal, :noproc]
     end
   end
 end

@@ -22,11 +22,8 @@ defmodule Cinder.CodeHealthCase do
   Each failure passed on `mix test.unchecked --failed` right after. 300 s is above the slowest
   whole fence run seen, CI run 7357's 268.5 s, and is the limit #2081 gave the row-cap test.
 
-  The template's name ends in `Case`: `Cinder.CodeHealth.CompilerOptionsTest` reads a module's
-  `async:` option from each `use` of a module whose name ends so. The template checks out no
-  database, so `Cinder.DataCase.setup_sandbox/1`'s refusal of an async test tagged above 60 s
-  does not apply. `Cinder.CodeHealth.CodeHealthCaseTest` fails on a fence module that does not
-  use this template.
+  The template checks out no database, so `Cinder.DataCase.setup_sandbox/1`'s refusal of an async
+  test tagged above 60 s does not apply.
   """
 
   use ExUnit.CaseTemplate

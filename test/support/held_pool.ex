@@ -50,25 +50,6 @@ defmodule Cinder.Test.HeldPool do
     name
   end
 
-  @doc """
-  A clock for `config :cinder, Cinder.Acquisition.IndexerSource.Native` that answers `now`. When
-  the process that reads it has a `:hold_repo` message in its mailbox, the read first takes that
-  message and switches the process to `held`, so a test can switch the one process it sends
-  `:hold_repo` to at that process's next clock read.
-  """
-  @spec switching_clock(atom(), DateTime.t()) :: (-> DateTime.t())
-  def switching_clock(held, now) do
-    fn ->
-      receive do
-        :hold_repo -> Cinder.Repo.put_dynamic_repo(held)
-      after
-        0 -> :ok
-      end
-
-      now
-    end
-  end
-
   # A process that checks the pool's one connection out and keeps it until the test ends.
   defp hold(name) do
     test = self()

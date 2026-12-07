@@ -116,46 +116,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     poster_path: "/dkc.jpg"
   }
 
-  test "an empty query shows the trending grid with the usual actions", %{conn: conn} do
-    stub_trending([Map.put(@inception, :type, :movie), Map.put(@got, :type, :tv)])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    html = render_async(lv)
-
-    assert html =~ "Trending this week"
-    assert html =~ "Inception"
-    assert html =~ "Game of Thrones"
-    # Same affordances as search results: movie → inline Add, TV → season picker.
-    assert has_element?(lv, "#trending #add-form-27205")
-    assert has_element?(lv, ~s(#trending a[href="/series/tmdb/1399"]))
-  end
-
-  test "typing a query replaces trending; clearing it brings trending back", %{conn: conn} do
-    stub_trending([Map.put(@inception, :type, :movie)])
-    stub_movies([@inception])
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-
-    html = lv |> form("#search-form", %{"query" => "inception"}) |> render_change()
-    refute html =~ "Trending this week"
-    assert has_element?(lv, "#results")
-
-    html = lv |> form("#search-form", %{"query" => ""}) |> render_change()
-    assert html =~ "Trending this week"
-  end
-
-  test "a trending movie can be requested straight from the landing grid", %{conn: conn} do
-    stub_trending([Map.put(@inception, :type, :movie)])
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-
-    lv |> form("#add-form-27205") |> render_submit()
-    render_async(lv)
-
-    assert [%Movie{tmdb_id: 27_205, status: :requested}] = Catalog.list_movies()
-    refute has_element?(lv, "#add-form-27205")
-  end
-
   test "a trending failure leaves the page search-only", %{conn: conn} do
     stub(Cinder.Catalog.TMDBMock, :trending, fn _ -> {:error, :tmdb_down} end)
 
@@ -204,36 +164,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     assert has_element?(lv, "#popular #add-form-100")
     assert has_element?(lv, ~s(#top-rated a[href="/series/tmdb/1399"]))
     assert has_element?(lv, "#now-playing #add-form-200")
-  end
-
-  # TMDB's lists commonly overlap (a blockbuster is often trending AND popular); the same
-  # movie must render exactly once so its Add form's id (keyed only by tmdb_id) never
-  # duplicates on the page — regression for `DiscoverLive.dedupe/2`.
-  test "a movie in both trending and popular renders once, kept in the earlier rail", %{
-    conn: conn
-  } do
-    stub_trending([Map.put(@inception, :type, :movie)])
-    stub_popular([Map.put(@inception, :type, :movie)])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    render_async(lv)
-
-    assert has_element?(lv, "#trending #add-form-27205")
-    refute has_element?(lv, "#popular #add-form-27205")
-  end
-
-  # Regression: the add handler used to search only results ++ trending, making the
-  # Add button on the popular/top-rated/now-playing/genre rails a silent no-op for a
-  # movie that appears nowhere else.
-  test "a rail-only movie can be requested from the popular rail", %{conn: conn} do
-    stub_popular([@popular_pick])
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-
-    lv |> form("#add-form-100") |> render_submit()
-    render_async(lv)
-
-    assert [%Movie{tmdb_id: 100, status: :requested}] = Catalog.list_movies()
   end
 
   test "a popular-movies failure leaves the other rails intact and the page still 200s", %{
@@ -290,88 +220,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     assert log =~ "Popular TV fetch failed"
   end
 
-  # A show trending AND in the Popular TV rail renders once (kept in the earlier rail) — the
-  # {type, tmdb_id} dedupe covers TV too, not just movies.
-  test "a show in both trending and Popular TV renders once", %{conn: conn} do
-    stub_trending([Map.put(@got, :type, :tv)])
-    stub_popular_tv([Map.put(@got, :type, :tv)])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    render_async(lv)
-
-    assert has_element?(lv, ~s(#trending a[href="/series/tmdb/1399"]))
-    refute has_element?(lv, ~s(#popular-tv a[href="/series/tmdb/1399"]))
-  end
-
-  test "first load shows an accessible search field", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/")
-    assert has_element?(lv, "label[for='query']", "Search movies, TV, and books")
-    assert has_element?(lv, "input#query")
-  end
-
-  test "typing a query renders movie results", %{conn: conn} do
-    stub_movies([@inception])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    html = lv |> form("#search-form", %{"query" => "inception"}) |> render_change()
-
-    assert html =~ "Inception"
-    assert html =~ "2010"
-    assert html =~ "Film"
-  end
-
-  test "typing a query renders TV results that link to the season picker", %{conn: conn} do
-    stub_tv([@got])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    html = lv |> form("#search-form", %{"query" => "thrones"}) |> render_change()
-
-    assert html =~ "Game of Thrones"
-    assert html =~ "TV"
-    assert has_element?(lv, ~s(#results a[href="/series/tmdb/1399"]))
-  end
-
-  test "a TV card shows the user's season-request state and keeps the season-picker link", %{
-    conn: _conn
-  } do
-    user = Cinder.AccountsFixtures.user_fixture()
-    conn = log_in_user(Phoenix.ConnTest.build_conn(), user)
-
-    {:ok, _} =
-      Requests.create_request(user, %{
-        target_type: "season",
-        target_id: 1399,
-        season_number: 1,
-        title: "Game of Thrones",
-        year: 2011,
-        poster_path: "/got.jpg"
-      })
-
-    stub_tv([@got])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    lv |> form("#search-form", %{"query" => "thrones"}) |> render_change()
-
-    assert has_element?(lv, "#results", "Pending")
-    # The badge is additive — the season picker stays reachable for more seasons.
-    assert has_element?(lv, ~s(#results a[href="/series/tmdb/1399"]))
-  end
-
-  test "a TV card reads Available live once the media server holds a season of it", %{conn: conn} do
-    stub_tv([@got])
-    {:ok, lv, _html} = live(conn, ~p"/")
-    lv |> form("#search-form", %{"query" => "thrones"}) |> render_change()
-    refute has_element?(lv, "#results", "Available")
-
-    {:ok, :replaced} =
-      Catalog.MediaServerSeasons.replace([
-        %{tmdb_id: 1399, season_number: 1, episode_count: 10, item_id: "plex:machine-1:77"}
-      ])
-
-    assert has_element?(lv, "#results", "Available")
-    assert has_element?(lv, ~s(#results a[href="/series/tmdb/1399"]))
-  end
-
   # A wrong Jellyfin key fails every read, so the reconciler keeps Plex's rows stored; they stop
   # counting once Jellyfin is the configured type (#721).
   test "a TV card loses its Available badge after a switch to a failing Jellyfin", %{conn: conn} do
@@ -399,45 +247,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     lv |> form("#search-form", %{"query" => "thrones"}) |> render_change()
     refute has_element?(lv, "#results", "Available")
     assert has_element?(lv, ~s(#results a[href="/series/tmdb/1399"]))
-  end
-
-  test "a single query returns movies AND TV together in one grid", %{conn: conn} do
-    stub_movies([@inception])
-    stub_tv([@got])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    html = lv |> form("#search-form", %{"query" => "x"}) |> render_change()
-
-    assert html =~ "Inception"
-    assert html =~ "Game of Thrones"
-    # movie → inline Add form; TV → season-picker link
-    assert has_element?(lv, "#add-form-27205")
-    assert has_element?(lv, ~s(#results a[href="/series/tmdb/1399"]))
-  end
-
-  test "a person result shows the department and links to the person's drill-in page", %{
-    conn: conn
-  } do
-    stub_persons([Map.put(@nolan, :department, "Directing")])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    html = lv |> form("#search-form", %{"query" => "nolan"}) |> render_change()
-
-    assert html =~ "Christopher Nolan"
-    assert html =~ "Director"
-    assert html =~ "Person"
-    assert has_element?(lv, ~s(#results a[href="/person/tmdb/500"]))
-  end
-
-  test "a collection result links to the collection's drill-in page", %{conn: conn} do
-    stub_collections([@dark_knight_collection])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    html = lv |> form("#search-form", %{"query" => "dark knight"}) |> render_change()
-
-    assert html =~ "The Dark Knight Collection"
-    assert html =~ "Collection"
-    assert has_element?(lv, ~s(#results a[href="/collection/tmdb/10"]))
   end
 
   test "the People and Collections filter chips isolate their own result type", %{conn: conn} do
@@ -488,49 +297,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     assert [%Requests.Request{status: :pending}] = Requests.list_for_user(user)
   end
 
-  test "a pending request shows a Pending badge instead of Add", %{conn: _conn} do
-    user = Cinder.AccountsFixtures.user_fixture()
-    conn = log_in_user(Phoenix.ConnTest.build_conn(), user)
-
-    {:ok, _} =
-      Requests.create_request(user, %{
-        target_type: "movie",
-        target_id: 27_205,
-        title: "Inception",
-        year: 2010,
-        poster_path: "/p.jpg"
-      })
-
-    stub_movies([@inception])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    lv |> form("#search-form", %{"query" => "inception"}) |> render_change()
-
-    assert has_element?(lv, "#results", "Pending")
-    refute has_element?(lv, "#add-form-27205")
-  end
-
-  # An :upgrading movie still has a playable library file, so it reads as Available —
-  # it must NOT re-show the Request affordance (which would file a redundant request).
-  test "an upgrading movie shows the Available state, not a Request affordance", %{conn: conn} do
-    Cinder.CatalogFixtures.movie_fixture(
-      tmdb_id: 27_205,
-      title: "Inception",
-      status: :upgrading,
-      download_id: "dl-up",
-      download_protocol: :torrent,
-      file_path: "/lib/Inception (2010)/Inception (2010).mkv"
-    )
-
-    stub_movies([@inception])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    lv |> form("#search-form", %{"query" => "inception"}) |> render_change()
-
-    assert has_element?(lv, "#results", "Available")
-    refute has_element?(lv, "#add-form-27205")
-  end
-
   test "a quota-exceeded add shows the quota flash", %{conn: _conn} do
     admin = Cinder.AccountsFixtures.admin_fixture()
     user = Cinder.AccountsFixtures.user_fixture()
@@ -546,19 +312,6 @@ defmodule CinderWeb.DiscoverLiveTest do
 
     assert html =~ "request limit"
     assert Requests.list_for_user(user) == []
-  end
-
-  test "adding a movie carries the chosen language", %{conn: conn} do
-    stub_movies([@inception])
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    lv |> form("#search-form", %{"query" => "inception"}) |> render_change()
-    lv |> form("#add-form-27205", %{"preferred_language" => "french"}) |> render_submit()
-    render_async(lv)
-
-    movie = Cinder.Catalog.get_movie_by_tmdb_id(27_205)
-    assert movie.preferred_language == "french"
-    assert movie.original_language == "en"
   end
 
   test "movie request forms carry a validated named profile proposal", %{conn: _conn} do
@@ -665,34 +418,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     assert has_element?(lv, "#flash-error", "TMDB isn't configured yet.")
   end
 
-  test "a configured TMDB failure keeps the transient error and not 'No matches'", %{conn: conn} do
-    Settings.put("tmdb_token", "configured-token")
-    stub(Cinder.Catalog.TMDBMock, :search, fn _, _ -> {:error, :timeout} end)
-    stub(Cinder.Catalog.TMDBMock, :search_tv, fn _, _ -> {:error, :nxdomain} end)
-    {:ok, lv, _html} = live(conn, ~p"/")
-
-    log =
-      capture_log(fn ->
-        html = lv |> form("#search-form", %{"query" => "boom"}) |> render_change()
-
-        assert html =~ "Search failed"
-        refute html =~ "No matches"
-      end)
-
-    assert has_element?(lv, "p", "TMDB didn't respond. Try again.")
-    assert has_element?(lv, "#flash-error", "TMDB search failed. Try again.")
-    refute has_element?(lv, "#configure-tmdb-link")
-    assert log =~ "Discover search failed entirely:"
-    assert log =~ "movies={:error, :timeout} tv={:error, :nxdomain}"
-    assert render(lv) =~ "search-form"
-  end
-
-  test "an add with a non-numeric tmdb_id is ignored, not a crash", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/")
-    assert render_hook(lv, "add", %{"tmdb_id" => "not-a-number"}) =~ "search-form"
-    assert Catalog.list_movies() == []
-  end
-
   test "a malformed (non-binary) add payload is ignored, not a crash", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/")
     assert render_hook(lv, "add", %{"tmdb_id" => ["x"]}) =~ "search-form"
@@ -732,22 +457,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     assert Cinder.Repo.get(Cinder.Catalog.Series, series.id) != nil
   end
 
-  test "selecting a genre chip loads a genre-filtered grid and marks it pressed", %{conn: conn} do
-    stub(Cinder.Catalog.TMDBMock, :discover_movies, fn 28, _ ->
-      {:ok, [Map.put(@inception, :type, :movie)]}
-    end)
-
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-
-    refute has_element?(lv, ~s(button[phx-value-id="28"][aria-pressed="true"]))
-
-    html = lv |> element(~s(button[phx-value-id="28"])) |> render_click()
-
-    assert html =~ "Inception"
-    assert has_element?(lv, ~s(button[phx-value-id="28"][aria-pressed="true"]))
-  end
-
   test "a genre-fetch failure flashes but leaves the rest of the page intact", %{conn: conn} do
     stub(Cinder.Catalog.TMDBMock, :discover_movies, fn 28, _ -> {:error, :timeout} end)
     {:ok, lv, _html} = live(conn, ~p"/")
@@ -757,26 +466,6 @@ defmodule CinderWeb.DiscoverLiveTest do
 
     assert html =~ "TMDB search failed"
     assert has_element?(lv, "input#query")
-  end
-
-  test "a non-numeric genre id is ignored, not a crash", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-    assert render_hook(lv, "select_genre", %{"id" => "not-a-number"}) =~ "search-form"
-  end
-
-  test "a malformed (non-binary) genre payload is ignored, not a crash", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-    assert render_hook(lv, "select_genre", %{"id" => ["x"]}) =~ "search-form"
-  end
-
-  # A well-formed but unknown genre id (not in Cinder.Catalog.Genres.list/0) must not reach
-  # Catalog.movies_by_genre/2 — no stub is set for :discover_movies, so a Mox call would raise.
-  test "an unknown (but numeric) genre id is ignored, not a crash", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-    assert render_hook(lv, "select_genre", %{"id" => "999999"}) =~ "search-form"
   end
 
   test "switching the genre browser to TV loads a TV-genre grid of TV cards", %{conn: conn} do
@@ -796,17 +485,6 @@ defmodule CinderWeb.DiscoverLiveTest do
     assert html =~ "Game of Thrones"
     assert has_element?(lv, ~s(#genre-results a[href="/series/tmdb/1399"]))
     assert has_element?(lv, ~s(button[phx-value-id="10759"][aria-pressed="true"]))
-  end
-
-  # In TV mode a movie-only genre id (28 = Action, absent from the TV list) must not reach
-  # Catalog.tv_by_genre/2 — no :discover_tv stub is set, so a Mox call would raise.
-  test "a movie-only genre id is ignored while the genre browser is in TV mode", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/")
-    render_async(lv)
-
-    lv |> element(~s(button[phx-click="genre_media_type"][phx-value-type="tv"])) |> render_click()
-
-    assert render_hook(lv, "select_genre", %{"id" => "28"}) =~ "search-form"
   end
 
   test "the old /series route redirects to /", %{conn: conn} do

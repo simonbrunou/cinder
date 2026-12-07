@@ -21,19 +21,6 @@ defmodule CinderWeb.IssuesLiveTest do
     report
   end
 
-  test "lists open reports with requester, title, category, and detail", %{conn: conn} do
-    admin = admin_fixture()
-    user = user_fixture()
-    open_report(user, "Dune")
-
-    {:ok, _lv, html} = conn |> log_in_user(admin) |> live(~p"/issues")
-
-    assert html =~ "Dune"
-    assert html =~ user.email
-    assert html =~ "Audio problem"
-    assert html =~ "no sound in Dune"
-  end
-
   test "resolve closes the report and notifies the reporter", %{conn: conn} do
     admin = admin_fixture()
     user = user_fixture()

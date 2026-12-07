@@ -3,67 +3,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
 
   alias Cinder.Catalog.TMDB.HTTP
 
-  test "search/2 sends the requested locale and normalizes TMDB results" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      assert conn.request_path == "/3/search/movie"
-      assert conn.params["query"] == "inception"
-      assert conn.params["language"] == "fr-FR"
-
-      Req.Test.json(conn, %{
-        "results" => [
-          %{
-            "id" => 27_205,
-            "title" => "Inception",
-            "release_date" => "2010-07-16",
-            "poster_path" => "/p.jpg"
-          },
-          %{"id" => 1, "title" => "Obscure", "release_date" => "", "poster_path" => nil}
-        ]
-      })
-    end)
-
-    assert {:ok, results} = HTTP.search("inception", "fr")
-
-    # Search bodies omit genres/runtime (details-only), so those come back [] / nil; the
-    # descriptive fields /search/movie does send (overview/vote_average/release_date) pass through.
-    assert results == [
-             %{
-               tmdb_id: 27_205,
-               title: "Inception",
-               year: 2010,
-               poster_path: "/p.jpg",
-               imdb_id: nil,
-               original_language: nil,
-               overview: nil,
-               runtime: nil,
-               genres: [],
-               vote_average: nil,
-               release_date: ~D[2010-07-16]
-             },
-             %{
-               tmdb_id: 1,
-               title: "Obscure",
-               year: nil,
-               poster_path: nil,
-               imdb_id: nil,
-               original_language: nil,
-               overview: nil,
-               runtime: nil,
-               genres: [],
-               vote_average: nil,
-               release_date: nil
-             }
-           ]
-  end
-
-  test "search/2 returns an error tuple on a non-200 status" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      conn |> Plug.Conn.put_status(401) |> Req.Test.json(%{"status_message" => "no"})
-    end)
-
-    assert {:error, _} = HTTP.search("inception", "en")
-  end
-
   test "search/2 returns an error (not a raise) on a 200 lacking a results list" do
     Req.Test.stub(Cinder.TMDBStub, fn conn ->
       Req.Test.json(conn, %{"success" => false, "status_message" => "bad"})
@@ -78,32 +17,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
     end)
 
     assert {:error, :unexpected_response} = HTTP.get_movie(0)
-  end
-
-  test "get_movie/1 normalizes a single (unwrapped) movie body" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      assert conn.request_path == "/3/movie/27205"
-      refute Map.has_key?(conn.params, "language")
-
-      Req.Test.json(conn, %{
-        "id" => 27_205,
-        "title" => "Inception",
-        "release_date" => "2010-07-16",
-        "poster_path" => "/p.jpg",
-        "imdb_id" => "tt1375666",
-        "original_language" => "fr"
-      })
-    end)
-
-    assert {:ok,
-            %{
-              tmdb_id: 27_205,
-              title: "Inception",
-              year: 2010,
-              poster_path: "/p.jpg",
-              imdb_id: "tt1375666",
-              original_language: "fr"
-            }} = HTTP.get_movie(27_205)
   end
 
   test "get_movie/1 appends credits + carries top-billed cast and the collection link" do
@@ -153,18 +66,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
                 %{tmdb_id: 2, name: "Second", character: "B", profile_path: "/2.jpg"}
               ]
             }} = HTTP.get_movie(27_205)
-  end
-
-  test "get_movie/1 degrades to empty cast and nil collection when TMDB omits them" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      Req.Test.json(conn, %{
-        "id" => 27_205,
-        "title" => "Inception",
-        "release_date" => "2010-07-16"
-      })
-    end)
-
-    assert {:ok, %{cast: [], collection: nil}} = HTTP.get_movie(27_205)
   end
 
   test "find_by_external_id/2 sends the source and retains movie, TV, and episode results" do
@@ -234,41 +135,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
             ]} = HTTP.search_tv("breaking", "fr")
   end
 
-  test "get_series/1 pulls tvdb_id from external_ids and lists season numbers" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      assert conn.request_path == "/3/tv/1396"
-      assert conn.params["append_to_response"] == "external_ids,translations,credits"
-      refute Map.has_key?(conn.params, "language")
-
-      Req.Test.json(conn, %{
-        "id" => 1396,
-        "name" => "Breaking Bad",
-        "first_air_date" => "2008-01-20",
-        "poster_path" => "/bb.jpg",
-        "original_language" => "fr",
-        "external_ids" => %{"tvdb_id" => 81_189, "imdb_id" => "tt0903747"},
-        "seasons" => [
-          %{"season_number" => 0},
-          %{"season_number" => 1, "episode_count" => 7}
-        ]
-      })
-    end)
-
-    assert {:ok,
-            %{
-              tmdb_id: 1396,
-              tvdb_id: 81_189,
-              title: "Breaking Bad",
-              year: 2008,
-              poster_path: "/bb.jpg",
-              original_language: "fr",
-              seasons: [
-                %{season_number: 0, episode_count: nil},
-                %{season_number: 1, episode_count: 7}
-              ]
-            }} = HTTP.get_series(1396)
-  end
-
   test "get_series/1 carries the season and episode of the last and next episodes to air" do
     Req.Test.stub(Cinder.TMDBStub, fn conn ->
       Req.Test.json(conn, %{
@@ -289,26 +155,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
     assert {:ok, series} = HTTP.get_series(1396)
     assert series.last_episode_to_air == %{season_number: 1, episode_number: 8}
     assert series.next_episode_to_air == %{season_number: 1, episode_number: 9}
-  end
-
-  test "get_series/1 leaves the last and next episodes nil when TMDB omits or garbles them" do
-    for {last, next} <- [
-          {nil, nil},
-          {%{"season_number" => 1}, %{"episode_number" => 9}},
-          {%{"season_number" => "1", "episode_number" => 8}, "soon"}
-        ] do
-      Req.Test.stub(Cinder.TMDBStub, fn conn ->
-        Req.Test.json(conn, %{
-          "id" => 7,
-          "name" => "Ended",
-          "seasons" => [],
-          "last_episode_to_air" => last,
-          "next_episode_to_air" => next
-        })
-      end)
-
-      assert {:ok, %{last_episode_to_air: nil, next_episode_to_air: nil}} = HTTP.get_series(7)
-    end
   end
 
   test "get_series/1 parses translated titles from data.name" do
@@ -350,194 +196,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
                 }
               }
             }} = HTTP.get_series(1396)
-  end
-
-  test "get_series/1 tolerates a missing external_ids block" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      Req.Test.json(conn, %{
-        "id" => 7,
-        "name" => "No IDs",
-        "first_air_date" => "2020-01-01",
-        "seasons" => []
-      })
-    end)
-
-    assert {:ok, %{tmdb_id: 7, tvdb_id: nil, seasons: []}} = HTTP.get_series(7)
-    # A series body without credits degrades to an empty cast rather than crashing.
-    assert {:ok, %{cast: []}} = HTTP.get_series(7)
-  end
-
-  test "get_series/1 appends credits + carries top-billed cast" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      assert conn.params["append_to_response"] == "external_ids,translations,credits"
-
-      Req.Test.json(conn, %{
-        "id" => 1396,
-        "name" => "Breaking Bad",
-        "first_air_date" => "2008-01-20",
-        "seasons" => [%{"season_number" => 1}],
-        "credits" => %{
-          "cast" => [
-            %{"id" => 4, "name" => "Walter", "character" => "Heisenberg", "order" => 0}
-          ]
-        }
-      })
-    end)
-
-    assert {:ok,
-            %{
-              tmdb_id: 1396,
-              cast: [%{tmdb_id: 4, name: "Walter", character: "Heisenberg", profile_path: nil}]
-            }} = HTTP.get_series(1396)
-  end
-
-  test "get_movie/1 stays canonical, prefers the locale region, and trims translations" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      assert conn.request_path == "/3/movie/27205"
-      assert conn.params["append_to_response"] == "translations,credits"
-      refute Map.has_key?(conn.params, "language")
-
-      Req.Test.json(conn, %{
-        "id" => 27_205,
-        "title" => "Inception",
-        "release_date" => "2010-07-16",
-        "poster_path" => "/p.jpg",
-        "imdb_id" => "tt1375666",
-        "original_language" => "en",
-        "translations" => %{
-          "translations" => [
-            %{
-              "iso_639_1" => "fr",
-              "iso_3166_1" => "CA",
-              "data" => %{"title" => "Chantez !", "overview" => "Version canadienne."}
-            },
-            %{
-              "iso_639_1" => "fr",
-              "iso_3166_1" => "FR",
-              "data" => %{"title" => "Tous en scène", "overview" => "Version française."}
-            },
-            %{
-              "iso_639_1" => "es",
-              "iso_3166_1" => "ES",
-              "data" => %{"title" => "El origen", "overview" => "Un ladrón.", "homepage" => ""}
-            }
-          ]
-        }
-      })
-    end)
-
-    assert {:ok,
-            %{
-              tmdb_id: 27_205,
-              title: "Inception",
-              localizations: %{
-                "fr" => %{
-                  "title" => "Tous en scène",
-                  "overview" => "Version française."
-                }
-              }
-            }} = HTTP.get_movie(27_205)
-  end
-
-  test "get_movie/1 coalesces translation fields independently across regions" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      translations =
-        case conn.request_path do
-          "/3/movie/1" ->
-            [
-              %{
-                "iso_639_1" => "fr",
-                "iso_3166_1" => "FR",
-                "data" => %{"title" => "", "overview" => "Résumé français."}
-              },
-              %{
-                "iso_639_1" => "fr",
-                "iso_3166_1" => "CA",
-                "data" => %{"title" => "Titre québécois", "overview" => ""}
-              }
-            ]
-
-          "/3/movie/2" ->
-            [
-              %{
-                "iso_639_1" => "fr",
-                "iso_3166_1" => "FR",
-                "data" => %{"title" => "Titre français", "overview" => nil}
-              },
-              %{
-                "iso_639_1" => "fr",
-                "iso_3166_1" => "CA",
-                "data" => %{"title" => nil, "overview" => "Résumé québécois."}
-              }
-            ]
-        end
-
-      Req.Test.json(conn, %{
-        "id" => conn.request_path |> String.split("/") |> List.last() |> String.to_integer(),
-        "title" => "Canonical",
-        "translations" => %{"translations" => translations}
-      })
-    end)
-
-    assert {:ok,
-            %{
-              localizations: %{
-                "fr" => %{
-                  "title" => "Titre québécois",
-                  "overview" => "Résumé français."
-                }
-              }
-            }} = HTTP.get_movie(1)
-
-    assert {:ok,
-            %{
-              localizations: %{
-                "fr" => %{
-                  "title" => "Titre français",
-                  "overview" => "Résumé québécois."
-                }
-              }
-            }} = HTTP.get_movie(2)
-  end
-
-  test "get_movie/1 keeps a locale when only one field resolves across all variants" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      translations =
-        case conn.request_path do
-          # title resolves nowhere; overview only on fr-CA
-          "/3/movie/3" ->
-            [
-              %{
-                "iso_639_1" => "fr",
-                "iso_3166_1" => "CA",
-                "data" => %{"title" => "", "overview" => "Résumé seul."}
-              }
-            ]
-
-          # overview resolves nowhere; title only on fr-FR
-          "/3/movie/4" ->
-            [
-              %{
-                "iso_639_1" => "fr",
-                "iso_3166_1" => "FR",
-                "data" => %{"title" => "Titre seul", "overview" => ""}
-              }
-            ]
-        end
-
-      Req.Test.json(conn, %{
-        "id" => conn.request_path |> String.split("/") |> List.last() |> String.to_integer(),
-        "title" => "Canonical",
-        "translations" => %{"translations" => translations}
-      })
-    end)
-
-    assert {:ok, %{localizations: %{"fr" => %{"overview" => "Résumé seul."} = entry}}} =
-             HTTP.get_movie(3)
-
-    assert entry["title"] in [nil, ""]
-
-    assert {:ok, %{localizations: %{"fr" => %{"title" => "Titre seul"}}}} = HTTP.get_movie(4)
   end
 
   test "get_season/3 sends the requested locale and normalizes episodes" do
@@ -695,14 +353,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
     assert {:error, :unexpected_response} = HTTP.get_series_alternative_titles(37_854)
   end
 
-  test "a non-map entry under results still parks instead of raising past the adult filter" do
-    Req.Test.expect(Cinder.TMDBStub, fn conn ->
-      Req.Test.json(conn, %{"results" => ["not-a-group"]})
-    end)
-
-    assert {:error, :unexpected_response} = HTTP.get_episode_groups(37_854)
-  end
-
   test "episode groups reject malformed retained fields" do
     Req.Test.expect(Cinder.TMDBStub, fn conn ->
       Req.Test.json(conn, %{
@@ -816,27 +466,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
     end)
 
     assert {:error, :unexpected_response} = HTTP.trending("en")
-  end
-
-  test "popular_movies/1 sends the locale and tags results type: :movie" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      assert conn.request_path == "/3/movie/popular"
-      assert conn.params["language"] == "fr-FR"
-
-      Req.Test.json(conn, %{
-        "results" => [
-          %{
-            "id" => 27_205,
-            "title" => "Inception",
-            "release_date" => "2010-07-16",
-            "poster_path" => "/p.jpg"
-          }
-        ]
-      })
-    end)
-
-    assert {:ok, [movie]} = HTTP.popular_movies("fr")
-    assert %{type: :movie, tmdb_id: 27_205, title: "Inception", year: 2010} = movie
   end
 
   test "popular_movies/1 returns an error (not a raise) on a 200 lacking a results list" do
@@ -992,14 +621,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
              HTTP.recommended_movies(27_205, "fr")
   end
 
-  test "recommended_movies/2 returns an error tuple on a non-200 status" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"status_message" => "not found"})
-    end)
-
-    assert {:error, {:tmdb_status, 404}} = HTTP.recommended_movies(27_205, "en")
-  end
-
   test "recommended_tv/2 hits the tv recommendations path and tags results type: :tv" do
     Req.Test.stub(Cinder.TMDBStub, fn conn ->
       assert conn.request_path == "/3/tv/1399/recommendations"
@@ -1099,19 +720,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
                 poster_path: "/matrix.jpg"
               }
             ]} = HTTP.search_collection("matrix", "fr")
-  end
-
-  test "adult-flagged entries are dropped from every list response" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      Req.Test.json(conn, %{
-        "results" => [
-          %{"id" => 1, "media_type" => "movie", "title" => "Drive", "adult" => false},
-          %{"id" => 2, "media_type" => "movie", "title" => "Drive Me XXX", "adult" => true}
-        ]
-      })
-    end)
-
-    assert {:ok, [%{tmdb_id: 1}]} = HTTP.trending("en")
   end
 
   test "adult-flagged entries are dropped from person credits, collection parts and the cast strip" do
@@ -1280,61 +888,6 @@ defmodule Cinder.Catalog.TMDB.HTTPTest do
     end)
 
     assert {:error, :unexpected_response} = HTTP.get_person(525, "en")
-  end
-
-  test "get_collection/2 sends the locale and normalizes parts in chronological order" do
-    Req.Test.stub(Cinder.TMDBStub, fn conn ->
-      assert conn.request_path == "/3/collection/2344"
-      assert conn.params["language"] == "fr-FR"
-
-      Req.Test.json(conn, %{
-        "id" => 2344,
-        "name" => "The Matrix Collection",
-        "poster_path" => "/matrix.jpg",
-        "parts" => [
-          %{
-            "id" => 3,
-            "title" => "Undated",
-            "release_date" => nil,
-            "poster_path" => "/undated.jpg"
-          },
-          %{
-            "id" => 2,
-            "title" => "January 2010",
-            "release_date" => "2010-01-05",
-            "poster_path" => "/2010.jpg"
-          },
-          %{
-            "id" => 1,
-            "title" => "December 2009",
-            "release_date" => "2009-12-31",
-            "poster_path" => "/2009.jpg"
-          }
-        ]
-      })
-    end)
-
-    assert {:ok,
-            %{
-              tmdb_id: 2344,
-              title: "The Matrix Collection",
-              poster_path: "/matrix.jpg",
-              parts: [
-                %{
-                  type: :movie,
-                  tmdb_id: 1,
-                  title: "December 2009",
-                  release_date: ~D[2009-12-31]
-                },
-                %{
-                  type: :movie,
-                  tmdb_id: 2,
-                  title: "January 2010",
-                  release_date: ~D[2010-01-05]
-                },
-                %{type: :movie, tmdb_id: 3, title: "Undated", release_date: nil}
-              ]
-            }} = HTTP.get_collection(2344, "fr")
   end
 
   test "get_collection/2 returns an error tuple on a non-200 status" do

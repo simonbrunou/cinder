@@ -16,7 +16,7 @@ defmodule Cinder.CodeHealth.LazyHtmlCallerTest do
   # module named only in a typespec, a doc, a comment or a string, and a call that runs at
   # compile time in the module body. A fixture shows each.
   #
-  # Not async: `compile/1` sets global compiler options (`compiler_options_test.exs`).
+  # Not async: `compile/1` sets global compiler options.
   use Cinder.CodeHealthCase, async: false
 
   alias Cinder.Indexers.ParserWorker

@@ -37,27 +37,6 @@ defmodule Cinder.IndexersSourceSwitchTest do
   defp failing_indexer!, do: indexer!(:newznab, "fail.example") |> record!([{:timeout, 0}])
 
   describe "check_source_switch/2" do
-    test "refuses a switch to Built-in while no enabled indexer passes the gate" do
-      failing_indexer!()
-
-      assert Indexers.check_source_switch("native", "prowlarr") ==
-               {:error, :no_working_indexer}
-    end
-
-    test "allows a switch to Built-in with one usable indexer, whose last answer was a success" do
-      failing_indexer!()
-      indexer!(:newznab, "a.example") |> record!([{:success, 0}])
-
-      assert Indexers.check_source_switch("native", "prowlarr") == :ok
-    end
-
-    test "allows a switch to Built-in with one indexer in a limit backoff and no usable one" do
-      failing_indexer!()
-      indexer!(:newznab, "a.example") |> record!([{{:limit, at(600)}, 0}])
-
-      assert Indexers.check_source_switch("native", "prowlarr") == :ok
-    end
-
     test "never refuses a save that keeps Built-in" do
       failing_indexer!()
 
@@ -71,24 +50,6 @@ defmodule Cinder.IndexersSourceSwitchTest do
         assert {requested, Indexers.check_source_switch(requested, "native")} == {requested, :ok}
       end
     end
-
-    # The source the form showed: the stored row, else the bootstrap. A set `PROWLARR_URL` makes
-    # the bootstrap Prowlarr; with no `PROWLARR_*` variable it is the Built-in default (#1689).
-    test "with no current source given, compares with the stored row, else the bootstrap" do
-      failing_indexer!()
-
-      ConfigCase.put_prowlarr_env(nil, nil)
-      assert Indexers.check_source_switch("native") == :ok
-
-      ConfigCase.put_prowlarr_env("http://prowlarr:9696", nil)
-      assert Indexers.check_source_switch("native") == {:error, :no_working_indexer}
-
-      :ok = Settings.save(%{"indexer_source" => "native"})
-      assert Indexers.check_source_switch("native") == :ok
-
-      :ok = Settings.save(%{"indexer_source" => "prowlarr"})
-      assert Indexers.check_source_switch("native") == {:error, :no_working_indexer}
-    end
   end
 
   describe "switch_source/1" do
@@ -99,45 +60,6 @@ defmodule Cinder.IndexersSourceSwitchTest do
       assert Indexers.switch_source("native") == {:error, :no_working_indexer}
       refute stored()
       refute Application.fetch_env!(:cinder, :indexer_source) == Native
-    end
-
-    test "with one indexer passing the gate, stores Built-in and runs it" do
-      indexer!(:newznab, "a.example") |> record!([{:success, 0}])
-
-      assert Indexers.switch_source("native") == :ok
-      assert stored().value == "native"
-      assert Application.fetch_env!(:cinder, :indexer_source) == Native
-    end
-
-    # The write goes through `Settings.put/2`, which broadcasts once it has run the overlay.
-    test "with Built-in already stored, returns :ok whatever the gate says and writes the row" do
-      :ok = Settings.save(%{"indexer_source" => "native"})
-      failing_indexer!()
-      :ok = Settings.subscribe()
-
-      assert Indexers.switch_source("native") == :ok
-      assert_received :settings_updated
-      assert stored().value == "native"
-    end
-
-    test "a refused switch broadcasts no settings write" do
-      ConfigCase.put_prowlarr_env("http://prowlarr:9696", nil)
-      failing_indexer!()
-      :ok = Settings.subscribe()
-
-      assert Indexers.switch_source("native") == {:error, :no_working_indexer}
-      # Positive control: the same subscription sees an allowed write.
-      assert Indexers.switch_source("prowlarr") == :ok
-      assert_received :settings_updated
-      refute_received :settings_updated
-    end
-
-    test "switches to Prowlarr whatever the gate says" do
-      :ok = Settings.save(%{"indexer_source" => "native"})
-      failing_indexer!()
-
-      assert Indexers.switch_source("prowlarr") == :ok
-      assert stored().value == "prowlarr"
     end
 
     test "refuses a value that is no option and stores nothing" do

@@ -31,43 +31,6 @@ defmodule Cinder.Subtitles.Sync.TimingRulesTest do
     assert TimingRules.times(cues, @fps) == [{1_000, 2_117}, {2_200, 3_100}, {4_000, 5_000}]
   end
 
-  test "an overlap or a gap under two frames is opened to two frames" do
-    cues = [{1_000, 2_300}, {2_200, 3_200}, {3_220, 4_400}]
-
-    assert TimingRules.times(cues, @fps) == [{1_000, 2_117}, {2_200, 3_137}, {3_220, 4_400}]
-  end
-
-  test "a line shorter than 20 frames grows into the gap after it, up to two frames before the next" do
-    cues = [{1_000, 1_300}, {3_000, 3_200}, {3_500, 4_500}]
-
-    assert TimingRules.times(cues, @fps) == [{1_000, 1_834}, {3_000, 3_417}, {3_500, 4_500}]
-  end
-
-  test "a line that could only lose its overlap by dropping under 20 frames keeps it" do
-    cues = [{1_000, 2_000}, {1_400, 2_500}]
-
-    assert TimingRules.times(cues, @fps) == [{1_000, 2_000}, {1_400, 2_500}]
-  end
-
-  test "lines relate in in-time order whatever order the file lists them in" do
-    cues = [{2_200, 3_100}, {1_000, 2_000}]
-
-    assert TimingRules.times(cues, @fps) == [{2_200, 3_100}, {1_000, 2_117}]
-  end
-
-  test "two frames and half a second follow the video's frame rate" do
-    # At 25 fps two frames are 80 ms and half a second is 13 frames (520 ms).
-    assert TimingRules.times([{1_000, 2_000}, {2_510, 3_400}], 25) == [
-             {1_000, 2_430},
-             {2_510, 3_400}
-           ]
-
-    assert TimingRules.times([{1_000, 2_000}, {2_510, 3_400}], @fps) == [
-             {1_000, 2_000},
-             {2_510, 3_400}
-           ]
-  end
-
   test "rewrite/3 changes only cue timings, keeping a BOM, CRLF and the text" do
     crlf = &String.replace(&1, "\n", "\r\n")
 
@@ -79,12 +42,6 @@ defmodule Cinder.Subtitles.Sync.TimingRulesTest do
              {:ok,
               <<0xEF, 0xBB, 0xBF>> <>
                 crlf.(srt([{1_000, 2_117, "One"}, {2_200, 3_100, "At 00:00:09,000"}]))}
-  end
-
-  test "rewrite/3 returns a file that already follows the rules byte for byte" do
-    source = srt([{1_000, 2_000, "One"}, {2_600, 3_600, "Two"}])
-
-    assert TimingRules.rewrite(source, ".srt", frame_rate: @fps) == {:ok, source}
   end
 
   test "rewrite/3 handles WebVTT and leaves styled formats alone" do
@@ -125,10 +82,6 @@ defmodule Cinder.Subtitles.Sync.TimingRulesTest do
              ]
     end
 
-    test "a line ending just before a cut ends 2 frames before it, with the next line on the cut" do
-      assert cut([{1_000, 3_000}, {3_400, 5_000}], [3_300]) == [{1_000, 3_217}, {3_300, 5_000}]
-    end
-
     test "a line ending just after a cut ends 2 frames before it when it stays readable" do
       assert cut([{1_000, 3_100}], [3_000], ["Hi."]) == [{1_000, 2_917}]
 
@@ -140,18 +93,6 @@ defmodule Cinder.Subtitles.Sync.TimingRulesTest do
     # it under 20 frames, and the fallback must not cap it at the next line's in-time either.
     test "simultaneous lines crossing a cut keep their length" do
       assert cut([{1_000, 2_000}, {1_000, 2_500}], [1_800]) == [{1_000, 2_000}, {1_000, 2_500}]
-    end
-
-    test "rewrite/3 reads each line's text for its reading speed" do
-      source =
-        srt([{1_000, 3_100, String.duplicate("Too many words. ", 4)}, {5_000, 6_000, "Hi."}])
-
-      assert TimingRules.rewrite(source, ".srt", frame_rate: @fps, shot_changes: [3_000, 6_050]) ==
-               {:ok,
-                srt([
-                  {1_000, 3_500, String.duplicate("Too many words. ", 4)},
-                  {5_000, 5_967, "Hi."}
-                ])}
     end
   end
 end

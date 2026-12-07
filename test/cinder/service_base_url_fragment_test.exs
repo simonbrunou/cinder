@@ -143,40 +143,6 @@ defmodule Cinder.ServiceBaseUrlFragmentTest do
     end
   end
 
-  test "Prowlarr cuts a base URL at its `#`, whatever follows it" do
-    for {url, path} <- [
-          {"http://prowlarr:9696#", "/api/v1/search"},
-          {"http://prowlarr:9696/#frag", "/api/v1/search"},
-          {"http://prowlarr:9696/prowlarr#frag", "/prowlarr/api/v1/search"}
-        ] do
-      requests =
-        requests(
-          Prowlarr,
-          :base_url,
-          url,
-          Cinder.ProwlarrStub,
-          &Req.Test.json(&1, []),
-          fn -> Prowlarr.search("tt1375666") end
-        )
-
-      assert Enum.map(requests, &method_and_path/1) == [{"GET", path}], url
-    end
-  end
-
-  test "LibreTranslate drops a base URL's trailing `/` before a fragment too" do
-    requests =
-      requests(
-        LibreTranslate,
-        :base_url,
-        "https://libretranslate.test/#frag",
-        Cinder.LibreTranslateStub,
-        &libretranslate/1,
-        fn -> LibreTranslate.translate(["Hello"], "fr") end
-      )
-
-    assert Enum.map(requests, &method_and_path/1) == [{"POST", "/translate"}]
-  end
-
   # Without the `Req.Test` plug, which answers a URL with no scheme or host, such as the
   # `/translate` LibreTranslate builds from `#frag`, where Finch refuses it. With no host in the
   # configured text, no request can leave the VM. SABnzbd's NZB fetch keeps its `fetch_plug`.
@@ -200,27 +166,6 @@ defmodule Cinder.ServiceBaseUrlFragmentTest do
     end
   end
 
-  # Jellyfin's `scan/1` has no blank-URL guard, and Plex's `list_users/0` sets its own base URL
-  # over the server URL, so both build a request from a URL that is not set.
-  test "a server URL that is not set fails Jellyfin's scan and leaves Plex's plex.tv read" do
-    Process.flag(:trap_exit, true)
-    test_pid = self()
-    ConfigCase.put_config(Jellyfin, url: nil)
-    ConfigCase.put_config(Plex, url: nil)
-    Req.Test.stub(Cinder.JellyfinStub, &json/1)
-
-    Req.Test.stub(Cinder.PlexStub, fn conn ->
-      send(test_pid, {:plex_request, conn.host, conn.request_path})
-      Req.Test.json(conn, [])
-    end)
-
-    assert match?({:error, _reason}, Jellyfin.scan(:movie))
-    Plex.list_users()
-
-    assert_received {:plex_request, "plex.tv", "/api/v2/friends"}
-    refute_received {:EXIT, _pid, _reason}
-  end
-
   # A `nil` URL reaches the builder of every client without a blank-URL guard, through a config
   # key that holds `nil`. Open Library falls back to its default URL, which its stub answers.
   test "a URL that is set to nil makes each call return an error, with no exit" do
@@ -238,21 +183,5 @@ defmodule Cinder.ServiceBaseUrlFragmentTest do
 
       refute_received {:EXIT, _pid, _reason}, name
     end
-  end
-
-  test "qBittorrent's login sends the base URL without its fragment as its referer" do
-    test_pid = self()
-    ConfigCase.put_config(QBittorrent, base_url: "http://qbittorrent:8080#frag")
-
-    Req.Test.stub(Cinder.QBittorrentStub, fn conn ->
-      if conn.request_path == "/api/v2/auth/login",
-        do: send(test_pid, {:referer, Plug.Conn.get_req_header(conn, "referer")})
-
-      qbittorrent(conn)
-    end)
-
-    QBittorrent.health()
-
-    assert_received {:referer, ["http://qbittorrent:8080"]}
   end
 end

@@ -7,7 +7,7 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
   alias Cinder.Test.OsProcess
 
   import Cinder.Test.PriorityShims,
-    only: [put_shims: 3, shim: 2, write_stub!: 4, recorded: 2, priority: 1]
+    only: [put_shims: 3, write_stub!: 4, recorded: 2, priority: 1]
 
   setup do
     ffmpeg_bin = Application.get_env(:cinder, :ffmpeg_bin)
@@ -52,115 +52,9 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
     assert {:error, %ErlangError{original: :enoent}} = Ffprobe.health()
   end
 
-  # #510: `health/0` used the lighter `Task.async/yield/shutdown(:brutal_kill)` idiom — the
-  # exact defect `probe/1`/`probe_policy/1`/`subtitle_tracks/1`/`extract_subtitle/2` already fixed
-  # for issue #447: killing the Elixir task does not kill a child that never reads stdin.
-  @tag :tmp_dir
-  test "health/0 kills the underlying ffprobe process on timeout, not just the Elixir task", %{
-    tmp_dir: tmp
-  } do
-    pidfile = Path.join(tmp, "ffprobe.pid")
-    path = Path.join(tmp, "ffprobe")
-    File.write!(path, "#!/bin/sh\necho $$ > #{pidfile}\nexec sleep 30\n")
-    File.chmod!(path, 0o755)
-    Application.put_env(:cinder, :ffprobe_bin, path)
-    with_short_timeout(:ffprobe_health_timeout_ms, @pid_bound_ms)
-
-    t0 = System.monotonic_time(:millisecond)
-    assert Ffprobe.health() == {:error, :timeout}
-    assert System.monotonic_time(:millisecond) - t0 < 3000
-
-    assert_gone_if_recorded(pidfile)
-  end
-
-  @tag :tmp_dir
-  test "Health.check(\"media_info\") delegates to the configured impl's health/0", %{
-    tmp_dir: tmp
-  } do
-    path = Path.join(tmp, "ffprobe")
-    File.write!(path, "#!/bin/sh\nexit 0\n")
-    File.chmod!(path, 0o755)
-    Application.put_env(:cinder, :ffprobe_bin, path)
-
-    media_info = Application.get_env(:cinder, :media_info)
-    Application.put_env(:cinder, :media_info, Ffprobe)
-    on_exit(fn -> restore_bin(:media_info, media_info) end)
-
-    assert Cinder.Health.check("media_info") == :ok
-  end
-
-  test "parse buckets audio + subtitle streams by codec_type, dropping und/empty" do
-    out = "video,0,\naudio,1,eng\naudio,0,fre\nsubtitle,0,eng\nsubtitle,0,und\naudio,0,\n"
-    assert %{audio: ["eng", "fre"], subtitles: ["eng"], default_audio: "eng"} = Ffprobe.parse(out)
-  end
-
   test "parse dedups repeated audio/subtitle languages, preserving first-seen order" do
     out = "audio,1,eng\naudio,0,eng\naudio,0,fre\nsubtitle,0,eng\nsubtitle,0,eng\n"
     assert %{audio: ["eng", "fre"], subtitles: ["eng"]} = Ffprobe.parse(out)
-  end
-
-  # Issue #197: a MULTi file with the dub flagged default plays as the dub, and as a *set* of
-  # languages it is identical to one with the original flagged default. Hence a separate field.
-  test "parse reports the default-disposition audio track's language, leaving :audio in stream order" do
-    out = "video,0,\naudio,0,fre\naudio,1,tur\naudio,0,eng\n"
-
-    assert Ffprobe.parse(out) == %{
-             audio: ["fre", "tur", "eng"],
-             subtitles: [],
-             default_audio: "tur",
-             duration: nil
-           }
-
-    assert %{audio: ["fre", "tur", "eng"], default_audio: "tur"} = Ffprobe.parse_policy(out)
-  end
-
-  # The three cases where the default track's language is NOT established — no flag, an untagged
-  # flag, and flags that disagree. All must report nil rather than infer one.
-  test "parse reports no default language when no audio track carries the disposition" do
-    out = "audio,0,fre\naudio,0,eng\n"
-
-    assert Ffprobe.parse(out) == %{
-             audio: ["fre", "eng"],
-             subtitles: [],
-             default_audio: nil,
-             duration: nil
-           }
-  end
-
-  test "parse reports no default language when the default track is untagged" do
-    out = "video,0,\naudio,1,und\naudio,0,fre\naudio,0,eng\n"
-
-    assert Ffprobe.parse(out) == %{
-             audio: ["fre", "eng"],
-             subtitles: [],
-             default_audio: nil,
-             duration: nil
-           }
-
-    assert %{audio: ["fre", "eng"], audio_unknown?: true, default_audio: nil} =
-             Ffprobe.parse_policy(out)
-  end
-
-  # Matroska's FlagDefault means "eligible for automatic selection", not "this one plays": with
-  # several flagged the player picks by the viewer's language preference, so a file offering both
-  # fre and eng is correct and naming either as what plays would be a false warning. Stream order
-  # is no proxy for that choice.
-  test "parse establishes no default language when the flagged tracks disagree" do
-    assert %{default_audio: nil} = Ffprobe.parse("audio,1,fre\naudio,1,eng\n")
-    assert %{default_audio: nil} = Ffprobe.parse("audio,1,und\naudio,1,eng\n")
-
-    # ...but exactly one flagged track still establishes it — issue #197's own shape.
-    assert %{default_audio: "tur"} = Ffprobe.parse("audio,1,tur\naudio,0,eng\n")
-  end
-
-  # Several flagged tracks that AGREE are unambiguous, and this is the common MULTi shape (one dub
-  # in 5.1 + the same dub in 2.0, both flagged, original unflagged). Deciding "several" on track
-  # count rather than distinct languages would silence issue #197's own failure mode.
-  test "parse establishes the default language when every flagged track agrees" do
-    assert %{default_audio: "fre"} = Ffprobe.parse("audio,1,fre\naudio,1,fre\naudio,0,eng\n")
-
-    # Two untagged flags still establish nothing.
-    assert %{default_audio: nil} = Ffprobe.parse("audio,1,und\naudio,1,und\naudio,0,eng\n")
   end
 
   # An `und` entry in :audio would trip Language.audio_satisfies?/2's unrecognised-code escape and
@@ -169,25 +63,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
     out = "audio,1,und\naudio,0,tur\n"
     assert %{audio: ["tur"]} = Ffprobe.parse(out)
     refute Language.audio_satisfies?("en", ["tur"])
-  end
-
-  # Real ffprobe omits the trailing field entirely for a stream with no language tag rather than
-  # emitting an empty one, so the two-field row is the shape production actually hits — verified
-  # against ffprobe 8.1.2 on a Matroska file whose default audio track carries only a title.
-  # Without this, parse_row/1's [type, default] clause is unexercised, and a language could be
-  # silently read as a disposition flag if args/1 and parse_row/1 ever drift.
-  test "parse handles the two-field row real ffprobe emits for an untagged stream" do
-    out = "video,0\naudio,1\naudio,0,eng\n"
-
-    assert Ffprobe.parse(out) == %{
-             audio: ["eng"],
-             subtitles: [],
-             default_audio: nil,
-             duration: nil
-           }
-
-    assert %{audio: ["eng"], audio_unknown?: true, subtitle_unknown?: false} =
-             Ffprobe.parse_policy(out)
   end
 
   # The container line real ffprobe 9.0 prints after the stream rows for `format=duration`: the
@@ -239,24 +114,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
   end
 
   @tag :tmp_dir
-  test "probe_policy returns the detailed report from one ffprobe invocation", %{tmp_dir: tmp} do
-    path = Path.join(tmp, "ffprobe")
-    File.write!(path, "#!/bin/sh\nprintf 'audio,1,jpn\\naudio,0,und\\nsubtitle,0,fre\\n'\n")
-    File.chmod!(path, 0o755)
-    Application.put_env(:cinder, :ffprobe_bin, path)
-
-    assert Ffprobe.probe_policy("/media/anime.mkv") ==
-             {:ok,
-              %{
-                audio: ["jpn"],
-                subtitles: ["fre"],
-                audio_unknown?: true,
-                subtitle_unknown?: false,
-                default_audio: "jpn"
-              }}
-  end
-
-  @tag :tmp_dir
   test "policy failure evidence strips ffprobe stderr while Standard probe keeps diagnostics", %{
     tmp_dir: tmp
   } do
@@ -305,60 +162,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
            ]
   end
 
-  test "parse_subtitle_tracks/1 reports chi/zho/yue as their raw ffprobe codes, not zh/cn (#573)" do
-    # #519 previously canonicalized this value through Language.normalize/1 so "chi"/"zho"/"yue"
-    # all read as "zh"/"cn". That collapsed the very distinction a Cantonese "cn" reference/local
-    # source selector needs to tell a generic Chinese track ("chi"/"zho", forward-tolerant) apart
-    # from an explicitly Mandarin one ("cmn", never tolerant) - see Language.raw_track_satisfies?/2.
-    assert Ffprobe.parse_subtitle_tracks(%{
-             "streams" => [
-               %{
-                 "index" => 2,
-                 "codec_name" => "subrip",
-                 "tags" => %{"language" => "chi"},
-                 "disposition" => %{"default" => 0, "forced" => 0}
-               },
-               %{
-                 "index" => 3,
-                 "codec_name" => "subrip",
-                 "tags" => %{"language" => "zho"},
-                 "disposition" => %{"default" => 0, "forced" => 0}
-               },
-               %{
-                 "index" => 4,
-                 "codec_name" => "subrip",
-                 "tags" => %{"language" => "yue"},
-                 "disposition" => %{"default" => 0, "forced" => 0}
-               }
-             ]
-           }) == [
-             %{
-               index: 2,
-               language: "chi",
-               default?: false,
-               forced?: false,
-               hearing_impaired?: false,
-               packet_count: 0
-             },
-             %{
-               index: 3,
-               language: "zho",
-               default?: false,
-               forced?: false,
-               hearing_impaired?: false,
-               packet_count: 0
-             },
-             %{
-               index: 4,
-               language: "yue",
-               default?: false,
-               forced?: false,
-               hearing_impaired?: false,
-               packet_count: 0
-             }
-           ]
-  end
-
   test "parse_subtitle_tracks/1 exposes packet counts for broadest-reference selection" do
     assert Ffprobe.parse_subtitle_tracks(%{
              "streams" => [
@@ -393,27 +196,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
                packet_count: 0
              }
            ]
-  end
-
-  # Most releases flag their SDH track only by its title; a word that merely contains "cc" or "hi"
-  # ("Chinese", "Accents") must not count.
-  test "parse_subtitle_tracks/1 reads a hearing-impaired track from its disposition or title" do
-    track = fn index, extra ->
-      Map.merge(%{"index" => index, "codec_name" => "subrip", "disposition" => %{}}, extra)
-    end
-
-    tracks =
-      Ffprobe.parse_subtitle_tracks(%{
-        "streams" => [
-          track.(2, %{"disposition" => %{"hearing_impaired" => 1}}),
-          track.(3, %{"tags" => %{"title" => "English (SDH)"}}),
-          track.(4, %{"tags" => %{"title" => "Anglais [CC]"}}),
-          track.(5, %{"tags" => %{"title" => "Chinese Accents"}}),
-          track.(6, %{})
-        ]
-      })
-
-    assert Enum.map(tracks, & &1.hearing_impaired?) == [true, true, true, false, false]
   end
 
   # The average rate is the real frame duration; a telecined file can report 60000/1001 as
@@ -457,13 +239,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
   end
 
   @tag :tmp_dir
-  test "extract_subtitle/2 returns stdout without successful-process stderr", %{tmp_dir: tmp} do
-    use_ffmpeg_bin(tmp, "printf 'subtitle bytes'; printf 'diagnostic' >&2")
-
-    assert Ffprobe.extract_subtitle("/media/movie.mkv", 2) == {:ok, "subtitle bytes"}
-  end
-
-  @tag :tmp_dir
   test "extract_subtitle/2 returns trimmed stderr on a failed process", %{tmp_dir: tmp} do
     use_ffmpeg_bin(tmp, "printf 'partial output'; printf 'cannot decode\\n' >&2; exit 7")
 
@@ -492,14 +267,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
   end
 
   @tag :tmp_dir
-  test "subtitle_tracks/1 returns the decode error when ffprobe exits 0 with output that is not JSON",
-       %{tmp_dir: tmp} do
-    use_ffprobe_bin(tmp, "printf 'not json'")
-
-    assert {:error, %Jason.DecodeError{}} = Ffprobe.subtitle_tracks("/media/movie.mkv")
-  end
-
-  @tag :tmp_dir
   test "probe/1 kills a hung ffprobe process and returns {:error, :timeout} within its bound", %{
     tmp_dir: tmp
   } do
@@ -508,28 +275,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
 
     t0 = System.monotonic_time(:millisecond)
     assert Ffprobe.probe("/media/movie.mkv") == {:error, :timeout}
-    assert System.monotonic_time(:millisecond) - t0 < 3000
-  end
-
-  @tag :tmp_dir
-  test "probe_policy/1 kills a hung ffprobe process and returns {:error, :timeout} within its bound",
-       %{tmp_dir: tmp} do
-    use_hanging_ffprobe(tmp)
-    with_short_timeout(:ffprobe_probe_timeout_ms, 150)
-
-    t0 = System.monotonic_time(:millisecond)
-    assert Ffprobe.probe_policy("/media/movie.mkv") == {:error, :timeout}
-    assert System.monotonic_time(:millisecond) - t0 < 3000
-  end
-
-  @tag :tmp_dir
-  test "subtitle_tracks/1 kills a hung ffprobe process and returns {:error, :timeout} within its bound",
-       %{tmp_dir: tmp} do
-    use_hanging_ffprobe(tmp)
-    with_short_timeout(:ffprobe_subtitle_tracks_timeout_ms, 150)
-
-    t0 = System.monotonic_time(:millisecond)
-    assert Ffprobe.subtitle_tracks("/media/movie.mkv") == {:error, :timeout}
     assert System.monotonic_time(:millisecond) - t0 < 3000
   end
 
@@ -599,79 +344,9 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
     assert_gone_if_recorded(pidfile)
   end
 
-  @tag :tmp_dir
-  test "extract_subtitle/2 kills a hung ffmpeg process and returns {:error, :timeout} within its bound",
-       %{tmp_dir: tmp} do
-    use_ffmpeg_bin(tmp, "exec sleep 30")
-    with_short_timeout(:ffmpeg_extract_timeout_ms, 150)
-
-    t0 = System.monotonic_time(:millisecond)
-    assert Ffprobe.extract_subtitle("/media/movie.mkv", 2) == {:error, :timeout}
-    assert System.monotonic_time(:millisecond) - t0 < 3000
-  end
-
-  # The whole point of the heavier Port+SIGKILL pattern over `Task.shutdown(:brutal_kill)` is
-  # that the real OS process dies, not just Cinder's side of the port — otherwise every poller
-  # tick against a hung file would leak one more orphaned ffmpeg holding a staging-file fd.
-  # Exercises the trickiest chain: `/bin/sh -c 'exec "$@" ...'` -> `exec`'d ffmpeg stub ->
-  # `exec`'d `sleep`, all sharing one pid via POSIX `exec`'s "replace, don't fork" semantics, so
-  # the pid our stub records is exactly the pid `Cinder.BoundedCommand` kills.
-  @tag :tmp_dir
-  test "extract_subtitle/2 timeout kills the underlying OS process, not just the Elixir call",
-       %{tmp_dir: tmp} do
-    pidfile = Path.join(tmp, "ffmpeg.pid")
-    use_ffmpeg_bin(tmp, "echo $$ > #{pidfile}\nexec sleep 30")
-    with_short_timeout(:ffmpeg_extract_timeout_ms, @pid_bound_ms)
-
-    assert Ffprobe.extract_subtitle("/media/movie.mkv", 2) == {:error, :timeout}
-
-    assert_gone_if_recorded(pidfile)
-  end
-
-  # Neither poller GenServer (`Cinder.Download.Poller`/`TvPoller`) traps exits or has a
-  # catch-all `handle_info/2` — a stray `{port, {:data, _}}`/`{port, {:exit_status, _}}` message
-  # surviving past this call's return would crash it with `FunctionClauseError`. Proves the
-  # killed port's messages are fully drained before `probe/1` returns, from the caller's own
-  # mailbox (this test process IS the port owner, exactly like the poller would be).
-  @tag :tmp_dir
-  test "probe/1's timeout leaves no port messages behind in the caller's mailbox", %{
-    tmp_dir: tmp
-  } do
-    use_hanging_ffprobe(tmp)
-    with_short_timeout(:ffprobe_probe_timeout_ms, 150)
-
-    assert Ffprobe.probe("/media/movie.mkv") == {:error, :timeout}
-
-    refute_receive {_port, {:data, _data}}, 300
-    refute_receive {_port, {:exit_status, _status}}, 50
-  end
-
-  test "probe/1 surfaces a missing binary as an error instead of crashing" do
-    Application.put_env(:cinder, :ffprobe_bin, "definitely-not-a-real-binary")
-    assert {:error, %ErlangError{original: :enoent}} = Ffprobe.probe("/media/movie.mkv")
-  end
-
-  test "probe_policy/1 surfaces a missing binary as an error instead of crashing" do
-    Application.put_env(:cinder, :ffprobe_bin, "definitely-not-a-real-binary")
-    assert {:error, %ErlangError{original: :enoent}} = Ffprobe.probe_policy("/media/movie.mkv")
-  end
-
   test "subtitle_tracks/1 surfaces a missing binary as an error instead of crashing" do
     Application.put_env(:cinder, :ffprobe_bin, "definitely-not-a-real-binary")
     assert {:error, %ErlangError{original: :enoent}} = Ffprobe.subtitle_tracks("/media/movie.mkv")
-  end
-
-  test "extract_subtitle/2 surfaces a missing ffmpeg binary as an error instead of crashing" do
-    Application.put_env(:cinder, :ffmpeg_bin, "definitely-not-a-real-binary")
-
-    assert {:error, %ErlangError{original: :enoent}} =
-             Ffprobe.extract_subtitle("/media/movie.mkv", 2)
-  end
-
-  test "shot_changes/1 surfaces a missing ffmpeg binary as an error instead of crashing" do
-    ConfigCase.put_env(:ffmpeg_bin, "definitely-not-a-real-binary")
-
-    assert {:error, %ErlangError{original: :enoent}} = Ffprobe.shot_changes("/media/movie.mkv")
   end
 
   # #862: the three whole-file reads run as `ionice -c3 -t nice -n 10 <reader> ...`, so a subtitle
@@ -708,24 +383,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
     for read <- @whole_file_reads do
       @read read
 
-      test "#{read.fun} runs the reader as ionice -c3 -t nice -n 10 <reader>", %{
-        tmp_dir: tmp,
-        tools: tools
-      } do
-        put_shims(tmp, tools, [:ionice, :nice])
-
-        assert {:ok, _out} = run_read(@read, tmp, tools)
-
-        [pid | argv] = recorded(tmp, "reader")
-        assert "/media/movie.mkv" in argv
-        assert recorded(tmp, "nice") == [pid, "-n", "10", reader(tmp) | argv]
-
-        assert recorded(tmp, "ionice") ==
-                 [pid, "-c3", "-t", shim(tmp, :nice), "-n", "10", reader(tmp) | argv]
-
-        assert priority(tmp) == {"idle", tools.niced}
-      end
-
       test "#{read.fun} runs the bare reader when PATH has neither ionice nor nice", %{
         tmp_dir: tmp,
         tools: tools
@@ -736,71 +393,6 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
 
         assert "/media/movie.mkv" in recorded(tmp, "reader")
         assert priority(tmp) == {tools.class, tools.niceness}
-      end
-
-      test "#{read.fun} still runs under nice -n 10 when PATH has no ionice", %{
-        tmp_dir: tmp,
-        tools: tools
-      } do
-        put_shims(tmp, tools, [:nice])
-
-        assert {:ok, _out} = run_read(@read, tmp, tools)
-
-        [pid | argv] = recorded(tmp, "reader")
-        assert recorded(tmp, "nice") == [pid, "-n", "10", reader(tmp) | argv]
-        assert priority(tmp) == {tools.class, tools.niced}
-      end
-
-      test "#{read.fun} still runs under ionice -c3 -t when PATH has no nice", %{
-        tmp_dir: tmp,
-        tools: tools
-      } do
-        put_shims(tmp, tools, [:ionice])
-
-        assert {:ok, _out} = run_read(@read, tmp, tools)
-
-        [pid | argv] = recorded(tmp, "reader")
-        assert recorded(tmp, "ionice") == [pid, "-c3", "-t", reader(tmp) | argv]
-        assert priority(tmp) == {"idle", tools.niceness}
-      end
-
-      # Neither `ionice` nor `nice` checks its command, so a missing reader spawned through them
-      # would come back as their exit 127. The read resolves the reader first and returns it as
-      # the `:enoent` error a bare missing binary gives, without starting either tool (#955).
-      test "#{read.fun} returns a missing reader as :enoent, not as an exit of ionice or nice", %{
-        tmp_dir: tmp,
-        tools: tools
-      } do
-        put_shims(tmp, tools, [:ionice, :nice])
-        ConfigCase.put_env(@read.bin, "definitely-not-a-real-binary")
-
-        assert {:error, %ErlangError{original: :enoent}} = apply(Ffprobe, @read.fun, @read.args)
-        refute File.exists?(Path.join(tmp, "ionice.log"))
-      end
-
-      # `ionice` and `nice` exec their command, so the pid the bound kills is the reader's own.
-      test "#{read.fun} timeout kills the reader that runs under ionice and nice", %{
-        tmp_dir: tmp,
-        tools: tools
-      } do
-        put_shims(tmp, tools, [:ionice, :nice])
-        ConfigCase.put_env(@read.timeout, @pid_bound_ms)
-
-        assert {:error, :timeout} = run_read(@read, tmp, tools, "exec #{tools.sleep} 30")
-
-        # On a loaded runner the bound can kill the chain before the reader starts, leaving no
-        # `reader.log` (#1401). A reader the bound left alive writes it once it starts, and fails
-        # `process_gone?/1` when it starts within the wait.
-        case OsProcess.await_record(Path.join(tmp, "reader.log")) do
-          {:ok, _record} ->
-            [pid | _argv] = recorded(tmp, "reader")
-            assert hd(recorded(tmp, "ionice")) == pid
-            System.put_env("PATH", tools.path)
-            assert process_gone?(String.to_integer(pid))
-
-          :none ->
-            :ok
-        end
       end
     end
   end

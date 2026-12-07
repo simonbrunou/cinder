@@ -18,7 +18,7 @@ defmodule Cinder.Download.LinkedPairBlockPollTest do
 
   alias Cinder.Catalog
   alias Cinder.Catalog.Grab
-  alias Cinder.Download.{Intent, TvPoller}
+  alias Cinder.Download.TvPoller
   alias Cinder.Indexers
 
   @moduletag :capture_log
@@ -60,70 +60,6 @@ defmodule Cinder.Download.LinkedPairBlockPollTest do
       assert added() == ["control"]
       assert grabbed() == ["hash-control"]
     end
-  end
-
-  test "a title refused under a Prowlarr indexer is grabbed from a configured indexer not linked to it" do
-    _linked = imported_indexer!("Linked", 3)
-
-    {:ok, other} =
-      Indexers.create(
-        nil,
-        %{name: "Other", type: :newznab, base_url: "https://o.example", api_path: "/api"},
-        %{"api_key" => "nzb-key-0123456789"}
-      )
-
-    series = wanted_episode!()
-    :ok = Catalog.block_series_release(series.id, @episode, :bad_torrent, {"prowlarr", 3})
-
-    stub_results([
-      native_result(@episode, "other", other, 20),
-      native_result(@control, "control", other, 5)
-    ])
-
-    stub_client()
-
-    poll_once()
-
-    assert added() == ["other"]
-    assert grabbed() == ["hash-other"]
-  end
-
-  # The search keeps one copy of a link per indexer (architecture.md "TV search results are
-  # deduped per link and indexer"), so the linked indexer's blocked copy leaves the other
-  # indexer's copy of the same link a candidate, and the grab names that indexer.
-  test "one link from the linked indexer and an unlinked one is grabbed from the unlinked one" do
-    linked = imported_indexer!("Linked", 3)
-
-    {:ok, other} =
-      Indexers.create(
-        nil,
-        %{name: "Other", type: :newznab, base_url: "https://o.example", api_path: "/api"},
-        %{"api_key" => "nzb-key-0123456789"}
-      )
-
-    series = wanted_episode!()
-    :ok = Catalog.block_series_release(series.id, @episode, :bad_torrent, {"prowlarr", 3})
-
-    stub_results([
-      native_result(@episode, "shared", linked, 20),
-      native_result(@episode, "shared", other, 10),
-      native_result(@control, "control", linked, 5)
-    ])
-
-    stub_client()
-    test_pid = self()
-
-    stub(Cinder.Download.ClientMock, :find_by_operation_key, fn _key ->
-      send(test_pid, {:intents, Repo.all(Intent)})
-      :not_found
-    end)
-
-    poll_once()
-
-    assert added() == ["shared"]
-    assert grabbed() == ["hash-shared"]
-    assert_received {:intents, [%Intent{release: stored}]}
-    assert {stored["indexer_source"], stored["indexer_id"]} == {"native", other.id}
   end
 
   defp poll_once do

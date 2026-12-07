@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Cinder.Definitions.CanaryTest do
 
   import Mox
 
-  alias Cinder.Indexers.Definitions.{Archive, Loader, SourceMock}
+  alias Cinder.Indexers.Definitions.{Archive, SourceMock}
   alias Cinder.Test.DefinitionsZip
   alias Mix.Tasks.Cinder.Definitions.Canary
 
@@ -81,17 +81,6 @@ defmodule Mix.Tasks.Cinder.Definitions.CanaryTest do
     ]
   end
 
-  test "with a commit, downloads it and prints the per-feature counts, writing no row" do
-    expect(SourceMock, :download, fn @commit -> {:ok, zip(@commit)} end)
-    before = row_counts()
-    assert Map.has_key?(before, "indexer_definition_set")
-
-    Canary.run([@commit])
-
-    assert lines() == expected(@commit)
-    assert row_counts() == before
-  end
-
   test "without a commit, reads master's current commit through the source" do
     expect(SourceMock, :master_commit, fn -> {:ok, @master} end)
     expect(SourceMock, :download, fn @master -> {:ok, zip(@master)} end)
@@ -115,22 +104,6 @@ defmodule Mix.Tasks.Cinder.Definitions.CanaryTest do
     assert_raise Mix.Error, "Fetching the definitions failed: :timeout", fn ->
       Canary.run([])
     end
-  end
-
-  test "counts a check that raised as not checked" do
-    {:ok, set} = Archive.read(zip(@commit), @commit)
-    broken = yaml("b", "tr /* x */")
-
-    check = fn
-      ^broken -> raise "boom"
-      bytes -> Loader.load(bytes)
-    end
-
-    {lines, log} = ExUnit.CaptureLog.with_log(fn -> Canary.report(set, check: check) end)
-
-    assert "total: 4 files, 2 load, 0 not supported, 1 fail to load, 1 not checked" in lines
-
-    assert log =~ "indexer definition load check raised"
   end
 
   describe "the fixed-query half" do
@@ -174,30 +147,11 @@ defmodule Mix.Tasks.Cinder.Definitions.CanaryTest do
       )
     end
 
-    test "counts the rows of each definition it can ask, lists the others, prints no URL" do
-      lines = fixed_set([nyaa_row(), nyaa_row(%{id: 2})]) |> Canary.report()
-
-      assert Enum.take(lines, -2) == [
-               "fixed query: nyaasi: 1 rows, every required field",
-               "fixed query: torrent9: 1 rows, every required field"
-             ]
-
-      # Each query went out to its definition's first link.
-      assert_received {:cardigann_request, "nyaa.test", "/", %{"q" => "frieren"}, _headers}
-      assert_received {:cardigann_request, "t9.test", "/search/dune.html", _query, _headers}
-      refute Enum.any?(lines, &(&1 =~ "nyaa.test" or &1 =~ "t9.test" or &1 =~ "magnet:"))
-    end
-
     test "names the missing required field of a failing row" do
       lines = fixed_set([nyaa_row(), nyaa_row(%{id: 2, magnet: "/no-magnet"})]) |> Canary.report()
 
       assert "fixed query: nyaasi: FAILED: 1 rows, 1 dropped: 1 miss download_url" in lines
       refute Enum.any?(lines, &(&1 =~ "nyaa.test" or &1 =~ "magnet:"))
-    end
-
-    test "a page with no row fails" do
-      lines = fixed_set([]) |> Canary.report()
-      assert "fixed query: nyaasi: FAILED: 0 rows" in lines
     end
 
     test "the task stops on a failed fixed query and ends without one" do

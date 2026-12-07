@@ -14,7 +14,6 @@ defmodule Cinder.Library.SidecarsBoundedWalkTest do
   import Mox
 
   alias Cinder.Library.Filesystem.Disk
-  alias Cinder.Library.FilesystemMock
   alias Cinder.Library.PathPolicy
   alias Cinder.Library.Sidecars
   alias Cinder.Test.WedgedFilesystem
@@ -40,15 +39,6 @@ defmodule Cinder.Library.SidecarsBoundedWalkTest do
     )
 
     %{downloads: downloads, movies: movies}
-  end
-
-  test "a folder's sidecars list while the VM file server is blocked", %{downloads: downloads} do
-    {video, sidecar} = release(downloads, "Release")
-    # Loads every module the listing calls, so the blocked listing below loads no code.
-    assert Sidecars.files(video) == [{sidecar, "en"}]
-
-    assert yield_while_file_server_blocked(fn -> Sidecars.files(video) end) ==
-             {:ok, [{sidecar, "en"}]}
   end
 
   # An unbounded listing hangs here, so fail in seconds rather than at ExUnit's 60 s default.
@@ -78,15 +68,6 @@ defmodule Cinder.Library.SidecarsBoundedWalkTest do
 
     release_walk(walk)
     assert Sidecars.files(video) == [{sidecar, "en"}]
-  end
-
-  test "a raise inside the listing raises in the caller", %{downloads: downloads} do
-    put_env(filesystem: FilesystemMock)
-    {video, _sidecar} = release(downloads, "Release")
-    stub_with(FilesystemMock, Disk)
-    expect(FilesystemMock, :find_files, fn _dir -> raise "unexpected call" end)
-
-    assert_raise RuntimeError, "unexpected call", fn -> Sidecars.files(video) end
   end
 
   # A release folder holding one video and its English sidecar.

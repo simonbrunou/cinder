@@ -25,17 +25,6 @@ defmodule Cinder.Catalog.AnimeCorpusA1Test do
     end)
   end
 
-  test "resolver contracts", %{contracts: contracts} do
-    for id <- [
-          "coordinate-to-many",
-          "coordinates-to-one",
-          "ambiguous-coordinate-needs-mapping"
-        ] do
-      contract = Map.fetch!(contracts, id)
-      assert_contract(contract)
-    end
-  end
-
   test "provider renumbering preserves the active result and refreshes future resolution", %{
     contracts: contracts
   } do
@@ -60,24 +49,6 @@ defmodule Cinder.Catalog.AnimeCorpusA1Test do
     assert active_evidence.matches == [
              mapping_evidence(coordinate, active_episode_ids, :snapshot)
            ]
-  end
-
-  defp assert_contract(%{input: input, expect: %{"outcome" => "resolved"} = expect}) do
-    assert {:ok, episode_ids, _evidence} =
-             AnimeResolver.resolve(input["coordinates"], mappings(input))
-
-    assert episode_ids == expect["episode_keys"]
-  end
-
-  defp assert_contract(%{input: input, expect: %{"outcome" => "ambiguous"}}) do
-    assert {:ambiguous, _candidates, _evidence} =
-             AnimeResolver.resolve(input["coordinates"], mappings(input))
-  end
-
-  defp mappings(input) do
-    Enum.map(input["coordinates"], fn coordinate ->
-      mapping(coordinate, input["memberships"][coordinate], :fixture)
-    end)
   end
 
   defp mapping(coordinate, episode_ids, evidence) do

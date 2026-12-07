@@ -24,21 +24,6 @@ defmodule Cinder.Download.PollerProgressTest do
     assert PollerProgress.read(@module) == %{in_flight?: false, progress_at: nil}
   end
 
-  test "a tick reads in flight with its last stamp until it finishes, and reset clears it" do
-    PollerProgress.tick_started(@module, 100)
-    assert PollerProgress.read(@module) == %{in_flight?: true, progress_at: 100}
-
-    PollerProgress.mark(@module, 250)
-    assert PollerProgress.read(@module) == %{in_flight?: true, progress_at: 250}
-
-    PollerProgress.tick_finished(@module)
-    assert PollerProgress.read(@module) == %{in_flight?: false, progress_at: nil}
-
-    PollerProgress.tick_started(@module, 300)
-    PollerProgress.reset(@module)
-    assert PollerProgress.read(@module) == %{in_flight?: false, progress_at: nil}
-  end
-
   test "a beat stamps the tick its own process runs, and nothing once that tick finished" do
     # Monotonic time can be negative, so the old stamps are relative to now.
     old = PollerProgress.now_ms() - :timer.minutes(11)

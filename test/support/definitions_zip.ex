@@ -13,11 +13,9 @@ defmodule Cinder.Test.DefinitionsZip do
   Builds an archive from `entries`, each `{name, data}` or `{name, data, opts}`.
 
   Entry options: `method` (8, DEFLATED, unless set; 0 is STORED; another value stores the data
-  as it is), `compressed` (the data bytes written, in place of the compressed `data`), `crc`,
-  `uncomp_size`, `version_needed` (20 unless set), `local_name` and `local_method` (the local
-  header's, when they differ from the central directory's), and `cd_comp_size` and
-  `cd_offset` (the central directory's compressed size and local header offset, in place of the
-  real ones).
+  as it is), `compressed` (the data bytes written, in place of the compressed `data`),
+  `uncomp_size`, `version_needed` (20 unless set), and `cd_comp_size` and `cd_offset` (the
+  central directory's compressed size and local header offset, in place of the real ones).
 
   Archive options, each in place of the real value in the end record: `entry_count`,
   `entries_this_disk` (the entry count on this disk, `entry_count` unless set) and `cd_offset`.
@@ -84,19 +82,17 @@ defmodule Cinder.Test.DefinitionsZip do
   defp entry_records({name, data, opts}, offset) do
     method = Keyword.get(opts, :method, 8)
     compressed = Keyword.get_lazy(opts, :compressed, fn -> compress(data, method) end)
-    crc = Keyword.get(opts, :crc, :erlang.crc32(data))
+    crc = :erlang.crc32(data)
     uncomp_size = Keyword.get(opts, :uncomp_size, byte_size(data))
     comp_size = byte_size(compressed)
     cd_comp_size = Keyword.get(opts, :cd_comp_size, comp_size)
     cd_offset = Keyword.get(opts, :cd_offset, offset)
     version = Keyword.get(opts, :version_needed, 20)
-    local_name = Keyword.get(opts, :local_name, name)
-    local_method = Keyword.get(opts, :local_method, method)
 
     local =
-      <<0x04034B50::little-32, version::little-16, 0::little-16, local_method::little-16,
-        0::little-32, crc::little-32, comp_size::little-32, uncomp_size::little-32,
-        byte_size(local_name)::little-16, 0::little-16, local_name::binary, compressed::binary>>
+      <<0x04034B50::little-32, version::little-16, 0::little-16, method::little-16, 0::little-32,
+        crc::little-32, comp_size::little-32, uncomp_size::little-32, byte_size(name)::little-16,
+        0::little-16, name::binary, compressed::binary>>
 
     header =
       <<0x02014B50::little-32, 20::little-16, version::little-16, 0::little-16, method::little-16,

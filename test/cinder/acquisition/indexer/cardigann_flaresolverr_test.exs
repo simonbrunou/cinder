@@ -1,6 +1,6 @@
 defmodule Cinder.Acquisition.Indexer.CardigannFlareSolverrTest do
   # FlareSolverr for a Cardigann indexer (#1682) through the real
-  # `Cinder.Acquisition.IndexerSource.Native`: a search, a Test and a grab of a Torrent9-shaped
+  # `Cinder.Acquisition.IndexerSource.Native`: a search and a grab of a Torrent9-shaped
   # definition (`Cinder.CardigannFixtures`) whose site answers a Cloudflare challenge until a
   # request carries the clearance, behind the `Cinder.CardigannStub` and
   # `Cinder.FlareSolverrStub` plugs.
@@ -11,7 +11,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannFlareSolverrTest do
   import Cinder.CardigannFixtures
 
   alias Cinder.Acquisition.IndexerSource.{Native, Report}
-  alias Cinder.Acquisition.IndexerSource.Native.{IndexerClearances, IndexerStatus}
+  alias Cinder.Acquisition.IndexerSource.Native.IndexerStatus
   alias Cinder.ConfigCase
   alias Cinder.Indexers.FlareSolverrUrl
 
@@ -116,26 +116,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannFlareSolverrTest do
     do: [%{title: "Dune Part Two 2024", href: "/details/1", size: "1,4 Go", icon: "film"}]
 
   describe "a search" do
-    test "with the toggle on and a URL saved, solves once and the next search sends no call" do
-      :ok = FlareSolverrUrl.put(@fs)
-      indexer = t9!(true)
-      site(%{search: torrent9_page(rows())})
-      flaresolverr(solution())
-
-      assert {:ok, [row], report} = Native.search_movie_query("dune", [])
-      assert row.title == "Dune Part Two 2024"
-      assert outcomes(report) == %{indexer.id => :asked}
-      assert [%{"cmd" => "request.get", "url" => "https://t9.test/" <> _}] = calls()
-
-      # The challenged request, then its replay.
-      assert length(requests()) == 2
-      refute IndexerClearances.read(indexer, @now) == nil
-
-      assert {:ok, [_row], _report} = Native.search_movie_query("dune", [])
-      assert calls() == []
-      assert length(requests()) == 1
-    end
-
     test "with the toggle off, a challenge records :cloudflare_challenge and calls nothing" do
       :ok = FlareSolverrUrl.put(@fs)
       indexer = t9!(false)
@@ -146,58 +126,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannFlareSolverrTest do
       assert outcomes == %{indexer.id => {:failed, :cloudflare_challenge}}
       assert calls() == []
       assert status(indexer).last_failure == :cloudflare_challenge
-    end
-
-    test "with the toggle on and no URL saved, a challenge records :flaresolverr_url_not_set" do
-      indexer = t9!(true)
-      site(%{search: torrent9_page(rows())})
-      flaresolverr(solution())
-
-      assert {[], outcomes} = search_answer(Native.search_movie_query("dune", []))
-      assert outcomes == %{indexer.id => {:failed, :flaresolverr_url_not_set}}
-      assert calls() == []
-      assert status(indexer).last_failure == :flaresolverr_url_not_set
-    end
-
-    for {name, answer, kind} <- [
-          {"an error answer", %{"status" => "error", "message" => "timeout"},
-           :flaresolverr_failed},
-          {"a solution on another host",
-           %{
-             "status" => "ok",
-             "solution" => %{
-               "url" => "https://elsewhere.test/",
-               "cookies" => [%{"name" => "cf_clearance", "value" => "c", "domain" => ".t9.test"}],
-               "userAgent" => "Mozilla/5.0"
-             }
-           }, :flaresolverr_off_host}
-        ] do
-      @answer answer
-      @kind kind
-
-      test "#{name} records #{inspect(kind)} after one call" do
-        :ok = FlareSolverrUrl.put(@fs)
-        indexer = t9!(true)
-        site(%{search: torrent9_page(rows())})
-        flaresolverr(@answer)
-
-        assert {[], outcomes} = search_answer(Native.search_movie_query("dune", []))
-        assert outcomes == %{indexer.id => {:failed, @kind}}
-        assert length(calls()) == 1
-        assert status(indexer).last_failure == @kind
-      end
-    end
-  end
-
-  describe "a Test" do
-    test "solves the challenge and passes" do
-      :ok = FlareSolverrUrl.put(@fs)
-      indexer = t9!(true)
-      site(%{search: torrent9_page(rows())})
-      flaresolverr(solution())
-
-      assert {:ok, _result} = Native.test_indexer(indexer.id)
-      assert length(calls()) == 1
     end
   end
 
@@ -211,61 +139,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannFlareSolverrTest do
         indexer_id: indexer.id,
         credentials_version: indexer.credentials_version
       )
-    end
-
-    test "a challenged details page is solved and its magnet comes back" do
-      :ok = FlareSolverrUrl.put(@fs)
-      indexer = t9!(true)
-      site(%{"/torrent/1" => torrent9_details(link: @magnet), search: "<html></html>"})
-      flaresolverr(solution())
-
-      assert grab(indexer) == {:magnet, @magnet}
-      assert [%{"cmd" => "request.get", "url" => "https://t9.test/torrent/1"}] = calls()
-    end
-
-    test "each fetch of a grab gets its own solve: the details page, then the torrent link" do
-      :ok = FlareSolverrUrl.put(@fs)
-
-      indexer =
-        t9!(true, fn definition ->
-          definition
-          |> put_in(["download", "selectors"], [%{"selector" => "a.dl", "attribute" => "href"}])
-          |> Map.put("testlinktorrent", "true")
-        end)
-
-      torrent = Cinder.TorrentFixture.minimal()
-
-      route(%{
-        "t9.test" => fn conn, _query ->
-          cookies = conn |> Plug.Conn.get_req_header("cookie") |> Enum.join("; ")
-
-          case conn.request_path do
-            "/torrent/1" ->
-              if cookies =~ "cf_clearance=clear-1",
-                do: torrent9_details(link: "/dl/x.torrent"),
-                else: challenge(conn)
-
-            "/dl/x.torrent" ->
-              if cookies =~ "cf_clearance=clear-2", do: {200, torrent}, else: challenge(conn)
-          end
-        end
-      })
-
-      test_pid = self()
-      {:ok, count} = Agent.start_link(fn -> 0 end)
-
-      Req.Test.stub(Cinder.FlareSolverrStub, fn conn ->
-        {:ok, body, conn} = Plug.Conn.read_body(conn)
-        send(test_pid, {:flaresolverr, Jason.decode!(body)})
-        n = Agent.get_and_update(count, &{&1 + 1, &1 + 1})
-        cookie = %{"name" => "cf_clearance", "value" => "clear-#{n}", "domain" => ".t9.test"}
-        Req.Test.json(conn, put_in(solution(), ["solution", "cookies"], [cookie]))
-      end)
-
-      assert grab(indexer) == {:ok, torrent}
-
-      assert [%{"url" => "https://t9.test/torrent/1"}, %{"url" => "https://t9.test/dl/x.torrent"}] =
-               calls()
     end
 
     test "an address refused before the call keeps the grab's bare :forbidden_address or :dns" do

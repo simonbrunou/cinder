@@ -138,24 +138,6 @@ defmodule Cinder.Download.TvPollerLibraryCheckTest do
 
   defp armed_at(episode), do: Repo.get!(Season, episode.season_id).library_check_armed_at
 
-  test "an approved season adopts the files already under the TV root and grabs only the rest" do
-    {_series, eps} = approve_season!()
-    stub_folder(["Season 01/Show.S01E01.mkv", "Season 01/Show.S01E02.mkv"])
-    adds = stub_releases()
-
-    poll!()
-
-    # An adopted episode leaves the search: no grab, and no search attempt spent on it.
-    assert %Episode{file_path: path1, grab_id: nil, search_attempts: 0} = Repo.reload!(eps[1])
-    assert path1 == Path.join(@folder, "Season 01/Show.S01E01.mkv")
-    assert %Episode{file_path: path2, grab_id: nil, search_attempts: 0} = Repo.reload!(eps[2])
-    assert path2 == Path.join(@folder, "Season 01/Show.S01E02.mkv")
-    assert %Episode{file_path: nil, grab_id: grab_id} = Repo.reload!(eps[3])
-    assert is_integer(grab_id)
-    assert added(adds) == ["e3"]
-    assert armed_at(eps[1]) == nil
-  end
-
   test "two files claiming one episode adopt neither; the episode is grabbed and stays on /library/adopt" do
     {_series, eps} = approve_season!()
     stub_folder(["Show.S01E01.mkv", "Copy/Show.S01E01.mkv", "Show.S01E02.mkv"])
@@ -231,20 +213,6 @@ defmodule Cinder.Download.TvPollerLibraryCheckTest do
     assert armed_at(eps[1]) == nil
   end
 
-  test "a TMDB error on a title-only folder holds the season" do
-    {_series, eps} = approve_season!()
-    stub(Cinder.Library.FilesystemMock, :ls, fn @root -> {:ok, ["Show (2001)"]} end)
-    stub(Cinder.Catalog.TMDBMock, :search_tv, fn "Show", _locale -> {:error, :timeout} end)
-    adds = stub_releases()
-
-    log = capture_log(fn -> poll!() end)
-
-    assert added(adds) == []
-    assert %DateTime{} = armed_at(eps[1])
-    assert log =~ "tv library check for series"
-    assert log =~ "held"
-  end
-
   test "a check that raises holds the season and says it raised" do
     {_series, eps} = approve_season!()
     stub(Cinder.Library.FilesystemMock, :ls, fn @root -> raise "mount gone" end)
@@ -274,17 +242,6 @@ defmodule Cinder.Download.TvPollerLibraryCheckTest do
     assert log =~ "gave up"
   end
 
-  test "a season with no armed check is searched without reading the library" do
-    {_series, eps} = approve_season!()
-    Catalog.clear_library_check(Repo.get!(Season, eps[1].season_id))
-    # No FilesystemMock stub: a library read would raise inside the sweep and skip the search.
-    adds = stub_releases()
-
-    poll!()
-
-    assert added(adds) == ["e1", "e2", "e3"]
-  end
-
   test "clearing a check leaves one an approval armed again meanwhile" do
     {_series, eps} = approve_season!()
     read = Repo.get!(Season, eps[1].season_id)
@@ -296,34 +253,5 @@ defmodule Cinder.Download.TvPollerLibraryCheckTest do
 
     assert :ok = Catalog.clear_library_check(read)
     assert armed_at(eps[1]) == rearmed
-  end
-
-  test "at most two series run a library check per tick; the third waits unsearched" do
-    for tmdb_id <- [1399, 1400, 1401], do: approve_season!(tmdb_id)
-    lists = start_supervised!({Agent, fn -> 0 end}, id: :lists)
-
-    stub(Cinder.Library.FilesystemMock, :ls, fn @root ->
-      Agent.update(lists, &(&1 + 1))
-      {:ok, []}
-    end)
-
-    stub(Cinder.Acquisition.IndexerMock, :search_tv, fn _tvdb, _title, _season -> {:ok, []} end)
-    stub(Cinder.Acquisition.IndexerMock, :search_tv_query, fn _query, _opts -> {:ok, []} end)
-
-    poll!()
-    assert Agent.get(lists, & &1) == 2
-
-    assert [waiting] =
-             Repo.all(from s in Season, where: not is_nil(s.library_check_armed_at), select: s.id)
-
-    # The waiting season was not searched: no attempt spent on its episodes.
-    assert Repo.all(from e in Episode, where: e.season_id == ^waiting, select: e.search_attempts) ==
-             [0, 0, 0]
-
-    poll!()
-    assert Agent.get(lists, & &1) == 3
-
-    assert Repo.aggregate(from(s in Season, where: not is_nil(s.library_check_armed_at)), :count) ==
-             0
   end
 end

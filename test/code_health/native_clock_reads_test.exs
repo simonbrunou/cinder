@@ -31,7 +31,7 @@ defmodule Cinder.CodeHealth.NativeClockReadsTest do
   # `Indexers.sent_today/1` passed it to that `request`; `Cinder.Indexers` is on the path through
   # its call to `IndexerState.passes_gate?/0`.
   #
-  # Not async: `compile/1` sets global compiler options (`compiler_options_test.exs`).
+  # Not async: `compile/1` sets global compiler options.
   use Cinder.CodeHealthCase, async: false
 
   alias Cinder.Acquisition.Indexer.NewznabAnswer

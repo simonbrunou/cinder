@@ -524,21 +524,6 @@ defmodule Cinder.Test.SidecarTransactionCase do
     end
   end
 
-  # A correction killed after its exchange: the corrected bytes and the pending record stay, and
-  # `recover/2` records them. The download keeps its bytes through that and a reset.
-  def assert_killed_correction_recovers(video, path, original, download) do
-    assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-    assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-    assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-    assert :ok = SidecarTransaction.reconcile(video, moviehash!(video))
-    assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-    assert File.read!(download) == original
-
-    assert :ok = reset(video)
-    assert File.read!(path) == original
-    assert File.read!(download) == original
-  end
-
   def fail_manifest_once do
     fail_once(%{
       operation: :write_exclusive,
@@ -610,11 +595,6 @@ defmodule Cinder.Test.SidecarTransactionCase do
     |> Map.put(:operation_id, operation_id)
   end
 
-  # The exchange a reset makes: puts `content` back where `current` is.
-  def write_back!(path, content, current) do
-    assert :ok = SidecarTransaction.AtomicFile.write(path, content, current)
-  end
-
   def use_barrier(barrier) do
     Application.put_env(:cinder, :filesystem, Cinder.Test.BarrierFilesystem)
 
@@ -625,16 +605,14 @@ defmodule Cinder.Test.SidecarTransactionCase do
     )
   end
 
-  # Runs `fun` until the exchange onto `path` committed and the displaced inode was disposed of
-  # (the `disposal:` option: `:discard`, the default, empties it for `write/3` and `write/4`,
-  # `:unlink` removes its workspace name for `swap/3`), then fails the next close of each
-  # descriptor in order: `:staged`, `:target`, or the workspace `:directory` (only after
-  # `:staged`, whose path it contains). Armed any earlier, a failure would hit the identity probes
-  # that verify the exchange instead. A `paused:` function runs while `fun` waits after the
-  # exchange. Returns `fun`'s result and the log; `fail_in_order/1` fails the test if a failure
-  # never fired.
+  # Runs `fun` until the exchange onto `path` committed and the displaced inode was emptied, then
+  # fails the next close of each descriptor in order: `:staged`, then the workspace
+  # `:directory` (only after `:staged`, whose path it contains). Armed any earlier, a failure
+  # would hit the identity probes that verify the exchange instead. A `paused:` function runs
+  # while `fun` waits after the exchange. Returns `fun`'s result and the log; `fail_in_order/1`
+  # fails the test if a failure never fired.
   def fail_close_after_exchange(path, descriptors, fun, opts \\ []) do
-    use_barrier(disposal_barrier(Keyword.get(opts, :disposal, :discard), path))
+    use_barrier(%{operation: :discard_bound, contains: path})
 
     with_log(fn ->
       task = Task.async(fun)
@@ -655,14 +633,7 @@ defmodule Cinder.Test.SidecarTransactionCase do
     end)
   end
 
-  def disposal_barrier(:discard, path), do: %{operation: :discard_bound, contains: path}
-
-  def disposal_barrier(:unlink, _path),
-    do: %{operation: :rm, contains: ".cinder-subtitle-sync-write-staged"}
-
   def close_source(:staged, _path), do: ".cinder-subtitle-sync-write-staged"
-
-  def close_source(:target, path), do: path
 
   def close_source(:directory, _path), do: ".cinder-subtitle-sync-cas-"
 
@@ -698,58 +669,12 @@ defmodule Cinder.Test.SidecarTransactionCase do
     assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
   end
 
-  # Runs `fun` with its write's exchange onto `path` committed and one step after it failed: the
-  # staged descriptor's close, the exchange's own acknowledgement, or the displaced inode's
-  # discard. Returns `fun`'s result and the log.
-  def unacknowledged_write(:close, path, fun),
-    do: fail_close_after_exchange(path, [:staged], fun)
-
-  def unacknowledged_write(:exchange, _path, fun) do
-    fail_once(%{
-      operation: :exchange,
-      source_contains: ".cinder-subtitle-sync-write-",
-      phase: :post_effect,
-      reason: :eio
-    })
-
-    with_log(fun)
-  end
-
-  def unacknowledged_write(:discard, path, fun) do
-    fail_once(%{
-      operation: :discard_bound,
-      source_contains: Path.basename(path),
-      phase: :post_effect,
-      reason: :eio
-    })
-
-    with_log(fun)
-  end
-
-  # The `{:publication_committed, detail}` each `unacknowledged_write/3` failure gives.
-  def unacknowledged_detail(:close), do: {:descriptor_close_failed, :eio}
-
-  def unacknowledged_detail(:exchange), do: {:effect_committed, "exchange", :eio}
-
-  def unacknowledged_detail(:discard), do: {:effect_committed, "discard_bound", :eio}
-
   # A reset that put the original back and retired it: no record and no reset journal.
   def assert_reset_finished(video, path, original, backup) do
     assert File.read!(path) == original
     assert File.read!(backup) == ""
     assert Manifest.sync(Manifest.read(video), "en") == nil
     assert reset_journal(video) == nil
-  end
-
-  # The one warning a recovery logs when its write published a correction, or restored the
-  # original, unacknowledged.
-  def assert_unacknowledged_warning(log, path, detail) do
-    assert [line] =
-             log
-             |> String.split("\n")
-             |> Enum.filter(&(&1 =~ "subtitle publication unacknowledged"))
-
-    assert line =~ "[warning] subtitle publication unacknowledged for #{path}: #{inspect(detail)}"
   end
 
   # A first correction killed just before its exchange: its staged bytes wait in the workspace
@@ -996,32 +921,6 @@ defmodule Cinder.Test.SidecarTransactionCase do
         committed = isinstance(exc, namespace["EffectCommittedError"])
         namespace["fail"](operation, "post_effect" if committed else "pre_effect", exc)
         sys.exit(1)
-    """)
-
-    helper
-  end
-
-  def legacy_identity_helper!(tmp, path_fragment, identity) do
-    helper = Path.join(tmp, "legacy_identity_helper.py")
-    real_helper = Path.expand("../../priv/rooted_fs.py", __DIR__)
-
-    File.write!(helper, """
-    import json
-    import os
-    import sys
-
-    if (
-        sys.argv[1] != "hold"
-        or #{inspect(path_fragment)} not in sys.argv[3]
-        or sys.argv[4] == "create"
-    ):
-        os.execv(sys.executable, [sys.executable, #{inspect(real_helper)}] + sys.argv[1:])
-
-    path = os.path.join(sys.argv[2], sys.argv[3])
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    print(json.dumps({"ok": {"fd": fd, "union_identity": #{Jason.encode!(identity)}}}), flush=True)
-    sys.stdin.buffer.read()
-    os.close(fd)
     """)
 
     helper

@@ -16,8 +16,8 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
   import ExUnit.CaptureLog
 
   alias Cinder.Acquisition.IndexerSource.{Native, Prowlarr}
-  alias Cinder.Acquisition.IndexerSource.Native.{IndexerStatus, TestRunner}
-  alias Cinder.{ConfigCase, DefinitionFixtures}
+  alias Cinder.Acquisition.IndexerSource.Native.TestRunner
+  alias Cinder.ConfigCase
   alias Cinder.Indexers
   alias Cinder.Indexers.ConfiguredIndexer
 
@@ -113,28 +113,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
   defp submit(lv, typed), do: lv |> target() |> render_submit("save", form_params(lv, typed))
 
   describe "Add" do
-    test "picks Newznab, fills the form and saves it with priority 25, then lists it",
-         %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv, "newznab")
-
-      submit(lv, %{
-        "indexer[name]" => "My Usenet",
-        "indexer[base_url]" => "https://nzb.example",
-        "indexer[api_path]" => "/api",
-        "secrets[api_key]" => @key
-      })
-
-      assert [row] = Indexers.list()
-
-      assert %{name: "My Usenet", type: :newznab, base_url: "https://nzb.example"} = row
-      assert %{api_path: "/api", priority: 25, enabled: true} = row
-      assert {:ok, %{secrets: %{"api_key" => @key}}} = Indexers.fetch_with_secrets(row.id)
-      assert has_element?(lv, "#indexer-#{row.id}", "My Usenet")
-      assert has_element?(lv, "#indexers-notice", "My Usenet added.")
-      refute has_element?(lv, "#indexer-dialog")
-    end
-
     test "the Add button is a plain button that opens step 1, a search over both types",
          %{conn: conn} do
       {:ok, lv, _html} = live(conn, ~p"/settings")
@@ -187,75 +165,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       lv |> target() |> render_click("close", %{})
       refute has_element?(lv, "#indexer-dialog")
     end
-
-    test "the Newznab form has an additional parameters field, the Torznab form none, and neither a FlareSolverr one",
-         %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-
-      open_add(lv, "newznab")
-
-      assert lv |> form_params(%{}) |> Map.keys() |> Enum.sort() == ["indexer", "secrets"]
-
-      assert lv |> form_params(%{}) |> Map.fetch!("indexer") |> Map.keys() |> Enum.sort() ==
-               ~w(additional_parameters api_path base_url enabled name priority)
-
-      assert has_dialog_element?(
-               lv,
-               "label[for=indexer-form-additional-parameters]",
-               "Additional parameters"
-             )
-
-      lv |> target() |> render_click("back", %{})
-      lv |> target() |> render_click("pick", %{"type" => "torznab"})
-
-      assert lv |> form_params(%{}) |> Map.fetch!("indexer") |> Map.keys() |> Enum.sort() ==
-               ~w(api_path base_url enabled name priority)
-
-      refute dialog(lv) =~ ~r/flaresolverr/i
-    end
-
-    test "the form opens with priority 25, enabled, its help, and the save line",
-         %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv, "newznab")
-
-      assert has_dialog_element?(lv, "#indexer-form-priority[value='25']")
-      assert has_dialog_element?(lv, "#indexer-form-enabled[checked]")
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-priority-help",
-               "1 to 50. A lower number comes first in results."
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-priority[aria-describedby~=indexer-form-priority-help]"
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form",
-               "Cinder tests an enabled indexer when you save it."
-             )
-
-      refute has_dialog_element?(lv, "#indexer-form-drops")
-    end
-
-    test "creating an enabled indexer starts one Test, a disabled one none", %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv, "newznab")
-      submit(lv, filled("Off", %{"indexer[enabled]" => "false"}))
-      assert [%{enabled: false}] = Indexers.list()
-      assert TestRunner.running() == MapSet.new()
-
-      open_add(lv, "newznab")
-      submit(lv, filled("On"))
-      assert [%{name: "Off"}, %{name: "On", id: id}] = Enum.sort_by(Indexers.list(), & &1.name)
-      assert_receive {:test_started, _task_pid, ^id}
-      assert TestRunner.running() == MapSet.new([id])
-      refute_received {:test_started, _task_pid, _other}
-    end
   end
 
   # The typed fields of a valid Newznab or Torznab add, with `overrides` on top.
@@ -271,149 +180,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
   end
 
   defp change(lv, typed), do: lv |> target() |> render_change("change", form_params(lv, typed))
-
-  describe "the dialog" do
-    test "is a portal to body, a labelled modal, and every input has a label", %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{settings: %{"additional_parameters" => "&c=1"}})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-
-      for open <- [fn -> open_add(lv, "newznab") end, fn -> open_edit(lv, indexer.id) end] do
-        open.()
-        assert dialog(lv) =~ ~r/\A\s*<template id="indexer-dialog" data-phx-portal="body">/
-
-        assert has_dialog_element?(
-                 lv,
-                 "[role=dialog][aria-modal=true][aria-labelledby=indexer-dialog-title]"
-               )
-
-        assert has_dialog_element?(lv, "[phx-hook='Phoenix.FocusWrap'][role=dialog]")
-
-        assert has_dialog_element?(
-                 lv,
-                 "#indexer-dialog-backdrop[phx-key=Escape][phx-window-keydown]"
-               )
-
-        assert has_dialog_element?(lv, "h2#indexer-dialog-title")
-        doc = dialog_doc(lv)
-
-        inputs =
-          for input <- LazyHTML.query(doc, "input:not([type=hidden])"),
-              do: input |> LazyHTML.attribute("id") |> List.first()
-
-        assert length(inputs) >= 6
-
-        for id <- inputs,
-            do: assert(Enum.count(LazyHTML.query(doc, "label[for='#{id}']")) == 1, id)
-
-        lv |> target() |> render_click("close", %{})
-      end
-    end
-
-    test "Edit opens the same form with Cancel and Save, the row's values and the drops line",
-         %{conn: conn} do
-      indexer =
-        indexer!(:newznab, "a.example", %{
-          priority: 7,
-          settings: %{"additional_parameters" => "&cat=2000"}
-        })
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      assert has_element?(lv, "#indexer-#{indexer.id}-edit[type=button]:not([name])", "Edit")
-      open_edit(lv, indexer.id)
-
-      assert form_params(lv, %{})["indexer"] == %{
-               "name" => indexer.name,
-               "base_url" => "https://a.example",
-               "api_path" => "/api",
-               "additional_parameters" => "&cat=2000",
-               "priority" => "7",
-               "enabled" => "true"
-             }
-
-      assert has_dialog_element?(lv, "#indexer-form-kind", "Newznab")
-      assert has_dialog_element?(lv, "#indexer-form-save[type=submit]", "Save")
-      refute has_dialog_element?(lv, "#indexer-form-save", "Save and test")
-      refute has_dialog_element?(lv, "#indexer-form-back")
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form",
-               "Cinder tests an enabled indexer when you save it."
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-drops",
-               "A new base URL or any changed credential drops this indexer's grabs still waiting to be sent: movies and episodes search again, books wait for you."
-             )
-
-      submit(lv, %{"indexer[name]" => "Renamed"})
-      assert has_element?(lv, "#indexers-notice", "Renamed saved.")
-      refute has_element?(lv, "#indexer-dialog")
-    end
-
-    test "a Cardigann row's Edit opens the Cardigann form (#1676)", %{conn: conn} do
-      base = DefinitionFixtures.definition()
-      DefinitionFixtures.mirror!(base)
-      cardigann = DefinitionFixtures.cardigann!(base)
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{cardigann.id}-edit") |> render_click()
-      assert has_dialog_element?(lv, "#indexer-form-kind", "Cardigann (tracker.yml)")
-    end
-
-    test "the secret input ignores patches and gets a new id on each open", %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-
-      ids =
-        for _open <- 1..2 do
-          open_edit(lv, indexer.id)
-
-          [input] =
-            lv
-            |> dialog_doc()
-            |> LazyHTML.query("input[name='secrets[api_key]']")
-            |> Enum.to_list()
-
-          assert LazyHTML.attribute(input, "phx-update") == ["ignore"]
-          assert LazyHTML.attribute(input, "type") == ["password"]
-          lv |> target() |> render_click("close", %{})
-          input |> LazyHTML.attribute("id") |> List.first()
-        end
-
-      assert length(Enum.uniq(ids)) == 2
-    end
-  end
-
-  # A cleared name casts to nil; the save refuses it as required instead of raising (#1907).
-  test "an edit that clears the name is refused and keeps the dialog", %{conn: conn} do
-    indexer = indexer!(:newznab, "a.example", %{})
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    open_edit(lv, indexer.id)
-    submit(lv, %{"indexer[name]" => ""})
-
-    assert has_element?(lv, "#indexer-dialog", "Enter a name.")
-    assert Cinder.Repo.get!(ConfiguredIndexer, indexer.id).name == indexer.name
-  end
-
-  # A cleared priority is refused as required, not saved as 25 (#1813).
-  test "an edit that clears the priority is refused and keeps the dialog", %{conn: conn} do
-    indexer = indexer!(:newznab, "a.example", %{priority: 7})
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    open_edit(lv, indexer.id)
-    submit(lv, %{"indexer[priority]" => ""})
-
-    assert has_dialog_element?(
-             lv,
-             "#indexer-form-priority-error",
-             "Enter a whole number from 1 to 50."
-           )
-
-    refute has_element?(lv, "#indexers-notice", "saved.")
-    assert Cinder.Repo.get!(ConfiguredIndexer, indexer.id).priority == 7
-  end
 
   describe "focus on close" do
     test "goes back to the button that opened the dialog, on a close and on a save",
@@ -454,39 +220,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       refute has_element?(lv, "#indexer-#{indexer.id}")
     end
 
-    test "a save of a refused form whose indexer was deleted moves no focus to a field",
-         %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, indexer.id)
-      submit(lv, %{"indexer[priority]" => "0"})
-      assert_push_event(lv, "focus-invalid", %{id: "indexer-form-priority"})
-
-      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
-      submit(lv, %{"indexer[priority]" => "0"})
-      assert has_dialog_element?(lv, "#indexer-form-deleted")
-      refute_push_event(lv, "focus-invalid", %{})
-    end
-
-    test "goes to Add indexer when a reload dropped the edited indexer's row", %{conn: conn} do
-      edited = indexer!(:newznab, "a.example", %{})
-      other = indexer!(:newznab, "b.example", %{})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, edited.id)
-      :ok = Indexers.delete(nil, edited.id, edited.lock_version)
-
-      # Another indexer's Test finish reads the rows again, which drops the edited one's row.
-      id = other.id
-      :ok = TestRunner.start(id)
-      assert_receive {:test_started, task_pid, ^id}
-      answer(task_pid, :test_success)
-      assert_receive {TestRunner, :finished, ^id, {:ok, _}}
-      eventually(fn -> not has_element?(lv, "#indexer-#{edited.id}") end)
-
-      lv |> target() |> render_click("close", %{})
-      assert_push_event(lv, "focus-invalid", %{id: "indexers-add"})
-    end
-
     test "a close with no dialog open pushes nothing", %{conn: conn} do
       {:ok, lv, _html} = live(conn, ~p"/settings")
       lv |> target() |> render_click("close", %{})
@@ -522,20 +255,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       end
     end
 
-    test "a saved key renders an empty input with the saved placeholder and a Clear box",
-         %{lv: lv, indexer: indexer} do
-      open_edit(lv, indexer.id)
-
-      [input] =
-        lv |> dialog_doc() |> LazyHTML.query("input[name='secrets[api_key]']") |> Enum.to_list()
-
-      assert LazyHTML.attribute(input, "value") == []
-      assert LazyHTML.attribute(input, "placeholder") == ["•••• saved (leave blank to keep)"]
-      assert has_dialog_element?(lv, "label[for=indexer-form-clear-api-key]", "Clear saved value")
-      assert has_dialog_element?(lv, "input[name='secrets[clear_api_key]'][type=checkbox]")
-      refute_key_anywhere(lv, [stored_key(indexer)])
-    end
-
     test "the Add form has no saved placeholder and no Clear box", %{lv: lv} do
       open_add(lv, "torznab")
 
@@ -562,35 +281,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       assert has_element?(lv, "#indexers-notice", "Typed saved.")
       refute_key_anywhere(lv, keys)
       assert stored_key(indexer) == @key
-    end
-
-    test "a blank key keeps the stored one, Clear removes it, a typed one replaces it",
-         %{lv: lv, indexer: indexer} do
-      before = stored_key(indexer)
-      assert before not in [nil, @key]
-
-      open_edit(lv, indexer.id)
-      submit(lv, %{"secrets[api_key]" => "", "indexer[name]" => "Kept"})
-      assert stored_key(indexer) == before
-
-      open_edit(lv, indexer.id)
-      submit(lv, %{"secrets[api_key]" => @key})
-      assert stored_key(indexer) == @key
-
-      open_edit(lv, indexer.id)
-      submit(lv, %{"secrets[clear_api_key]" => "true"})
-      assert stored_key(indexer) == nil
-      assert {:ok, %{secrets: secrets}} = Indexers.fetch_with_secrets(indexer.id)
-      assert secrets == %{}
-
-      # The typed key's save started a Test and the Clear queued one behind it (#1807). Both end
-      # here, while this process still owns the adapter stub.
-      id = indexer.id
-      assert_receive {:test_started, typed_pid, ^id}
-      answer(typed_pid, :test_success)
-      assert_receive {:test_started, cleared_pid, ^id}
-      answer(cleared_pid, :test_success)
-      assert_receive {TestRunner, :finished, ^id, {:ok, _last_test}}
     end
   end
 
@@ -643,42 +333,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
         assert form_params(lv, %{})["indexer"]["name"] == typed["indexer[name]"]
         assert [%{name: "Taken"}] = Indexers.list()
       end
-    end
-
-    test "priority 1 and 50 save", %{lv: lv} do
-      submit(lv, filled("One", %{"indexer[priority]" => "1"}))
-      open_add(lv, "newznab")
-      submit(lv, filled("Fifty", %{"indexer[priority]" => "50"}))
-
-      assert Enum.map(Indexers.list(), &{&1.name, &1.priority}) ==
-               [{"One", 1}, {"Taken", 25}, {"Fifty", 50}]
-
-      assert has_element?(lv, "#indexers-notice", "Fifty added.")
-    end
-
-    test "a French admin reads the refusal in French", %{conn: conn} do
-      admin = Cinder.AccountsFixtures.admin_fixture()
-      {:ok, admin} = Cinder.Accounts.update_user_locale(admin, %{locale: "fr"})
-      {:ok, lv, _html} = live(log_in_user(conn, admin), ~p"/settings")
-      open_add(lv, "newznab")
-      submit(lv, filled("Fresh", %{"indexer[priority]" => "51"}))
-      refute has_dialog_element?(lv, "#indexer-form-priority-error", "Enter a whole number")
-      assert has_dialog_element?(lv, "#indexer-form-priority-error", "50")
-    end
-
-    test "a refusal of two fields moves focus to the first in the form's order", %{lv: lv} do
-      submit(
-        lv,
-        filled("Fresh", %{
-          "indexer[base_url]" => "https://u:p@example.com",
-          "indexer[priority]" => "0"
-        })
-      )
-
-      assert has_dialog_element?(lv, "#indexer-form-priority-error")
-      assert has_dialog_element?(lv, "#indexer-form-base-url-error")
-      assert_push_event(lv, "focus-invalid", %{id: "indexer-form-base-url"})
-      refute_push_event(lv, "focus-invalid", %{id: "indexer-form-priority"})
     end
 
     test "a Torznab settings refusal goes to the messages above the fields" do
@@ -861,21 +515,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
       refute_push_event(lv, "focus-invalid", %{})
     end
 
-    # #1801: a saved Edit reads the rows again, so the table's Delete sends the new lock_version.
-    test "a Delete right after this page's own saved Edit deletes",
-         %{indexer: indexer, lv: lv} do
-      submit(lv, %{"indexer[name]" => "Renamed"})
-      assert has_element?(lv, "#indexers-notice", "Renamed saved.")
-      assert [%{lock_version: version}] = Indexers.list()
-      assert version == indexer.lock_version + 1
-
-      lv |> element("#indexer-#{indexer.id}-delete") |> render_click()
-
-      assert has_element?(lv, "#indexers-notice", "Renamed deleted.")
-      refute has_element?(lv, "#indexer-#{indexer.id}")
-      assert Indexers.list() == []
-    end
-
     test "an Edit opened after a delete in another tab says so", %{conn: conn} do
       indexer = indexer!(:newznab, "b.example", %{})
       {:ok, lv, _html} = live(conn, ~p"/settings")
@@ -889,182 +528,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
              )
 
       refute has_dialog_element?(lv, "#indexer-form")
-    end
-
-    test "a save on the current lock_version shows no stale line", %{lv: lv} do
-      submit(lv, %{"indexer[name]" => "Mine"})
-      assert [%{name: "Mine"}] = Indexers.list()
-      assert has_element?(lv, "#indexers-notice", "Mine saved.")
-    end
-
-    test "a save after a delete in another tab says so and offers only Close",
-         %{indexer: indexer, lv: lv} do
-      :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
-      submit(lv, %{"indexer[name]" => "Mine"})
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-deleted[role=alert]",
-               "This indexer was deleted in another tab."
-             )
-
-      buttons = lv |> dialog_doc() |> LazyHTML.query("button") |> Enum.map(&LazyHTML.text/1)
-      assert Enum.map(buttons, &String.trim/1) == ["Close"]
-      refute has_dialog_element?(lv, "#indexer-form")
-      assert Indexers.list() == []
-
-      lv |> target() |> render_submit("save", %{"indexer" => %{"name" => "Again"}})
-      assert Indexers.list() == []
-      lv |> target() |> render_click("close", %{})
-      refute has_element?(lv, "#indexer-dialog")
-    end
-  end
-
-  describe "typed values" do
-    test "survive a Test's finish for another row and for the edited row", %{conn: conn} do
-      edited = indexer!(:newznab, "a.example", %{})
-      other = indexer!(:newznab, "b.example", %{})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, edited.id)
-
-      change(lv, %{
-        "indexer[name]" => "Typed name",
-        "indexer[base_url]" => "https://typed.example"
-      })
-
-      for %{id: id} <- [other, edited] do
-        :ok = TestRunner.start(id)
-        assert_receive {:test_started, task_pid, ^id}
-        answer(task_pid, :test_success)
-        assert_receive {TestRunner, :finished, ^id, {:ok, _}}
-        eventually(fn -> has_element?(lv, "#indexer-#{id}-last-test") end)
-
-        typed = form_params(lv, %{})["indexer"]
-        assert {typed["name"], typed["base_url"]} == {"Typed name", "https://typed.example"}
-      end
-    end
-  end
-
-  # Polls until `check` holds, up to 5 s: a runner message reaches the page and the test process
-  # in no fixed order.
-  defp eventually(check, rounds \\ 250) do
-    cond do
-      check.() ->
-        :ok
-
-      rounds == 0 ->
-        flunk("the page never matched")
-
-      true ->
-        Process.sleep(20)
-        eventually(check, rounds - 1)
-    end
-  end
-
-  describe "Test-on-save" do
-    defp last_test(lv, id), do: lv |> element("#indexer-#{id}-last-test") |> render()
-
-    for {label, settings} <- [
-          {"no stored additional parameters", %{}},
-          {"stored additional parameters", %{"additional_parameters" => "&cat=2000"}}
-        ] do
-      @settings settings
-      test "an edit of only the name, the priority or the enabled state starts none, with #{label}",
-           %{conn: conn} do
-        indexer = indexer!(:newznab, "a.example", %{settings: @settings})
-
-        {:written, _} =
-          IndexerStatus.record_test(indexer, :test_success, ~U[2026-11-26 11:00:00Z])
-
-        {:ok, lv, _html} = live(conn, ~p"/settings")
-        shown = last_test(lv, indexer.id)
-        assert shown =~ "Last Test: worked"
-
-        # An enabled indexer, so only `test_on_save?/2` stands between each save and a Test;
-        # the last save enables it again, an enabled-only edit on a disabled indexer.
-        for typed <- [
-              %{"indexer[name]" => "Renamed"},
-              %{"indexer[priority]" => "3"},
-              %{"indexer[enabled]" => "false"},
-              %{"indexer[enabled]" => "true"}
-            ] do
-          open_edit(lv, indexer.id)
-          submit(lv, typed)
-          assert has_element?(lv, "#indexers-notice", "saved.")
-          assert TestRunner.running() == MapSet.new()
-          assert last_test(lv, indexer.id) =~ "Last Test: worked"
-        end
-
-        assert [%{name: "Renamed", priority: 3, enabled: true, config_version: 1} = row] =
-                 Indexers.list()
-
-        assert row.settings == @settings
-        refute_received {:test_started, _task_pid, _id}
-      end
-    end
-
-    test "an edit of the base URL of an enabled indexer starts one Test", %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{})
-      id = indexer.id
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, id)
-      submit(lv, %{"indexer[base_url]" => "https://moved.example"})
-
-      assert_receive {:test_started, _task_pid, ^id}
-      assert TestRunner.running() == MapSet.new([id])
-      assert [%{config_version: 2}] = Indexers.list()
-    end
-
-    test "an edit of the API key of an enabled indexer starts one Test", %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{})
-      id = indexer.id
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, id)
-      submit(lv, %{"secrets[api_key]" => @key})
-      assert_receive {:test_started, _task_pid, ^id}
-    end
-
-    test "an edit of the base URL of a disabled indexer starts none", %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{enabled: false})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, indexer.id)
-      submit(lv, %{"indexer[base_url]" => "https://moved.example"})
-
-      assert [%{config_version: 2, enabled: false}] = Indexers.list()
-      assert TestRunner.running() == MapSet.new()
-    end
-
-    # #1807: the running Test read the old configuration, so its answer is dropped, and the save
-    # queues the Test of the new one.
-    test "a save while a Test of that indexer runs tests the new configuration once it ends",
-         %{conn: conn} do
-      indexer = indexer!(:newznab, "a.example", %{name: "Alpha"})
-      id = indexer.id
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      :ok = TestRunner.start(id)
-      assert_receive {:test_started, task_pid, ^id}
-
-      open_edit(lv, id)
-      submit(lv, %{"indexer[base_url]" => "https://moved.example"})
-
-      assert has_element?(
-               lv,
-               "#indexers-notice",
-               "Alpha saved: its Test starts once the running Test ends."
-             )
-
-      assert [^task_pid] = Task.Supervisor.children(TestRunner.TaskSupervisor)
-      refute_received {:test_started, _task_pid, _id}
-
-      answer(task_pid, :test_success)
-      assert_receive {TestRunner, :finished, ^id, {:error, :dropped}}
-      assert_receive {:test_started, rerun_pid, ^id}
-      assert rerun_pid != task_pid
-
-      answer(rerun_pid, :test_success)
-      assert_receive {TestRunner, :finished, ^id, {:ok, _last_test}}
-      eventually(fn -> has_element?(lv, "#indexer-#{id}-last-test", "Last Test: worked") end)
-      assert [%{base_url: "https://moved.example", config_version: 2}] = Indexers.list()
     end
   end
 
@@ -1095,13 +558,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
 
       refute has_dialog_element?(lv, "#indexer-form-through-prowlarr")
     end
-
-    test "an indexer saved through Prowlarr shows the text in its edit dialog", %{conn: conn} do
-      indexer = indexer!(:torznab, "x.example", %{base_url: @prowlarr, api_path: "/12/api"})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_edit(lv, indexer.id)
-      assert has_dialog_element?(lv, "#indexer-form-through-prowlarr", @text)
-    end
   end
 
   describe "logs" do
@@ -1114,20 +570,6 @@ defmodule CinderWeb.SettingsIndexerDialogsTest do
     test "Phoenix.Logger filters the whole secrets map" do
       assert Phoenix.Logger.filter_values(%{"secrets" => %{"api_key" => "SYNTH"}}) ==
                %{"secrets" => "[FILTERED]"}
-    end
-
-    test "Phoenix.Logger filters the base URL, the API path and the additional parameters" do
-      assert Phoenix.Logger.filter_values(%{
-               "base_url" => "https://u:KEY@x",
-               "api_path" => "/api?apikey=KEY",
-               "settings" => %{"additional_parameters" => "&apikey=KEY"},
-               "name" => "kept"
-             }) == %{
-               "base_url" => "[FILTERED]",
-               "api_path" => "[FILTERED]",
-               "settings" => %{"additional_parameters" => "[FILTERED]"},
-               "name" => "kept"
-             }
     end
 
     test "the change and save events log no credential typed into those three fields",

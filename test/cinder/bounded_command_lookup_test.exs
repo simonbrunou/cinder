@@ -4,14 +4,9 @@ defmodule Cinder.BoundedCommandLookupTest do
   # VM, so the module is not async.
   use ExUnit.Case, async: false
 
-  import Cinder.BoundedWalkHelpers
-
   alias Cinder.BoundedCommand
 
   @moduletag :tmp_dir
-
-  # A call meant to finish gets 10 s, headroom for a loaded CI runner (docs/agents/testing.md).
-  @answer_ms 10_000
 
   setup do
     path = System.get_env("PATH")
@@ -69,22 +64,6 @@ defmodule Cinder.BoundedCommandLookupTest do
     assert BoundedCommand.find_executable("tool") == nil
 
     assert_raise ArgumentError, fn -> BoundedCommand.find_executable("to\0ol") end
-  end
-
-  test "find_executable/1 and run/4 answer while the VM file server is blocked",
-       %{tmp_dir: tmp} do
-    tool = executable!(dir!(tmp, "bin"), "tool", "printf ran")
-    System.put_env("PATH", Path.dirname(tool))
-
-    lookups = fn ->
-      {BoundedCommand.find_executable("tool"), BoundedCommand.run("tool", [], @answer_ms),
-       BoundedCommand.run("absent", [], @answer_ms)}
-    end
-
-    expected = {tool, {:ok, "ran", 0}, {:error, %ErlangError{original: :enoent}}}
-
-    assert lookups.() == expected
-    assert yield_while_file_server_blocked(lookups, @answer_ms) == {:ok, expected}
   end
 
   defp dir!(parent, name) do

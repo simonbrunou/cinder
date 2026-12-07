@@ -24,7 +24,7 @@ defmodule Cinder.TestPartitionsTest do
     end
 
     test "a path argument runs one process" do
-      for args <- [["test/mix"], ["test/mix/aliases_test.exs:9"], ["--seed", "0", "test/mix"]] do
+      for args <- [["test/mix"], ["test/mix/lost_tests_test.exs:9"], ["--seed", "0", "test/mix"]] do
         assert TestPartitions.plan(args, nil) == :one_process, inspect(args)
       end
     end

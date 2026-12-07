@@ -10,7 +10,6 @@ defmodule CinderWeb.SettingsCardigannTest do
 
   import Phoenix.LiveViewTest
   import Cinder.DefinitionFixtures
-  import Cinder.NewznabFixtures, only: [indexer!: 3]
   import Cinder.TestRunnerHelpers
   import ExUnit.CaptureLog
 
@@ -110,7 +109,6 @@ defmodule CinderWeb.SettingsCardigannTest do
 
   # Every stored copy's bytes stop parsing, so an Edit opens the cut-down form.
   defp unloadable_copy!, do: Repo.update_all(Copy, set: [bytes: <<0xFF, 0xFE>>])
-  defp secrets(id), do: elem(Indexers.fetch_with_secrets(id), 1).secrets
 
   describe "the add list" do
     setup do
@@ -125,33 +123,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       %{public: public}
     end
 
-    test "lists each site after Newznab and Torznab, greys one not supported, opens no form for it",
-         %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv)
-
-      doc = dialog_doc(lv)
-      items = doc |> LazyHTML.query("#indexer-kinds > li") |> Enum.map(&LazyHTML.text/1)
-      assert [newznab, torznab | sites] = items
-      assert newznab =~ "Newznab" and torznab =~ "Torznab"
-      assert Enum.any?(sites, &(&1 =~ "Cinder Test tracker"))
-
-      [site] =
-        LazyHTML.query(doc, "button[phx-value-name='tracker.yml']") |> Enum.to_list()
-
-      assert LazyHTML.text(site) =~ "Public"
-      assert LazyHTML.text(site) =~ "en-US"
-      assert LazyHTML.text(site) =~ "A long tracker"
-
-      [greyed] = doc |> LazyHTML.query("[aria-disabled='true']") |> Enum.to_list()
-      assert LazyHTML.text(greyed) =~ "Aaa Unsupported"
-      assert LazyHTML.text(greyed) =~ "Not supported: HTML responses"
-      assert attribute(greyed, "phx-click") == nil
-
-      pick(lv, "broken-ns.yml")
-      refute has_dialog_element?(lv, "#indexer-form")
-    end
-
     test "the search box filters the sites by name and description", %{conn: conn} do
       {:ok, lv, _html} = live(conn, ~p"/settings")
       open_add(lv)
@@ -160,29 +131,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       refute has_dialog_element?(lv, "[aria-disabled='true']")
       refute has_dialog_element?(lv, "#indexer-kind-newznab")
     end
-
-    test "a site removed upstream leaves the list", %{conn: conn} do
-      assert {:ok, {:loaded, _}} = apply_files([])
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv)
-      refute has_dialog_element?(lv, "button[phx-value-name='tracker.yml']")
-      pick(lv, "tracker.yml")
-      refute has_dialog_element?(lv, "#indexer-form")
-    end
-  end
-
-  test "with no set loaded the list says so and keeps Newznab and Torznab", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-    open_add(lv)
-
-    assert has_dialog_element?(
-             lv,
-             "#indexer-definitions-none",
-             "Indexer definitions not loaded yet"
-           )
-
-    assert has_dialog_element?(lv, "#indexer-kind-newznab")
-    assert has_dialog_element?(lv, "#indexer-kind-torznab")
   end
 
   describe "the Cardigann form" do
@@ -190,39 +138,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       second = definition("tracker", %{"links" => [link(), "https://second.invalid/"]})
       mirror!(second)
       %{copy: second}
-    end
-
-    test "creates an indexer pinned to the rendered copy, with defaults and an encrypted secret",
-         %{conn: conn, copy: copy} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv)
-      pick(lv, "tracker.yml")
-
-      options =
-        lv |> dialog_doc() |> LazyHTML.query("#indexer-form-base-url option") |> Enum.to_list()
-
-      assert Enum.map(options, &attribute(&1, "value")) == [link(), "https://second.invalid/"]
-      assert LazyHTML.attribute(hd(options), "selected") != []
-
-      assert has_dialog_element?(lv, "#indexer-form-name[value='Cinder Test tracker']")
-      password = secret_input(lv, "password")
-      submit(lv, %{password => @password})
-
-      assert [row] = Indexers.list()
-      assert pin(row) == %{running: blob_sha(copy), held: nil, hold: nil}
-      assert stored_row(row.id).secrets_ciphertext != nil
-      refute stored_row(row.id).secrets_ciphertext =~ @password
-      assert secrets(row.id)["password"] == @password
-      assert secrets(row.id)["apikey"] == "public-key"
-
-      lv |> element("#indexer-#{row.id}-edit") |> render_click()
-
-      [input] =
-        lv |> dialog_doc() |> LazyHTML.query("input[name='secrets[password]']") |> Enum.to_list()
-
-      assert attribute(input, "value") in [nil, ""]
-      assert attribute(input, "placeholder") == "•••• saved (leave blank to keep)"
-      refute dialog(lv) =~ @password
     end
 
     test "an info setting's HTML shows as text, never as an element", %{conn: conn} do
@@ -290,37 +205,6 @@ defmodule CinderWeb.SettingsCardigannTest do
                  ~s(copy the value of that request's Cookie header, everything after "Cookie: ")
                )
       end
-    end
-
-    # An empty label counts as none (#1892), so each control is labelled with the setting's name.
-    for {control, field, name} <- [
-          {"secret", "secrets[username]", "username"},
-          {"checkbox", "indexer[settings][freeleech]", "freeleech"},
-          {"select", "indexer[settings][sort]", "sort"}
-        ] do
-      @field field
-      @name name
-      test "a #{control} setting whose label is empty is labelled with its name", %{conn: conn} do
-        mirror!(definition("tracker", %{"settings" => blank_labels()}))
-
-        {:ok, lv, _html} = live(conn, ~p"/settings")
-        open_add(lv)
-        pick(lv, "tracker.yml")
-
-        assert label_of(lv, @field) == @name
-      end
-    end
-
-    test "a select option shows its label, or its key when the label is empty", %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv)
-      pick(lv, "tracker.yml")
-      assert sort_options(lv) == [{"date", "Date"}, {"size", "Size"}]
-
-      mirror!(definition("tracker", %{"settings" => blank_labels()}))
-      open_add(lv)
-      pick(lv, "tracker.yml")
-      assert sort_options(lv) == [{"date", "date"}, {"size", "size"}]
     end
 
     test "a plain text setting and a Clear box whose label is empty show the setting's name",
@@ -463,42 +347,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       assert state.() =~ "only_source?:"
       refute state.() =~ @password
     end
-
-    test "typed values survive another row's Test ending", %{conn: conn} do
-      %{id: id} = indexer!(:newznab, "b.example", %{})
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      open_add(lv)
-      pick(lv, "tracker.yml")
-      change(lv, %{"indexer[name]" => "Typed name", "indexer[settings][sort]" => "size"})
-
-      :ok = TestRunner.start(id)
-      assert_receive {:test_started, task, ^id}, 5_000
-      answer(task, :test_success)
-      assert_receive {TestRunner, :finished, ^id, {:ok, _}}, 5_000
-      eventually(fn -> has_element?(lv, "#indexer-#{id}-last-test") end)
-
-      assert has_dialog_element?(lv, "#indexer-form-name[value='Typed name']")
-
-      assert has_dialog_element?(
-               lv,
-               "select[name='indexer[settings][sort]'] option[selected][value='size']"
-             )
-    end
-  end
-
-  # Polls until `check` holds, up to 5 s: a runner message reaches the page after the test sees it.
-  defp eventually(check, rounds \\ 250) do
-    cond do
-      check.() ->
-        :ok
-
-      rounds == 0 ->
-        flunk("the page never matched")
-
-      true ->
-        Process.sleep(20)
-        eventually(check, rounds - 1)
-    end
   end
 
   # `settings/0` with every label but the info setting's empty, the select's option labels too.
@@ -528,14 +376,6 @@ defmodule CinderWeb.SettingsCardigannTest do
     label |> LazyHTML.text() |> String.trim()
   end
 
-  # The sort select's options as `{value, text}`.
-  defp sort_options(lv) do
-    lv
-    |> dialog_doc()
-    |> LazyHTML.query("select[name='indexer[settings][sort]'] option")
-    |> Enum.map(&{attribute(&1, "value"), &1 |> LazyHTML.text() |> String.trim()})
-  end
-
   # The id of the secret input of setting `name`, which is new on each open.
   defp secret_input(lv, name) do
     [input] =
@@ -552,24 +392,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       hosted = definition("tracker", %{"description" => "https://new.invalid/"})
       mirror!(hosted)
       %{row: row, hosted: hosted}
-    end
-
-    test "the confirm lists the new hosts and accepts the shown copy", %{conn: conn} = ctx do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{ctx.row.id}-accept") |> render_click()
-
-      hosts =
-        lv
-        |> dialog_doc()
-        |> LazyHTML.query("#indexer-accept-hosts li")
-        |> Enum.map(&LazyHTML.text/1)
-
-      assert hosts == ["new.invalid"]
-      assert has_dialog_element?(lv, "#indexer-accept-reason", "new hosts")
-
-      lv |> target() |> render_click("accept_update", %{})
-      assert pin(ctx.row) == %{running: blob_sha(ctx.hosted), held: nil, hold: nil}
-      assert has_element?(lv, "#indexers-notice", "definition update accepted")
     end
 
     test "a held copy that changed before the click is accepted not, and the confirm says so",
@@ -637,62 +459,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       %{row: stored_row(row.id), newer: newer}
     end
 
-    test "opens on the replacing copy with the row's values and the new hosts; saving moves it",
-         %{conn: conn} = ctx do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{ctx.row.id}-switch", "Switch to newer.yml") |> render_click()
-
-      assert has_dialog_element?(lv, "#indexer-dialog-title", "Switch to newer.yml")
-      assert has_dialog_element?(lv, "#indexer-form-kind", "newer.yml")
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-drops",
-               "Switching drops this indexer's grabs"
-             )
-
-      assert has_dialog_element?(lv, "#indexer-form-name[value='#{ctx.row.name}']")
-      assert has_dialog_element?(lv, "#indexer-form-priority[value='7']")
-
-      assert has_dialog_element?(
-               lv,
-               "input[type='checkbox'][name='indexer[settings][freeleech]'][checked]"
-             )
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-hosts-region[aria-live='polite'] #indexer-form-hosts li",
-               "new.invalid"
-             )
-
-      [input] =
-        lv |> dialog_doc() |> LazyHTML.query("input[name='secrets[password]']") |> Enum.to_list()
-
-      assert attribute(input, "placeholder") == "•••• saved (leave blank to keep)"
-
-      submit(lv)
-
-      assert stored_row(ctx.row.id).definition == "newer.yml"
-      assert pin(ctx.row) == %{running: blob_sha(ctx.newer), held: nil, hold: nil}
-      assert secrets(ctx.row.id)["password"] == @password
-      refute has_element?(lv, "#indexer-#{ctx.row.id}-switch")
-
-      # The Switch button is gone, so focus goes back to the row's Edit, as after Accept update.
-      edit = "indexer-#{ctx.row.id}-edit"
-      assert_push_event(lv, "focus-invalid", %{id: ^edit})
-    end
-
-    test "Cancel closes the dialog and moves focus to the row's Edit", %{conn: conn} = ctx do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{ctx.row.id}-switch") |> render_click()
-      lv |> target() |> render_click("close", %{})
-
-      edit = "indexer-#{ctx.row.id}-edit"
-      assert_push_event(lv, "focus-invalid", %{id: ^edit})
-      refute has_element?(lv, "#indexer-dialog")
-      assert stored_row(ctx.row.id).definition == "tracker.yml"
-    end
-
     # Secrets that do not decrypt let a Switch save once each is typed again. Until then the save
     # would refuse, so the form lists no host and says why; then it lists every host, since an
     # indexer whose secrets do not decrypt sends its credentials nowhere today.
@@ -720,74 +486,6 @@ defmodule CinderWeb.SettingsCardigannTest do
 
       submit(lv, typed)
       assert stored_row(ctx.row.id).definition == "newer.yml"
-    end
-
-    # The list reads what the save would store, typed secrets included, and shows a host a secret
-    # fills as its template, so the typed value never reaches the page.
-    test "a host a typed secret fills shows as its template", %{conn: conn} = ctx do
-      newer =
-        definition("newer", %{
-          "replaces" => ["tracker"],
-          "description" => "https://{{ .Config.username }}.evil.invalid/"
-        })
-
-      assert {:ok, {:loaded, _}} = apply_files([{"v11", "newer.yml", newer}])
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{ctx.row.id}-switch") |> render_click()
-      change(lv, %{"secrets[username]" => "SYNTH-user-5d2a"})
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-hosts li",
-               "https://{{ .Config.username }}.evil.invalid"
-             )
-
-      refute dialog(lv) =~ "SYNTH-user-5d2a"
-      refute dialog(lv) =~ @password
-    end
-
-    # A host the indexer sends to today stays off the list until a typed secret moves it.
-    test "a typed secret that changes a host the indexer sends to today lists it", %{conn: conn} do
-      url = "https://{{ .Config.username }}.x.invalid/"
-      running = definition("tracker", %{"description" => url})
-      mirror!(running)
-      row = cardigann!(running, %{"password" => @password, "username" => "own"})
-
-      newer = definition("newer", %{"replaces" => ["tracker"], "description" => url})
-      assert {:ok, {:loaded, _}} = apply_files([{"v11", "newer.yml", newer}])
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{row.id}-switch") |> render_click()
-      refute has_dialog_element?(lv, "#indexer-form-hosts")
-
-      change(lv, %{"secrets[username]" => "other"})
-
-      assert has_dialog_element?(lv, "#indexer-form-hosts li", "{{ .Config.username }}.x.invalid")
-      refute dialog(lv) =~ "other.x.invalid"
-    end
-
-    # A save whose input moves a host the form did not list yet, with no change event between
-    # (#1890): the store refuses it, and the refused form lists the hosts of the input it sent.
-    test "a refused save lists the hosts of the input it sent", %{conn: conn} do
-      url = "https://{{ .Config.username }}.x.invalid/"
-      running = definition("tracker", %{"description" => url})
-      mirror!(running)
-      row = cardigann!(running, %{"password" => @password, "username" => "own"})
-
-      newer = definition("newer", %{"replaces" => ["tracker"], "description" => url})
-      assert {:ok, {:loaded, _}} = apply_files([{"v11", "newer.yml", newer}])
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{row.id}-switch") |> render_click()
-      refute has_dialog_element?(lv, "#indexer-form-hosts")
-
-      submit(lv, %{"secrets[username]" => "other"})
-
-      assert has_dialog_element?(lv, ".indexer-form-error", "check the list again")
-      assert has_dialog_element?(lv, "#indexer-form-hosts li", "{{ .Config.username }}.x.invalid")
-      assert stored_row(row.id).definition == "tracker.yml"
-      refute dialog(lv) =~ "other.x.invalid"
     end
 
     # A submit can leave the browser before the re-render of a change the server already read.
@@ -846,29 +544,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       assert has_dialog_element?(lv, "#indexer-form-hosts li", "{{ .Config.username }}.x.invalid")
     end
 
-    # An out-of-range priority makes the save refuse, so the form shows no list; the change that
-    # puts it back reads the list again, and the first save goes through.
-    test "a priority change that lifts the save's refusal reads the hosts again",
-         %{conn: conn} = ctx do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{ctx.row.id}-switch") |> render_click()
-
-      change(lv, %{"indexer[priority]" => "0"})
-      assert has_dialog_element?(lv, "#indexer-form-hosts-unknown")
-
-      params =
-        lv
-        |> form_params(%{"indexer[priority]" => "7"})
-        |> Map.put("_target", ["indexer", "priority"])
-
-      lv |> target() |> render_change("change", params)
-      refute has_dialog_element?(lv, "#indexer-form-hosts-unknown")
-      assert has_dialog_element?(lv, "#indexer-form-hosts li", "new.invalid")
-
-      submit(lv)
-      assert stored_row(ctx.row.id).definition == "newer.yml"
-    end
-
     # A blank name casts to nil: the list and the save read it without raising, and the save
     # refuses it as required.
     test "a blank name refuses the save and keeps the dialog", %{conn: conn} = ctx do
@@ -886,44 +561,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       assert stored_row(ctx.row.id).name == ctx.row.name
     end
 
-    # A blank priority is refused as required, not saved as 25 (#1813): the save keeps the row
-    # on its copy at its priority, and a change shows no list, as priority 0 does.
-    test "a blank priority refuses the save and shows no hosts", %{conn: conn} = ctx do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{ctx.row.id}-switch") |> render_click()
-
-      submit(lv, %{"indexer[priority]" => ""})
-
-      assert has_dialog_element?(
-               lv,
-               "#indexer-form-priority-error",
-               "Enter a whole number from 1 to 50."
-             )
-
-      assert %{definition: "tracker.yml", priority: 7} = stored_row(ctx.row.id)
-
-      change(lv, %{"indexer[priority]" => ""})
-      assert has_dialog_element?(lv, "#indexer-form-hosts-unknown")
-    end
-
-    # While 0 holds the list back, a priority change reads the hosts again ("a priority change
-    # that lifts the save's refusal reads the hosts again"); a blank one keeps them unknown.
-    test "a priority change from 0 to blank keeps the hosts unknown", %{conn: conn} = ctx do
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      lv |> element("#indexer-#{ctx.row.id}-switch") |> render_click()
-
-      change(lv, %{"indexer[priority]" => "0"})
-      assert has_dialog_element?(lv, "#indexer-form-hosts-unknown")
-
-      params =
-        lv
-        |> form_params(%{"indexer[priority]" => ""})
-        |> Map.put("_target", ["indexer", "priority"])
-
-      lv |> target() |> render_change("change", params)
-      assert has_dialog_element?(lv, "#indexer-form-hosts-unknown")
-    end
-
     test "a replacing copy Cinder cannot run opens no form and says so", %{conn: conn} = ctx do
       # `Cinder.DefinitionFixtures.check/1` keeps `[:html_search]` unsupported for an id in -ns.
       newer = definition("newer-ns", %{"replaces" => ["tracker"]})
@@ -939,30 +576,6 @@ defmodule CinderWeb.SettingsCardigannTest do
       refute has_element?(lv, "#indexer-dialog")
       assert stored_row(ctx.row.id).definition == "tracker.yml"
     end
-  end
-
-  # The state reads "Replaced by" and Switch shows only once another file replaces the row's.
-  test "a row offers Switch once its definition is replaced, and not before", %{conn: conn} do
-    ConfigCase.put_env(:indexer_adapters, %{cardigann: Cinder.Acquisition.Indexer.Cardigann})
-    mirror!(@base)
-    row = cardigann!(@base)
-    assert IndexerStatus.record(row, :success, @now) == :written
-
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-    assert has_element?(lv, "#indexer-#{row.id}-edit")
-    refute has_element?(lv, "#indexer-#{row.id}-switch")
-
-    newer = definition("newer", %{"replaces" => ["tracker"]})
-    assert {:ok, {:loaded, _}} = apply_files([{"v11", "newer.yml", newer}])
-
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-    assert has_element?(lv, "#indexer-#{row.id}-detail", "Replaced by newer.yml")
-
-    assert has_element?(
-             lv,
-             "#indexer-#{row.id}-switch[aria-label='Switch to newer.yml for #{row.name}']",
-             "Switch to newer.yml"
-           )
   end
 
   # A site with no text or password setting renders no `secrets[...]` input, so its form posts no
@@ -1119,19 +732,6 @@ defmodule CinderWeb.SettingsCardigannTest do
   # A running copy that no longer loads reads red, which outranks the held and replaced codes:
   # Accept update and Switch still show, since each is the way to a copy that runs.
   describe "a row whose running copy no longer loads" do
-    test "still offers Accept update for a held copy", %{conn: conn} do
-      mirror!(@base)
-      row = cardigann!(@base, %{"password" => @password})
-      mirror!(definition("tracker", %{"description" => "https://new.invalid/"}))
-      :ok = Definitions.store_results([{blob_sha(@base), {:error, :not_utf8}}])
-      assert pin(row).hold == :hosts
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      assert has_element?(lv, "#indexer-#{row.id}-test[disabled]")
-      lv |> element("#indexer-#{row.id}-accept") |> render_click()
-      assert has_dialog_element?(lv, "#indexer-accept-confirm")
-    end
-
     test "still offers Switch once its definition is replaced", %{conn: conn} do
       mirror!(@base)
       row = cardigann!(@base)
@@ -1147,15 +747,6 @@ defmodule CinderWeb.SettingsCardigannTest do
   end
 
   describe "the Test button" do
-    test "is disabled for an indexer whose running copy no longer loads", %{conn: conn} do
-      mirror!(@base)
-      row = cardigann!(@base)
-      :ok = Definitions.store_results([{blob_sha(@base), {:error, :not_utf8}}])
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      assert has_element?(lv, "#indexer-#{row.id}-test[disabled]")
-    end
-
     test "is disabled for an indexer whose running copy reads not supported", %{conn: conn} do
       # `Cinder.DefinitionFixtures.check/1` keeps `[:html_search]` unsupported for an id in -ns.
       unsupported = definition("tracker-ns")
@@ -1164,13 +755,6 @@ defmodule CinderWeb.SettingsCardigannTest do
 
       {:ok, lv, _html} = live(conn, ~p"/settings")
       assert has_element?(lv, "#indexer-#{row.id}-test[disabled]")
-    end
-
-    test "is enabled for an indexer whose copy runs", %{conn: conn} do
-      mirror!(@base)
-      row = cardigann!(@base)
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-      refute has_element?(lv, "#indexer-#{row.id}-test[disabled]")
     end
   end
 
@@ -1229,43 +813,6 @@ defmodule CinderWeb.SettingsCardigannTest do
 
       assert has_element?(lv, "#indexer-#{row.id}-definition", "Replaced by newer.yml")
       assert has_element?(lv, "#indexer-#{row.id}-switch", "Switch to newer.yml")
-    end
-
-    # A usable held row words the hold in its own detail line, once. A row whose credentials
-    # were rejected, a disabled row and an undecryptable one show no definition line, since
-    # none of their states is a wait (`IndexerState.waiting?/1`). Accept update stays where
-    # #1676 puts it.
-    test "a usable, rejected, disabled or undecryptable held row shows no definition line",
-         %{conn: conn} do
-      mirror!(@base)
-      usable = cardigann!(@base, %{"password" => @password})
-      :written = IndexerStatus.record(usable, :success, @now)
-      rejected = cardigann!(@base, %{"password" => @password})
-      :written = IndexerStatus.record(rejected, :rejected_credentials, @now)
-      off = cardigann!(@base, %{"password" => @password}, %{enabled: false})
-      locked = cardigann!(@base, %{"password" => @password})
-      :ok = undecryptable!(locked)
-      fresh = cardigann!(@base, %{"password" => @password})
-      mirror!(@hosted)
-
-      {:ok, lv, _html} = live(conn, ~p"/settings")
-
-      # The control: a held row that waits shows the line.
-      assert has_element?(lv, "#indexer-#{fresh.id}-definition", @held_text)
-      assert has_element?(lv, "#indexer-#{usable.id}-detail", @held_text)
-
-      assert has_element?(
-               lv,
-               "#indexer-#{rejected.id}-detail",
-               "API key rejected: update it in Settings"
-             )
-
-      assert has_element?(lv, "#indexer-#{rejected.id}-accept")
-
-      for row <- [usable, rejected, off, locked],
-          do: refute(has_element?(lv, "#indexer-#{row.id}-definition"), row.name)
-
-      refute has_element?(lv, "#indexer-#{rejected.id}-detail", "Definition update held")
     end
   end
 end

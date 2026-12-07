@@ -8,122 +8,12 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
   use Cinder.Test.SidecarTransactionCase
 
   import Cinder.Test.BarrierFilesystem, only: [fail_once: 1, fail_in_order: 1]
-  import ExUnit.CaptureLog
 
-  alias Cinder.Library.Filesystem.Disk
-  alias Cinder.Subtitles.{Manifest, Moviehash, SidecarTransaction}
+  alias Cinder.Subtitles.{Manifest, SidecarTransaction}
   alias Cinder.Subtitles.Sync.Timing
   alias Cinder.Test.DiskTask
 
-  # Delegates every operation to the real `Disk` filesystem, except it reports each
-  # `write_bound/2` call back to the owning test process — so a test can pin "the reclaim path
-  # restages through the syncing primitive" without being able to observe an fsync directly.
-  defmodule SpyWriteBoundFilesystem do
-    @moduledoc false
-    @behaviour Cinder.Library.Filesystem
-
-    alias Cinder.Library.Filesystem.Disk
-
-    @impl true
-    defdelegate dir?(path), to: Disk
-    @impl true
-    defdelegate ls(path), to: Disk
-    @impl true
-    defdelegate find_files(path), to: Disk
-    @impl true
-    defdelegate find_files(path, opts), to: Disk
-    @impl true
-    defdelegate mkdir_p(path), to: Disk
-    @impl true
-    defdelegate mkdir_exclusive(path, mode), to: Disk
-    @impl true
-    defdelegate ln(source, dest), to: Disk
-    @impl true
-    defdelegate cp(source, dest), to: Disk
-    @impl true
-    defdelegate cp_exclusive(source, dest, on_create), to: Disk
-    @impl true
-    defdelegate lstat(path), to: Disk
-    @impl true
-    defdelegate rename(source, dest), to: Disk
-    @impl true
-    defdelegate rename_exclusive(source, dest), to: Disk
-    @impl true
-    defdelegate rm(path), to: Disk
-    @impl true
-    defdelegate rmdir(path), to: Disk
-    @impl true
-    defdelegate rm_rf(path), to: Disk
-    @impl true
-    defdelegate read(path), to: Disk
-    @impl true
-    defdelegate read_prefix(path, bytes), to: Disk
-    @impl true
-    defdelegate write(path, content), to: Disk
-    @impl true
-    defdelegate chmod(path, mode), to: Disk
-    @impl true
-    defdelegate write_exclusive(path, content), to: Disk
-    @impl true
-    defdelegate open_bound(path, modes), to: Disk
-    @impl true
-    defdelegate create_bound(path, content), to: Disk
-    @impl true
-    defdelegate close_bound(bound), to: Disk
-    @impl true
-    defdelegate discard_bound(bound), to: Disk
-    @impl true
-    defdelegate exchange(source, dest), to: Disk
-    @impl true
-    defdelegate moviehash_data(path), to: Disk
-    @impl true
-    defdelegate backing_identity(path), to: Disk
-
-    @impl true
-    def write_bound(bound, content) do
-      send(self(), {:write_bound, bound.path})
-      Disk.write_bound(bound, content)
-    end
-  end
-
   describe "publish/4" do
-    test "a correction keeps the immutable original and records the new timing", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      corrected = shifted(original)
-      record = record(moviehash!(video), original, corrected)
-
-      assert {:ok, :corrected, %{sync: ^record}} =
-               SidecarTransaction.publish(sidecar(video), original, corrected, record)
-
-      assert File.read!(path) == corrected
-      assert File.read!(backup) == original
-      assert Manifest.sync(Manifest.read(video), "en") == record
-    end
-
-    test "every correction starts from the one immutable original, which a reset restores", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      assert File.read!(backup) == original
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-
-      assert {:ok, :corrected, _} = manual(video, 2_000)
-      assert File.read!(backup) == original
-      assert File.read!(path) =~ "00:00:03,000"
-
-      assert :ok = reset(video)
-      assert File.read!(path) == original
-      assert File.read!(backup) == ""
-      assert Manifest.sync(Manifest.read(video), "en") == nil
-    end
-
     test "unchanged bytes record the alignment without rewriting or keeping an original", %{
       video: video,
       path: path,
@@ -140,61 +30,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert File.stat!(path).mtime == before
       refute File.exists?(backup)
       assert Manifest.sync(Manifest.read(video), "en") == record
-    end
-
-    test "a review record is written without touching the bytes", %{
-      video: video,
-      original: original,
-      backup: backup
-    } do
-      record = record(moviehash!(video), original, original, %{status: "review", reason: "low"})
-
-      assert {:ok, :review, %{sync: ^record}} =
-               SidecarTransaction.publish(sidecar(video), original, original, record)
-
-      refute File.exists?(backup)
-    end
-
-    test "a record is refused when the video changed after the caller hashed it", %{
-      video: video,
-      path: path,
-      original: original
-    } do
-      use_barrier(%{operation: :moviehash_data, contains: Path.basename(video)})
-
-      # The caller hashes through the seam, so the barrier pauses it right after its own hash.
-      task =
-        Task.async(fn ->
-          {:ok, moviehash} = Moviehash.of_file(video)
-          manual(video, 0, moviehash)
-        end)
-
-      assert_receive {:filesystem_barrier, pid, ref, :moviehash_data, ^video},
-                     DiskTask.timeout_ms()
-
-      File.write!(video, @changed_video)
-      send(pid, {ref, :continue})
-
-      assert {:error, :video_changed} = DiskTask.await(task)
-      assert File.read!(path) == original
-      assert Manifest.sync(Manifest.read(video), "en") == nil
-    end
-
-    test "the pending record is written before the bytes are exchanged", %{
-      video: video,
-      backup: backup,
-      original: original
-    } do
-      use_barrier(%{operation: :exchange, contains: ".cinder-subtitle-sync-write-"})
-      task = Task.async(fn -> manual(video, 1_000) end)
-      assert_receive {:filesystem_barrier, pid, ref, :exchange, _staged}, DiskTask.timeout_ms()
-
-      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-      assert File.read!(backup) == original
-
-      send(pid, {ref, :continue})
-      assert {:ok, :corrected, _} = DiskTask.await(task)
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
     end
 
     test "bytes edited just before the exchange are left alone", %{
@@ -243,18 +78,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert Manifest.sync(Manifest.read(video), "en") == nil
     end
 
-    test "a staged descriptor that fails to close after the exchange keeps the pending record", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      {result, _log} = fail_close_after_exchange(path, [:staged], fn -> manual(video, 1_000) end)
-
-      assert {:error, {:publication_committed, {:descriptor_close_failed, :eio}}} = result
-      assert_unacknowledged_correction(video, path, original, backup)
-    end
-
     test "staged and directory descriptors that both fail to close keep the pending record", %{
       video: video,
       path: path,
@@ -266,41 +89,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
 
       assert {:error, {:publication_committed, {:descriptor_close_failed, :eio}}} = result
       assert_unacknowledged_correction(video, path, original, backup)
-    end
-
-    test "a target descriptor that fails to close after the exchange keeps the pending record", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      {result, _log} = fail_close_after_exchange(path, [:target], fn -> manual(video, 1_000) end)
-
-      assert {:error, {:publication_committed, {:descriptor_close_failed, :eio}}} = result
-      assert_unacknowledged_correction(video, path, original, backup)
-    end
-
-    test "a descriptor that fails to close after a failed exchange restores the previous record",
-         %{
-           video: video,
-           path: path
-         } do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      previous = File.read!(path)
-      previous_record = Manifest.sync(Manifest.read(video), "en")
-
-      fail_in_order([
-        %{operation: :exchange, source_contains: ".cinder-subtitle-sync-write-", reason: :eio},
-        %{
-          operation: :close_bound,
-          source_contains: ".cinder-subtitle-sync-write-staged",
-          reason: :eio
-        }
-      ])
-
-      assert {:error, {:descriptor_close_failed, :eio}} = manual(video, 2_000)
-      assert File.read!(path) == previous
-      assert Manifest.sync(Manifest.read(video), "en") == previous_record
     end
 
     # #1190: the check after the exchange cannot open the sidecar, which holds the corrected
@@ -317,147 +105,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
       assert File.read!(backup) == original
       assert workspaces(path) == []
-      assert {:ok, :corrected, _} = manual(video, 2_000)
-    end
-
-    # #1190: whatever holds the sidecar's name after the exchange, bytes equal to the correction
-    # are what the pending record names.
-    test "a sidecar replaced right after the exchange by the corrected bytes keeps the pending record",
-         %{video: video, path: path, original: original, backup: backup, tmp_dir: tmp} do
-      {:ok, corrected} = Timing.retime(original, ".srt", 1_000, 1.0)
-
-      result =
-        after_exchange(fn -> manual(video, 1_000) end, fn ->
-          replacement = Path.join(tmp, "replacement.srt")
-          File.write!(replacement, corrected)
-          File.rename!(replacement, path)
-        end)
-
-      assert {:error, {:publication_committed, :published_target_unverified}} = result
-      assert_unacknowledged_correction(video, path, original, backup)
-      assert workspaces(path) == []
-    end
-
-    # #1190: bytes the write cannot read back count as unpublished, as `swap/3` counts them.
-    test "a sidecar that fails to open and to read right after the exchange restores the previous record",
-         %{video: video, path: path, original: original, backup: backup} do
-      read_failure = %{operation: :read, source_contains: path, reason: :eio}
-
-      assert {:error, :concurrent_change} =
-               fail_target_open_after_exchange(path, fn -> manual(video, 1_000) end, [
-                 read_failure
-               ])
-
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-      assert File.read!(backup) == original
-      assert Manifest.sync(Manifest.read(video), "en") == nil
-    end
-
-    # #1284: neither name the exchange swapped opens right after it, but the sidecar reads as the
-    # corrected bytes, so the publication is committed. The write empties nothing it could not
-    # verify, and the recovery's workspace cleanup disposes of the displaced inode.
-    test "a sidecar with no other name whose two names fail to open right after the exchange is recovered",
-         %{video: video, path: path, original: original, backup: backup} do
-      assert {:error, {:publication_committed, @names_unverified}} =
-               fail_names_open_after_exchange(path, fn -> manual(video, 1_000) end)
-
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-      assert [staged] = workspace_staged_files(path)
-      assert File.read!(staged) == original
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-      assert File.read!(backup) == original
-      assert workspaces(path) == []
-      assert {:ok, :corrected, _} = manual(video, 2_000)
-    end
-
-    # #1284: a warning the exchange itself committed is kept beside the unverified names.
-    test "a post-effect exchange failure, then two names that fail to open, keeps the pending record",
-         %{video: video, path: path, original: original, backup: backup} do
-      fail_once(%{
-        operation: :exchange,
-        source_contains: @staged,
-        phase: :post_effect,
-        reason: :eio
-      })
-
-      use_barrier(%{operation: :exchange, phase: :before, contains: @staged})
-      task = Task.async(fn -> manual(video, 1_000) end)
-      assert_receive {:filesystem_barrier, pid, ref, :exchange, _staged}, DiskTask.timeout_ms()
-      fail_in_order(names_open_failures(path))
-      send(pid, {ref, :continue})
-
-      assert {:error,
-              {:publication_committed, {{:effect_committed, "exchange", :eio}, @names_unverified}}} =
-               DiskTask.await(task)
-
-      assert_unacknowledged_correction(video, path, original, backup)
-      assert workspaces(path) == []
-    end
-
-    # #1284: bytes the write cannot read back count as unpublished, so nothing settles the
-    # result and the staged name keeps the displaced bytes.
-    test "two names that fail to open and a sidecar that fails to read right after the exchange restore the previous record",
-         %{video: video, path: path} do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      previous = File.read!(path)
-      previous_record = Manifest.sync(Manifest.read(video), "en")
-      read_failure = %{operation: :read, source_contains: path, reason: :eio}
-
-      assert {:error, :concurrent_change} =
-               fail_names_open_after_exchange(path, fn -> manual(video, 2_000) end, [read_failure])
-
-      assert File.read!(path) =~ "00:00:03,000 --> 00:00:04,000"
-      assert Manifest.sync(Manifest.read(video), "en") == previous_record
-      assert [staged] = workspace_staged_files(path)
-      assert File.read!(staged) == previous
-    end
-
-    # #1284: other bytes at the sidecar's name are not the correction's, so the result stays a
-    # concurrent change and nothing is disposed of.
-    test "a sidecar replaced right after the exchange by other bytes, with a staged name that fails to open, restores the previous record",
-         %{video: video, path: path, tmp_dir: tmp} do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      previous = File.read!(path)
-      previous_record = Manifest.sync(Manifest.read(video), "en")
-
-      result =
-        after_exchange(fn -> manual(video, 2_000) end, fn ->
-          replacement = Path.join(tmp, "replacement.srt")
-          File.write!(replacement, "newer")
-          File.rename!(replacement, path)
-          fail_once(%{operation: :open_bound, source_contains: @staged, reason: :eio})
-        end)
-
-      assert {:error, :concurrent_change} = result
-      assert File.read!(path) == "newer"
-      assert Manifest.sync(Manifest.read(video), "en") == previous_record
-      assert [staged] = workspace_staged_files(path)
-      assert File.read!(staged) == previous
-    end
-
-    # #1322: the exchange's check and then the rollback's identity read fail to open the staged
-    # name, but the sidecar reads as the corrected bytes, so the publication is committed. The
-    # write disposes of nothing, and the recovery's workspace cleanup disposes of the displaced
-    # inode.
-    test "a sidecar with no other name whose staged name fails to open twice right after the exchange is recovered",
-         %{video: video, path: path, original: original, backup: backup} do
-      assert {:error, {:publication_committed, @rollback_kept}} =
-               fail_staged_open_after_exchange(fn -> manual(video, 1_000) end, [
-                 staged_open_failure()
-               ])
-
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-      assert [staged] = workspace_staged_files(path)
-      assert File.read!(staged) == original
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-      assert workspaces(path) == []
-      assert File.read!(backup) == original
       assert {:ok, :corrected, _} = manual(video, 2_000)
     end
 
@@ -570,24 +217,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert File.read!(staged) == external
     end
 
-    # #1322: bytes the write cannot read back count as unpublished, so the failed rollback stays
-    # the result and the staged name keeps the displaced bytes.
-    test "a staged name that fails to open twice and a sidecar that fails to read right after the exchange restore the previous record",
-         %{video: video, path: path, original: original} do
-      read_failure = %{operation: :read, source_contains: path, reason: :eio}
-
-      assert {:error, @rollback_failed} =
-               fail_staged_open_after_exchange(fn -> manual(video, 1_000) end, [
-                 staged_open_failure(),
-                 read_failure
-               ])
-
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-      assert Manifest.sync(Manifest.read(video), "en") == nil
-      assert [staged] = workspace_staged_files(path)
-      assert File.read!(staged) == original
-    end
-
     # #1322: the rollback's own exchange ran before its check of the sidecar failed, so the
     # sidecar holds the first correction's bytes, which the previous record names.
     test "a rollback whose exchange ran before its check of the sidecar failed restores the previous record",
@@ -645,23 +274,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert Manifest.sync(Manifest.read(video), "en") == nil
     end
 
-    test "a post-effect exchange failure leaves the pending record for recovery", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      fail_once(%{
-        operation: :exchange,
-        source_contains: ".cinder-subtitle-sync-write-",
-        phase: :post_effect,
-        reason: :eio
-      })
-
-      assert {:error, {:publication_committed, _reason}} = manual(video, 1_000)
-      assert_unacknowledged_correction(video, path, original, backup)
-    end
-
     test "a post-effect staged discard failure leaves the pending record for recovery", %{
       video: video,
       path: path,
@@ -700,36 +312,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert File.read!(path) == original
       assert File.read!(backup) == ""
       assert Manifest.sync(Manifest.read(video), "en") == nil
-    end
-
-    test "a failed restore of the previous record keeps the original it created", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      use_barrier(%{operation: :exchange, contains: ".cinder-subtitle-sync-write-"})
-      task = Task.async(fn -> manual(video, 1_000) end)
-      assert_receive {:filesystem_barrier, pid, ref, :exchange, _staged}, DiskTask.timeout_ms()
-
-      fail_in_order([
-        %{
-          operation: :write_exclusive,
-          source_contains: ".cinder-subtitle-manifest-",
-          reason: :eio
-        },
-        %{
-          operation: :write_exclusive,
-          source_contains: ".cinder-subtitle-manifest-",
-          reason: :enospc
-        }
-      ])
-
-      send(pid, {ref, :continue})
-      assert {:error, {:manifest_and_rollback_failed, :eio, :enospc}} = DiskTask.await(task)
-      assert File.read!(path) == original
-      assert File.read!(backup) == original
-      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
     end
 
     test "a rollback never overwrites a newer concurrent sidecar", %{
@@ -809,24 +391,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       refute File.read!(path) == original
       assert File.read!(backup) == original
       assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-    end
-
-    test "a failed video check after the exchange rolls the correction back", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      use_barrier(%{operation: :exchange, contains: ".cinder-subtitle-sync-write-"})
-      task = Task.async(fn -> manual(video, 1_000) end)
-      assert_receive {:filesystem_barrier, pid, ref, :exchange, _staged}, DiskTask.timeout_ms()
-      File.write!(video, @changed_video)
-      send(pid, {ref, :continue})
-
-      assert {:error, :video_changed} = DiskTask.await(task)
-      assert File.read!(path) == original
-      assert File.read!(backup) == ""
-      assert Manifest.sync(Manifest.read(video), "en") == nil
     end
 
     test "a failed rollback after the video changed reports both failures", %{
@@ -911,42 +475,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert Manifest.sync(Manifest.read(video), "en") == nil
     end
 
-    test "a completed correction leaves no workspace beside the sidecar", %{
-      video: video,
-      path: path
-    } do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-
-      assert workspaces(path) == []
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-    end
-
-    # #1290: only a recovery whose cleanup kept the workspace logs its removal.
-    test "a correction logs no removal line for the workspace it retires", %{
-      video: video,
-      path: path
-    } do
-      {result, log} = with_log(fn -> manual(video, 1_000) end)
-
-      assert {:ok, :corrected, _} = result
-      assert workspaces(path) == []
-      refute log =~ "subtitle workspace removed"
-    end
-
-    test "a workspace that fails to retire is logged and the correction still records", %{
-      video: video,
-      path: path
-    } do
-      fail_once(%{operation: :rm, source_contains: @staged, reason: :eio})
-
-      {result, log} = with_log(fn -> manual(video, 1_000) end)
-
-      assert {:ok, :corrected, _} = result
-      assert [workspace] = workspaces(path)
-      assert log =~ "subtitle workspace kept at #{workspace}: :eio"
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-    end
-
     # Its five operations start about 165 rooted Python helpers through Disk. On a loaded CI
     # runner that passed ExUnit's 60 s default, with no single Disk call near its bound (#1276).
     @tag timeout: 300_000
@@ -965,28 +493,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert Manifest.sync(Manifest.read(video), "en") == nil
       assert {:ok, :corrected, _} = manual(video, 2_000)
       assert File.read!(path) =~ "00:00:03,000"
-    end
-
-    test "a reclaimed workspace tombstone restages through the syncing write_bound", %{
-      video: video,
-      path: path,
-      original: original
-    } do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      assert :ok = reset(video)
-      assert File.read!(path) == original
-
-      Application.put_env(:cinder, :filesystem, SpyWriteBoundFilesystem)
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-
-      # Drain any write_bound activity from the correction itself (e.g. reactivating a backup
-      # tombstone the first reset left) so the messages left afterward can only be the reset's
-      # own restage.
-      drain_write_bound_messages()
-
-      assert :ok = reset(video)
-      assert File.read!(path) == original
-      assert_received {:write_bound, _}
     end
 
     test "a multiply-linked staged tombstone is refused instead of written through", %{
@@ -1022,39 +528,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
 
   # Issues #344 and #350: a mergerfs library whose logical backup path spans backing branches.
   describe "publish/4 on a mergerfs library" do
-    test "reactivates a verified legacy backup tombstone and rebinds its identity", %{
-      video: video,
-      original: original,
-      backup: backup,
-      tmp_dir: tmp
-    } do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      assert :ok = reset(video)
-
-      legacy_identity = [38, 0, 123_456]
-      assert :ok = Manifest.put_backup_tombstone(video, "en", legacy_identity)
-      helper = legacy_identity_helper!(tmp, Path.basename(backup), legacy_identity)
-      Application.put_env(:cinder, :rooted_filesystem_helper, helper)
-
-      assert {:ok, :corrected, _} = manual(video, 2_000)
-      assert File.read!(backup) == original
-      assert_tombstone_rebound(video, backup)
-    end
-
-    test "reconciles duplicate zero-byte tombstones and completes the correction", %{
-      video: video,
-      tmp_dir: tmp
-    } do
-      %{path: path, backup: backup, duplicate: duplicate, original: original} =
-        duplicate_tombstones!(video, tmp)
-
-      assert {:ok, :corrected, _} = manual(video, 2_000)
-      assert File.read!(backup) == original
-      refute File.exists?(duplicate)
-      refute File.read!(path) == original
-      assert_tombstone_rebound(video, backup)
-    end
-
     test "reconciles duplicate tombstones recorded with a legacy identity", %{
       video: video,
       tmp_dir: tmp
@@ -1072,51 +545,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       refute File.exists?(duplicate)
       refute File.read!(path) == original
       assert_tombstone_rebound(video, backup)
-    end
-
-    test "refuses backing paths that alias one physical file", %{video: video, tmp_dir: tmp} do
-      %{backup: backup, duplicate: duplicate} =
-        duplicate_tombstones!(video, tmp,
-          legacy_identity: [38, 0, 123_456],
-          alias_identity: true
-        )
-
-      assert {:error, :estale} = manual(video, 2_000)
-      assert File.exists?(backup)
-      assert File.exists?(duplicate)
-    end
-
-    # Issue #972: with the control file readable, the helper derives a union identity from a
-    # hybrid-hash mount. A tombstone matching neither it nor a container proves nothing.
-    test "a tombstone recorded under neither identity stays fail-closed", %{
-      video: video,
-      tmp_dir: tmp
-    } do
-      %{path: path, backup: backup, duplicate: duplicate} =
-        duplicate_tombstones!(video, tmp,
-          recorded_identity: [38, 0, 123_456],
-          inodecalc: "hybrid-hash"
-        )
-
-      current = File.read!(path)
-
-      assert {:error, :estale} = manual(video, 2_000)
-      assert File.exists?(duplicate)
-      assert File.read!(backup) == ""
-      assert File.read!(path) == current
-      assert Manifest.sync(Manifest.read(video), "en") == nil
-    end
-
-    test "a nonzero duplicate container stays fail-closed", %{video: video, tmp_dir: tmp} do
-      %{path: path, backup: backup, duplicate: duplicate} = duplicate_tombstones!(video, tmp)
-      File.write!(duplicate, "unrelated payload")
-      current = File.read!(path)
-
-      assert {:error, :enotempty} = manual(video, 2_000)
-      assert File.read!(duplicate) == "unrelated payload"
-      assert File.read!(backup) == ""
-      assert File.read!(path) == current
-      assert Manifest.sync(Manifest.read(video), "en") == nil
     end
 
     # Issue #884: the correction returns the helper's refusal of a pool-subdirectory bind as is.

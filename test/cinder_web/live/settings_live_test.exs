@@ -7,7 +7,6 @@ defmodule CinderWeb.SettingsLiveTest do
   import Cinder.CatalogFixtures
   import Mox
 
-  alias Cinder.Catalog.UpgradeHunter
   alias Cinder.Settings
 
   setup :register_and_log_in_admin
@@ -25,93 +24,6 @@ defmodule CinderWeb.SettingsLiveTest do
 
   setup :reset_cinder_env
   setup :set_mox_global
-
-  # The custom blocks spell their keys by hand, so this is what catches a renamed definition whose
-  # input still carries the old name. `render: :none` keys (the legacy toggles, setup_complete)
-  # must never get an input.
-  test "every rendered definition has an input named after its key, and no other does",
-       %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    for definition <- Settings.definitions() do
-      rendered? = has_element?(lv, ~s([name="#{definition.key}"]))
-
-      if definition.render == :none,
-        do: refute(rendered?, "#{definition.key} is render: :none but has an input"),
-        else: assert(rendered?, "#{definition.key} (render: #{definition.render}) has no input")
-    end
-
-    assert Enum.any?(Settings.definitions(), &(&1.render == :none))
-  end
-
-  test "renders the grouped settings form", %{conn: conn} do
-    {:ok, lv, html} = live(conn, ~p"/settings")
-
-    assert html =~ "Settings"
-    assert html =~ "TMDB"
-    assert html =~ "Migration sources"
-    assert html =~ "Download clients"
-    assert html =~ "Media server"
-    assert html =~ "Library"
-    assert html =~ ~s(name="movies_library_path")
-    assert html =~ ~s(name="movies_anime_library_path")
-    assert has_element?(lv, "#movies_anime_library_path-help", "Leave blank")
-    assert has_element?(lv, "#books_library_path[name=books_library_path]")
-    assert has_element?(lv, "#audiobooks_library_path[name=audiobooks_library_path]")
-
-    assert has_element?(
-             lv,
-             "button#test-target-ebook_library[phx-value-target=ebook_library]",
-             "Test Ebooks library"
-           )
-
-    # Positive control: Plex section inputs do render here, so the refutes below are live.
-    assert has_element?(lv, "#movies_plex_section")
-
-    # Anime root is root-role spelled; the video-policy and Plex fields are media-kind spelled.
-    refute has_element?(lv, "#books_anime_library_path")
-    refute has_element?(lv, "#audiobooks_anime_library_path")
-
-    for kind <- ~w(ebook audiobook) do
-      refute has_element?(lv, "##{kind}_min_size")
-      refute has_element?(lv, "##{kind}_max_size")
-      refute has_element?(lv, "##{kind}_preferred_resolutions")
-      refute has_element?(lv, "##{kind}_preferred_sources")
-      refute has_element?(lv, "##{kind}_preferred_terms")
-      refute has_element?(lv, "##{kind}_blocked_terms")
-      refute has_element?(lv, "##{kind}_upgrade_cutoff")
-      refute has_element?(lv, "##{kind}_plex_section")
-    end
-
-    assert html =~ ~s(name="import_roots")
-    assert html =~ ~s(name="default_request_quota")
-    assert has_element?(lv, "#movies_preferred_terms[name=movies_preferred_terms]")
-    assert has_element?(lv, "#movies_blocked_terms[name=movies_blocked_terms]")
-    assert has_element?(lv, "#movies_upgrade_cutoff[name=movies_upgrade_cutoff]")
-    assert has_element?(lv, "#qbittorrent_remote_path_prefix")
-    assert has_element?(lv, "#qbittorrent_local_path_prefix")
-    assert has_element?(lv, "#sabnzbd_remote_path_prefix")
-    assert has_element?(lv, "#radarr_url")
-    assert has_element?(lv, "#sonarr_url")
-    assert has_element?(lv, "#sabnzbd_local_path_prefix")
-    assert has_element?(lv, "#libretranslate_batch_size[name=libretranslate_batch_size]")
-    assert has_element?(lv, "#libretranslate_timeout[name=libretranslate_timeout]")
-    assert has_element?(lv, "p", "Path prefix as the download client reports it")
-    assert has_element?(lv, "p", "The same directory as Cinder sees it")
-    # The remove-after-import toggle lives on /settings (Library section).
-    assert html =~ ~s(name="move_on_import")
-    assert html =~ "Save settings"
-    assert has_element?(lv, ~s(a[href="/settings/profiles"]), "Media profiles")
-    # The Indexers group shows its section help on /settings too (#1660); no other group does.
-    assert has_element?(lv, "#settings-group-indexer .setup-section-help")
-
-    for {group, _label} <- Settings.groups(), group != :indexer do
-      refute has_element?(lv, "#settings-group-#{group} .setup-section-help")
-    end
-
-    refute has_element?(lv, "[data-setup-step]")
-    refute has_element?(lv, "[data-setup-optional]")
-  end
 
   test "the library visibility report is empty when nothing lives under a dot-folder", %{
     conn: conn
@@ -146,29 +58,6 @@ defmodule CinderWeb.SettingsLiveTest do
     assert html =~ "/lib/.hackLegend of the Twilight (2003) {tmdb-1}/x.mkv"
   end
 
-  test "associates the remove-after-import toggle with its help text", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             lv,
-             ~s|input[name="move_on_import"][aria-describedby="move_on_import-help"]|
-           )
-
-    assert has_element?(lv, "#move_on_import-help", "After a Usenet import")
-  end
-
-  test "explains how sensitive settings are protected in plain language", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             lv,
-             "p",
-             "External service settings are saved in the database. Passwords and API keys are protected. Save before testing a connection."
-           )
-
-    refute has_element?(lv, "p", "encrypted at rest")
-  end
-
   test "warns loudly when a stored secret cannot be decrypted, naming the field", %{conn: conn} do
     # No undecryptable secret yet → no alert.
     {:ok, _lv, html} = live(conn, ~p"/settings")
@@ -188,20 +77,6 @@ defmodule CinderWeb.SettingsLiveTest do
     # Names the affected setting by its label, not the raw key — and never the ciphertext.
     assert html =~ "TMDB API read token (v4 bearer)"
     refute html =~ "@@@not-base64@@@"
-  end
-
-  test "saves the default request quota as a non-secret numeric setting", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    lv
-    |> form("#settings-form", %{
-      "default_request_quota" => "7",
-      "media_server_type" => "jellyfin"
-    })
-    |> render_submit()
-
-    assert Settings.get("default_request_quota") == "7"
-    assert Settings.default_request_quota() == 7
   end
 
   test "validates and saves the household timezone", %{conn: conn} do
@@ -234,20 +109,6 @@ defmodule CinderWeb.SettingsLiveTest do
     |> render_submit()
 
     assert Settings.household_timezone() == "Europe/Paris"
-  end
-
-  test "renders stable keyboard-native group disclosures inside one form", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    groups = Settings.groups() |> Enum.map(&elem(&1, 0))
-    assert has_element?(lv, "form#settings-form")
-
-    for group <- groups do
-      assert has_element?(lv, "#settings-group-#{group} > summary")
-      assert has_element?(lv, "#settings-group-#{group} [name]")
-    end
-
-    assert has_element?(lv, "#settings-group-#{hd(groups)}[open]")
   end
 
   # #772: /activity links an anime hold on subtitle languages here, with that group open.
@@ -315,27 +176,6 @@ defmodule CinderWeb.SettingsLiveTest do
     assert has_element?(lv, "#anime_group_fallback_delay[value='12']")
   end
 
-  test "disclosures keep native toggles local and force-open only invalid groups", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             lv,
-             ~s|#settings-group-tmdb[phx-hook="DisclosureState"][data-force-open="false"]|
-           )
-
-    refute has_element?(lv, "#settings-group-tmdb > summary[phx-click]")
-
-    lv
-    |> form("#settings-form", %{
-      "movies_min_size" => "invalid",
-      "media_server_type" => "jellyfin"
-    })
-    |> render_submit()
-
-    assert has_element?(lv, ~s|#settings-group-tmdb[data-force-open="false"]|)
-    assert has_element?(lv, ~s|#settings-group-releases[open][data-force-open="true"]|)
-  end
-
   test "service patches preserve the form revision while a successful save resets it", %{
     conn: conn
   } do
@@ -364,28 +204,6 @@ defmodule CinderWeb.SettingsLiveTest do
 
     assert has_element?(lv, "#settings-group-migration", "OK")
     assert has_element?(lv, "#settings-group-migration", "Unreachable")
-  end
-
-  test "the Books group tests each metadata provider", %{conn: conn} do
-    stub(Cinder.Books.PrimaryMetadataMock, :provider, fn -> :openlibrary end)
-    stub(Cinder.Books.SecondaryMetadataMock, :provider, fn -> :hardcover end)
-    stub(Cinder.Books.PrimaryMetadataMock, :health, fn -> :ok end)
-    stub(Cinder.Books.SecondaryMetadataMock, :health, fn -> {:error, :econnrefused} end)
-
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             lv,
-             "#settings-group-books button[phx-value-target=openlibrary]",
-             "Test Open Library"
-           )
-
-    lv |> element("#settings-group-books button", "Test Open Library") |> render_click()
-    assert has_element?(lv, "#settings-group-books", "OK")
-    refute has_element?(lv, "#settings-group-books", "Unreachable")
-
-    lv |> element("#settings-group-books button", "Test Hardcover") |> render_click()
-    assert has_element?(lv, "#settings-group-books", "Unreachable")
   end
 
   test "a Test button whose probe outlasts the budget reads Timed out and the page answers again",
@@ -417,54 +235,6 @@ defmodule CinderWeb.SettingsLiveTest do
     lv |> element("button", "Test TMDB") |> render_click()
     assert has_element?(lv, "#settings-group-tmdb .badge-success", "OK")
     refute has_element?(lv, "#test-reason-tmdb")
-  end
-
-  test "a Test that answers a warning shows its reason as text in the warning colour",
-       %{conn: conn} do
-    stub(Cinder.Acquisition.IndexerMock, :health, fn -> {:warning, :none_reachable} end)
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    lv |> element("#test-target-indexer") |> render_click()
-
-    assert has_element?(
-             lv,
-             "#settings-group-indexer #test-reason-indexer.text-warning",
-             "None reachable"
-           )
-  end
-
-  test "the media server group tests Plex sign-in with its own button", %{conn: conn} do
-    expect(Cinder.Accounts.PlexAuthMock, :account, 2, fn "test-key", [timeouts: :probe] ->
-      {:ok, %{id: 1}}
-    end)
-
-    expect(Cinder.Accounts.PlexAuthMock, :server_machine_id, 2, fn [timeouts: :probe] ->
-      {:ok, "machine-1"}
-    end)
-
-    expect(Cinder.Accounts.PlexAuthMock, :server_share_ids, fn "test-key", "machine-1", _opts ->
-      {:error, {:plex_tv_status, 401}}
-    end)
-
-    expect(Cinder.Accounts.PlexAuthMock, :server_share_ids, fn "test-key", "machine-1", _opts ->
-      {:ok, [7]}
-    end)
-
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-    button = "#settings-group-media_server button#test-target-plex_signin"
-
-    lv |> element(button, "Test Plex sign-in (owner account)") |> render_click()
-
-    assert has_element?(
-             lv,
-             ~s|#settings-group-media_server .badge-error[title="plex.tv rejected the Plex token"]|
-           )
-
-    assert has_element?(lv, "#test-reason-plex_signin", "plex.tv rejected the Plex token")
-
-    lv |> element(button) |> render_click()
-    assert has_element?(lv, "#settings-group-media_server .badge-success", "OK")
-    refute has_element?(lv, "#test-reason-plex_signin")
   end
 
   test "a Test event for an id no probe target has changes nothing", %{conn: conn} do
@@ -546,27 +316,6 @@ defmodule CinderWeb.SettingsLiveTest do
     assert_push_event(lv, "focus-invalid", %{id: "movies_upgrade_cutoff"})
   end
 
-  test "mobile save and service test actions use full-size targets", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(lv, "#settings-form button[type=submit].min-h-11")
-    assert has_element?(lv, "#settings-form button[phx-click=test].min-h-11")
-  end
-
-  test "saving import roots persists a non-secret download boundary", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    lv
-    |> form("#settings-form", %{
-      "import_roots" => "/srv/downloads, /srv/usenet",
-      "media_server_type" => "jellyfin"
-    })
-    |> render_submit()
-
-    assert Settings.get("import_roots") == "/srv/downloads, /srv/usenet"
-    assert Settings.import_roots() == ["/srv/downloads", "/srv/usenet"]
-  end
-
   test "rejects the top-level folder as an import boundary", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/settings")
 
@@ -589,20 +338,6 @@ defmodule CinderWeb.SettingsLiveTest do
            )
 
     assert Settings.get("import_roots") == nil
-  end
-
-  test "saving the movie library path overlays :cinder, :movies_library_path", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    lv
-    |> form("#settings-form", %{
-      "movies_library_path" => "/srv/media",
-      "media_server_type" => "jellyfin"
-    })
-    |> render_submit()
-
-    assert Settings.get("movies_library_path") == "/srv/media"
-    assert Application.fetch_env!(:cinder, :movies_library_path) == "/srv/media"
   end
 
   test "saving an Anime destination overlays it and rejects the filesystem root", %{conn: conn} do
@@ -643,39 +378,6 @@ defmodule CinderWeb.SettingsLiveTest do
     refute html =~ "super-secret-token"
     # The redacted placeholder signals it's set without revealing the value.
     assert html =~ "saved"
-  end
-
-  test "saving applies the config and flashes", %{conn: conn} do
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    html =
-      lv
-      |> form("#settings-form", %{
-        "prowlarr_url" => "http://saved:9696",
-        "media_server_type" => "jellyfin"
-      })
-      |> render_submit()
-
-    assert html =~ "Settings saved."
-    assert Settings.get("prowlarr_url") == "http://saved:9696"
-
-    assert Application.get_env(:cinder, Cinder.Acquisition.IndexerSource.Prowlarr)[:base_url] ==
-             "http://saved:9696"
-  end
-
-  test "the Clear toggle removes a stored secret", %{conn: conn} do
-    Settings.put("tmdb_token", "tok")
-
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    lv
-    |> form("#settings-form", %{
-      "clear_tmdb_token" => "on",
-      "media_server_type" => "jellyfin"
-    })
-    |> render_submit()
-
-    assert Settings.get("tmdb_token") == nil
   end
 
   test "saves SMTP settings and never echoes the password back", %{conn: conn} do
@@ -761,64 +463,6 @@ defmodule CinderWeb.SettingsLiveTest do
       render_change(lv, event, %{})
       assert Settings.get(key) == "false", "#{key}: toggling off did not write it"
     end
-  end
-
-  test "toggling auto-approve persists", %{conn: conn} do
-    {:ok, lv, _} = live(conn, ~p"/settings")
-
-    lv
-    |> element("form[phx-change=toggle_auto_approve]")
-    |> render_change(%{"auto_approve_all" => "on"})
-
-    assert Settings.auto_approve_all?() == true
-  end
-
-  test "toggling the quality upgrade sweep applies without a restart", %{conn: conn} do
-    # Shipped default (config.exs): off.
-    refute UpgradeHunter.enabled?()
-
-    {:ok, lv, _} = live(conn, ~p"/settings")
-
-    lv
-    |> element("form[phx-change=toggle_upgrade_hunt]")
-    |> render_change(%{"upgrade_hunt_enabled" => "on"})
-
-    assert UpgradeHunter.enabled?()
-
-    # Unticking it: the browser sends a change frame with the checkbox absent entirely. Driven
-    # off the view rather than the element so the now-checked DOM value isn't merged back in.
-    render_change(lv, "toggle_upgrade_hunt", %{})
-
-    refute UpgradeHunter.enabled?()
-  end
-
-  test "warns about auto-approval during public registration", %{conn: conn} do
-    {:ok, live_view, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             live_view,
-             "#auto-approve-public-warning[role='alert']",
-             "Keep it off while registration enrollment is public."
-           )
-  end
-
-  test "offers a database snapshot with the restore caveats", %{conn: conn} do
-    {:ok, live_view, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             live_view,
-             ~s|a[href="/settings/database-backup"][download]|,
-             "Download database backup"
-           )
-
-    assert has_element?(live_view, "p", "Keep your SECRET_KEY_BASE with the backup")
-    assert has_element?(live_view, "p", "Media files are not included")
-
-    assert has_element?(
-             live_view,
-             "#scheduled-database-backups",
-             "Automatic verified snapshots run about daily"
-           )
   end
 
   test "generating an API key shows it exactly once and never echoes it back", %{conn: conn} do

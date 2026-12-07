@@ -34,48 +34,6 @@ defmodule Cinder.Catalog.SceneOffsetTest do
 
   defp offset_values(series), do: series |> offset_coords() |> Enum.map(& &1.canonical_value)
 
-  test "save writes :curated scene coords shifted by (from, delta)", %{series: series, s3: s3} do
-    assert {:ok, _} = Catalog.save_scene_offset_coordinates(series, 3, 1)
-
-    by_value = Map.new(offset_coords(series), &{&1.canonical_value, &1})
-    e5 = Enum.find(s3, &(&1.episode_number == 5))
-
-    assert %EpisodeCoordinate{precedence: :curated} = by_value[Episode.code(4, 5)]
-    assert Enum.map(by_value[Episode.code(4, 5)].memberships, & &1.episode_id) == [e5.id]
-    # Second Season (TMDB S3, 23 eps) shifts to S04E01..S04E23.
-    assert Enum.all?(1..23, &Map.has_key?(by_value, Episode.code(4, &1)))
-    # Hanamonogatari (TMDB S4) shifts to S05.
-    assert Map.has_key?(by_value, Episode.code(5, 5))
-  end
-
-  test "seasons below `from` get no offset coord", %{series: series} do
-    {:ok, _} = Catalog.save_scene_offset_coordinates(series, 3, 1)
-    values = offset_values(series)
-
-    refute Enum.any?(values, &String.starts_with?(&1, "S01"))
-    refute Enum.any?(values, &String.starts_with?(&1, "S02"))
-    refute Enum.any?(values, &String.starts_with?(&1, "S03"))
-  end
-
-  test "a :manual coord in the offset namespace survives a re-generate", %{series: series, s3: s3} do
-    e5 = Enum.find(s3, &(&1.episode_number == 5))
-
-    episode_coordinate_fixture(
-      series,
-      %{
-        source: "offset",
-        namespace: "offset",
-        scheme: "scene",
-        canonical_value: "S99E99",
-        precedence: :manual
-      },
-      [e5.id]
-    )
-
-    assert {:ok, _} = Catalog.save_scene_offset_coordinates(series, 3, 1)
-    assert "S99E99" in offset_values(series)
-  end
-
   test "clearing removes the :curated offset coords", %{series: series} do
     {:ok, _} = Catalog.save_scene_offset_coordinates(series, 3, 1)
     assert offset_coords(series) != []

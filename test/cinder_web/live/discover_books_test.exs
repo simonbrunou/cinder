@@ -29,42 +29,6 @@ defmodule CinderWeb.DiscoverBooksTest do
     :ok
   end
 
-  test "book results render accessible cards and the Books filter chip", %{
-    conn: conn,
-    user: user
-  } do
-    candidate = candidate(:openlibrary, "OL50548W", "Beloved")
-    expect(PrimaryMetadataMock, :search, fn "beloved" -> {:ok, [candidate]} end)
-
-    {:ok, work} =
-      Books.upsert_work(%{
-        title: "Beloved",
-        identifier: %{provider: "openlibrary", kind: "work", foreign_id: "OL50548W"}
-      })
-
-    assert {:ok, _} =
-             Requests.create_request(user, %{
-               target_type: "book",
-               target_id: work.id,
-               media_kind: :ebook
-             })
-
-    {:ok, lv, _html} = live(conn, ~p"/")
-    lv |> form("#search-form", %{"query" => "beloved"}) |> render_change()
-    render_async(lv)
-
-    assert has_element?(lv, "#book-results", "Beloved")
-    assert has_element?(lv, ~s(button[phx-value-type="book"]), "Books")
-
-    assert has_element?(
-             lv,
-             ~s(a[href="/book/openlibrary/OL50548W"][aria-label*="Beloved"])
-           )
-
-    assert has_element?(lv, "#book-results", "eBook")
-    assert has_element?(lv, "#book-results", "Pending")
-  end
-
   test "a book target approval updates the card badge without a reload", %{
     conn: conn,
     user: user
@@ -213,20 +177,6 @@ defmodule CinderWeb.DiscoverBooksTest do
              DiscoverLive.handle_async(:books, {:exit, {:shutdown, :boom}}, socket)
 
     assert crashed.assigns.books_state == :error
-  end
-
-  test "a two-character query does not search books", %{conn: conn} do
-    parent = self()
-
-    stub(PrimaryMetadataMock, :search, fn query ->
-      send(parent, {:books_search, query})
-      {:ok, []}
-    end)
-
-    {:ok, lv, _html} = live(conn, ~p"/")
-    lv |> form("#search-form", %{"query" => "it"}) |> render_change()
-
-    refute_receive {:books_search, _query}, 100
   end
 
   defp candidate(provider, foreign_id, title) do

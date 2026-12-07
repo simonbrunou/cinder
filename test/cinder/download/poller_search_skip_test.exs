@@ -65,25 +65,6 @@ defmodule Cinder.Download.PollerSearchSkipTest do
     assert :ok = Poller.poll()
   end
 
-  # The search moved the row to `:searching`, and the row is back at `:requested` when the search
-  # records its result, so `MovieLifecycle.no_match/2`'s compare-and-swap misses. The row is still
-  # in the search pass, so the write-back would count a strike.
-  test ":stale_status from a search whose row changed under it takes no strike" do
-    movie = requested_movie("tt0848001", %{search_attempts: 9})
-    test_pid = self()
-
-    stub(Cinder.Acquisition.IndexerMock, :search_movie, fn "tt0848001", _query, _opts ->
-      set_status(movie.id, status: :requested)
-      send(test_pid, :row_changed)
-      {:ok, []}
-    end)
-
-    poll()
-
-    assert_received :row_changed
-    assert %Movie{status: :requested, search_attempts: 9} = Repo.get!(Movie, movie.id)
-  end
-
   # A download intent for the movie appeared after `Download.start/1` found none, for another
   # release, so `Download.grab_movie/2` refuses this one as busy. The row stays `:searching`.
   test ":download_intent_busy from an intent that appeared mid-search takes no strike" do

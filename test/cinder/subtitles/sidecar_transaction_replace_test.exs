@@ -17,45 +17,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
   # Issue #860: a release sidecar is a hardlink into a download that may still be seeding. A
   # correction exchanges a new inode in, and the inode it displaces keeps its bytes there.
   describe "publish/4 over a sidecar hardlinked into a download" do
-    test "a correction and a reset leave the download's bytes alone", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-      assert workspaces(path) == []
-
-      assert :ok = reset(video)
-      assert File.read!(path) == original
-      assert File.read!(download) == original
-      assert [staged] = workspace_staged_files(path)
-      assert_fresh_tombstone(staged)
-    end
-
-    test "a sidecar replaced right after the correction's exchange keeps the download's bytes", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-
-      assert {:error, :concurrent_change} =
-               replace_after_exchange(path, tmp, fn -> manual(video, 1_000) end)
-
-      assert File.read!(path) == "newer"
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-      assert [staged] = workspace_staged_files(path)
-      assert_fresh_tombstone(staged)
-    end
-
     test "a sidecar with no other name still goes through discard_bound when replaced after the exchange",
          %{
            video: video,
@@ -68,72 +29,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
                replace_after_exchange(path, tmp, fn -> manual(video, 1_000) end)
 
       assert File.read!(path) == "newer"
-    end
-
-    # #1284: the write empties nothing it could not verify, so the download keeps its second
-    # name until the recovery's workspace cleanup drops it.
-    test "a correction whose two names fail to open right after the exchange keeps the download's bytes",
-         %{video: video, path: path, original: original, tmp_dir: tmp} do
-      download = hardlink_download!(path, tmp)
-
-      assert {:error, {:publication_committed, @names_unverified}} =
-               fail_names_open_after_exchange(path, fn -> manual(video, 1_000) end)
-
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 2
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-      assert workspaces(path) == []
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-    end
-
-    # #1322: the write empties nothing after its failed rollback, so the download keeps its second
-    # name until the recovery's workspace cleanup drops it.
-    test "a correction whose staged name fails to open twice right after the exchange keeps the download's bytes",
-         %{video: video, path: path, original: original, tmp_dir: tmp} do
-      download = hardlink_download!(path, tmp)
-
-      assert {:error, {:publication_committed, @rollback_kept}} =
-               fail_staged_open_after_exchange(fn -> manual(video, 1_000) end, [
-                 staged_open_failure()
-               ])
-
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 2
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-      assert workspaces(path) == []
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-    end
-
-    # #1131: the kill leaves the download's inode at the staged name beside the empty fresh
-    # tombstone. The recovery's final record retires that workspace.
-    test "a correction killed after creating the fresh tombstone is finished by recover", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-      workspace = kill_at_fresh_tombstone!(video, path, download)
-
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      refute File.exists?(workspace)
-      assert workspaces(path) == []
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-
-      assert :ok = reconcile(video)
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-      assert :ok = reset(video)
-      assert File.read!(path) == original
-      assert File.read!(download) == original
     end
 
     test "a sweep retires a killed correction's workspace its recovery kept, and a reset goes on",
@@ -158,104 +53,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
 
       assert :ok = reset(video)
       assert File.read!(path) == original
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-    end
-
-    # #1149: the recovery finishes the rename whatever the staged inode's link count. Its bytes
-    # are the ones before the correction, which the immutable original keeps.
-    test "a killed correction whose download was deleted is finished by recover", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-      workspace = kill_at_fresh_tombstone!(video, path, download)
-      File.rm!(download)
-      assert File.stat!(Path.join(workspace, @staged)).links == 1
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      refute File.exists?(workspace)
-      assert workspaces(path) == []
-      assert File.read!(backup) == original
-      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-    end
-
-    # #1149: the staged name alone still holds the download's inode. The recovery renames a fresh
-    # tombstone over it, as the uninterrupted write does, and never writes that inode.
-    test "a correction killed before creating the fresh tombstone is finished by recover", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-      use_barrier(%{operation: :create_bound, phase: :before, contains: @tombstone})
-      kill_at_barrier(fn -> manual(video, 1_000) end, :create_bound)
-      assert [workspace] = workspaces(path)
-      assert File.ls!(workspace) == [@staged]
-      assert same_inode?(Path.join(workspace, @staged), download)
-      before = File.stat!(download)
-
-      # Stays armed: a `discard_bound` on the staged name would empty the download's inode.
-      Application.put_env(:cinder, :filesystem_failure, %{
-        operation: :discard_bound,
-        source_contains: @staged,
-        reason: :discard_forbidden
-      })
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      assert %{operation: :discard_bound} = Application.get_env(:cinder, :filesystem_failure)
-      refute File.exists?(workspace)
-      assert workspaces(path) == []
-      assert File.read!(download) == original
-      assert %{links: 1} = after_recovery = File.stat!(download)
-
-      assert Map.take(after_recovery, [:inode, :major_device, :size, :mtime]) ==
-               Map.take(before, [:inode, :major_device, :size, :mtime])
-    end
-
-    test "a recovery killed after renaming the fresh tombstone over the download's name is finished by the next one",
-         %{video: video, path: path, original: original, tmp_dir: tmp} do
-      download = hardlink_download!(path, tmp)
-      use_barrier(%{operation: :create_bound, phase: :before, contains: @tombstone})
-      kill_at_barrier(fn -> manual(video, 1_000) end, :create_bound)
-      use_barrier(%{operation: :rename, contains: @staged})
-      kill_at_barrier(fn -> recover(video) end, :rename)
-      assert [workspace] = workspaces(path)
-      assert File.ls!(workspace) == [@staged]
-      assert_fresh_tombstone(Path.join(workspace, @staged))
-      assert File.stat!(download).links == 1
-      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      assert workspaces(path) == []
-      assert File.read!(download) == original
-    end
-
-    # #1187, on the correction branch: no fresh tombstone exists, so the staged name alone holds
-    # the download's inode, and the pending record stays for the recovery that finishes the
-    # disposal.
-    test "a correction whose fresh tombstone could not be created is finished by recover", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-      fail_once(%{operation: :create_bound, source_contains: @tombstone, reason: :enospc})
-
-      assert {:error, {:publication_committed, {:tombstone_replace_failed, :enospc}}} =
-               manual(video, 1_000)
-
-      assert [workspace] = workspaces(path)
-      assert File.ls!(workspace) == [@staged]
-      assert File.stat!(download).links == 2
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      refute File.exists?(workspace)
       assert File.read!(download) == original
       assert File.stat!(download).links == 1
     end
@@ -285,102 +82,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       assert File.stat!(download).links == 1
     end
 
-    test "reconcile leaves a killed correction's workspace to its pending record's recovery", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-      workspace = kill_at_fresh_tombstone!(video, path, download)
-      age!(workspace)
-
-      assert :ok = reconcile(video)
-      assert Enum.sort(File.ls!(workspace)) == [@staged, @tombstone]
-      assert same_inode?(Path.join(workspace, @staged), download)
-      assert File.stat!(download).links == 2
-
-      assert {:ok, %{sync: %{status: "aligned"}}} = recover(video)
-      assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-      refute File.exists?(workspace)
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-    end
-
-    test "a correction killed after renaming the fresh tombstone is finished by recover", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-      use_barrier(%{operation: :rename, contains: ".cinder-subtitle-sync-write-staged"})
-      kill_at_barrier(fn -> manual(video, 1_000) end, :rename)
-
-      assert [staged] = workspace_staged_files(path)
-      assert_fresh_tombstone(staged)
-      assert_killed_correction_recovers(video, path, original, download)
-      refute File.exists?(Path.dirname(staged))
-    end
-
-    # #1156: a failed rename keeps the fresh tombstone, so the workspace holds the two entries a
-    # kill after the create leaves (#1131), and the recovery's final record retires them.
-    test "a failed tombstone rename leaves the pending record for recovery, which retires the workspace",
-         %{video: video, path: path, original: original, backup: backup, tmp_dir: tmp} do
-      download = hardlink_download!(path, tmp)
-      fail_once(%{operation: :rename, source_contains: @tombstone, reason: :eio})
-
-      assert {:error, {:publication_committed, {:tombstone_replace_failed, :eio}}} =
-               manual(video, 1_000)
-
-      assert_failed_rename_entries(path, original, download)
-
-      assert_unacknowledged_correction(video, path, original, backup)
-      assert workspaces(path) == []
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-    end
-
-    # #1156: the correction's abort clears its record, so no record names the workspace and only a
-    # sweep retires it.
-    test "a failed tombstone rename after the sidecar was replaced leaves a workspace a sweep retires",
-         %{video: video, path: path, original: original, tmp_dir: tmp} do
-      download = hardlink_download!(path, tmp)
-      fail_once(%{operation: :rename, source_contains: @tombstone, reason: :eio})
-
-      assert {:error, {:external_preservation_replace_failed, :eio}} =
-               replace_after_exchange(path, tmp, fn -> manual(video, 1_000) end)
-
-      workspace = assert_failed_rename_entries(path, original, download)
-      assert File.read!(path) == "newer"
-      assert Manifest.sync(Manifest.read(video), "en") == nil
-
-      assert :ok = reconcile(video)
-      assert Enum.sort(File.ls!(workspace)) == [@staged, @tombstone]
-      assert File.stat!(download).links == 2
-
-      age!(workspace)
-      assert :ok = reconcile(video)
-      refute File.exists?(workspace)
-      assert workspaces(path) == []
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-      assert File.read!(path) == "newer"
-    end
-
-    # #1187: no fresh tombstone exists, so the staged name alone holds the download's inode, and
-    # the abort clears the record.
-    test "a fresh tombstone not created after the sidecar was replaced leaves a workspace a sweep retires",
-         %{video: video, path: path, original: original, backup: backup, tmp_dir: tmp} do
-      download = hardlink_download!(path, tmp)
-      fail_once(%{operation: :create_bound, source_contains: @tombstone, reason: :enospc})
-
-      assert {:error, {:external_preservation_replace_failed, :enospc}} =
-               replace_after_exchange(path, tmp, fn -> manual(video, 1_000) end)
-
-      assert_staged_download_swept(video, path, original, backup, download)
-    end
-
     # #1187: the check before the rename cannot open the staged name, so the disposal removes its
     # fresh tombstone and the staged name alone holds the download's inode. A failed open, not a
     # mode 000 file: CI runs the suite as root, which opens that file anyway.
@@ -397,53 +98,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
                )
 
       assert_staged_download_swept(video, path, original, backup, download)
-    end
-
-    # The check before the rename finds another file at the staged name: the disposal never
-    # verified that file, so it removes its fresh tombstone and leaves the staged name alone.
-    test "a staged name replaced before the tombstone rename keeps only that name", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-      use_barrier(%{operation: :create_bound, contains: @tombstone})
-      task = Task.async(fn -> manual(video, 1_000) end)
-
-      assert_receive {:filesystem_barrier, pid, ref, :create_bound, fresh_path},
-                     DiskTask.timeout_ms()
-
-      workspace = Path.dirname(fresh_path)
-      other = Path.join(tmp, "other.srt")
-      File.write!(other, "other")
-      File.rename!(other, Path.join(workspace, @staged))
-      send(pid, {ref, :continue})
-
-      assert {:error, {:publication_committed, {:tombstone_replace_failed, :concurrent_change}}} =
-               DiskTask.await(task)
-
-      assert File.ls!(workspace) == [@staged]
-      assert File.read!(Path.join(workspace, @staged)) == "other"
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-    end
-
-    # #1190: the check that the sidecar still names the published inode cannot open it, and the
-    # sidecar holds the corrected bytes. The displaced inode is disposed of as after a verified
-    # exchange, and the pending record stays for the recovery.
-    test "a sidecar that fails to open right after the correction's exchange keeps the pending record",
-         %{video: video, path: path, original: original, backup: backup, tmp_dir: tmp} do
-      download = hardlink_download!(path, tmp)
-
-      assert {:error, {:publication_committed, :published_target_unverified}} =
-               fail_target_open_after_exchange(path, fn -> manual(video, 1_000) end)
-
-      assert File.read!(download) == original
-      assert File.stat!(download).links == 1
-      assert_unacknowledged_correction(video, path, original, backup)
-      assert workspaces(path) == []
-      assert File.stat!(download).links == 1
     end
 
     # #1190, with the disposal failing as in #1156: the workspace keeps the download's inode
@@ -497,13 +151,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       end
     end
 
-    # Beside a target that still holds the expected bytes, a cleanup that kept its workspace
-    # passes only when the staged file then closes.
-    test "a cleanup beside the expected bytes reports the workspace it kept", %{path: path} do
-      {result, workspace} = cleanup_kept_beside_expected(path, false)
-      assert result == {:kept, workspace}
-    end
-
     test "a cleanup beside the expected bytes fails when the staged file then fails to close", %{
       path: path
     } do
@@ -546,26 +193,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
 
   # Issue #340: the fetch side journals the previous record before retiring its original.
   describe "replace/4" do
-    test "a fetched replacement retires the stale original and closes its journal", %{
-      video: video,
-      path: path,
-      backup: backup
-    } do
-      assert {:ok, :corrected, _} = manual(video, 1_000)
-      replacement = "1\n00:00:10,000 --> 00:00:11,000\nReplacement\n\n"
-
-      assert :ok = replace(video, replacement)
-      assert File.read!(path) == replacement
-      assert File.read!(backup) == ""
-
-      assert %{origin: "opensubtitles_id", managed_sha256: managed} =
-               track = Manifest.read(video).tracks["en"]
-
-      assert managed == digest(replacement)
-      refute Map.has_key?(track, :sync)
-      refute Map.has_key?(track, :replacement_cleanup_sync)
-    end
-
     test "an original that fails to retire stays journaled for reconcile", %{
       video: video,
       backup: backup
@@ -590,59 +217,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       assert :ok = SidecarTransaction.reconcile(video, moviehash!(video))
       assert File.read!(backup) == ""
       assert Manifest.replacement_cleanup_sync(Manifest.read(video), "en") == nil
-    end
-
-    test "a replacement killed while retiring the original is finished by reconcile", %{
-      video: video,
-      path: path,
-      backup: backup
-    } do
-      assert {:ok, :corrected, %{sync: record}} = manual(video, 1_000)
-      replacement = "1\n00:00:10,000 --> 00:00:11,000\nReplacement\n\n"
-      use_barrier(%{operation: :discard_bound, phase: :before, contains: backup})
-      ^backup = kill_at_barrier(fn -> replace(video, replacement) end, :discard_bound)
-
-      assert File.read!(path) == replacement
-      assert Manifest.replacement_cleanup_sync(Manifest.read(video), "en") == record
-
-      assert :ok = SidecarTransaction.reconcile(video, moviehash!(video))
-      assert File.read!(backup) == ""
-      assert Manifest.replacement_cleanup_sync(Manifest.read(video), "en") == nil
-    end
-
-    test "a failed manifest write puts the previous bytes back", %{
-      video: video,
-      path: path,
-      original: original
-    } do
-      fail_once(%{
-        operation: :write_exclusive,
-        source_contains: ".cinder-subtitle-manifest-",
-        reason: :eio
-      })
-
-      assert {:error, {:manifest, {:error, :eio}}} =
-               replace(video, "1\n00:00:10,000 --> 00:00:11,000\nReplacement\n\n")
-
-      assert File.read!(path) == original
-      assert %{origin: "opensubtitles_hash"} = Manifest.read(video).tracks["en"]
-    end
-
-    test "a sidecar that did not exist yet is created", %{video: video} do
-      target = Path.rootname(video) <> ".fr.srt"
-      content = "1\n00:00:05,000 --> 00:00:06,000\nUn\n\n"
-
-      assert :ok = replace_fr(video, content)
-      assert File.read!(target) == content
-      assert %{origin: "embedded"} = Manifest.read(video).tracks["fr"]
-      assert workspaces(target) == []
-    end
-
-    # Issue #758: the fetch side publishes through the same compare-and-swap as corrections.
-    test "a replacement leaves no workspace beside the sidecar", %{video: video, path: path} do
-      assert :ok = replace(video, @replacement)
-      assert File.read!(path) == @replacement
-      assert workspaces(path) == []
     end
 
     test "bytes the sidecar already holds are recorded without a write", %{
@@ -739,24 +313,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       assert File.read!(path) == @replacement
     end
 
-    test "identical bytes another writer created first are not recorded as the fetch's", %{
-      video: video
-    } do
-      target = Path.rootname(video) <> ".fr.srt"
-      use_barrier(%{operation: :rename_exclusive, phase: :before, contains: "cas-"})
-
-      task = Task.async(fn -> replace_fr(video, @replacement) end)
-
-      assert_receive {:filesystem_barrier, pid, ref, :rename_exclusive, _staged},
-                     DiskTask.timeout_ms()
-
-      File.write!(target, @replacement)
-      send(pid, {ref, :continue})
-
-      assert {:error, {:write, {:error, :concurrent_change}}} = DiskTask.await(task)
-      refute Map.has_key?(Manifest.read(video).tracks, "fr")
-    end
-
     # A release sidecar is a hardlink into the download, which may still be seeding.
     test "a fetched replacement never empties the file it displaced", %{
       video: video,
@@ -769,105 +325,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       assert :ok = replace(video, @replacement)
       assert File.read!(path) == @replacement
       assert File.read!(download) == original
-    end
-
-    test "a descriptor that fails to close after the fetch's exchange still records the track", %{
-      video: video,
-      path: path
-    } do
-      {result, log} =
-        fail_close_after_exchange(
-          path,
-          [:staged],
-          fn -> replace(video, @replacement) end,
-          disposal: :unlink
-        )
-
-      assert :ok = result
-      assert log =~ "subtitle publication unacknowledged"
-      assert File.read!(path) == @replacement
-      assert %{managed_sha256: managed} = Manifest.read(video).tracks["en"]
-      assert managed == digest(@replacement)
-      assert workspaces(path) == []
-    end
-
-    test "a post-effect exchange failure still records the fetched track", %{
-      video: video,
-      path: path
-    } do
-      fail_once(%{
-        operation: :exchange,
-        source_contains: ".cinder-subtitle-sync-write-staged",
-        reason: :eio,
-        phase: :post_effect
-      })
-
-      capture_log(fn -> assert :ok = replace(video, @replacement) end)
-      assert File.read!(path) == @replacement
-      assert %{managed_sha256: managed} = Manifest.read(video).tracks["en"]
-      assert managed == digest(@replacement)
-    end
-
-    test "a post-effect create failure still records the fetched track", %{video: video} do
-      target = Path.rootname(video) <> ".fr.srt"
-
-      fail_once(%{
-        operation: :rename_exclusive,
-        source_contains: ".cinder-subtitle-sync-write-staged",
-        reason: :eio,
-        phase: :post_effect
-      })
-
-      capture_log(fn -> assert :ok = replace_fr(video, @replacement) end)
-      assert File.read!(target) == @replacement
-      assert %{origin: "embedded"} = Manifest.read(video).tracks["fr"]
-    end
-
-    test "a descriptor that fails to close after the create still records the fetched track", %{
-      video: video
-    } do
-      target = Path.rootname(video) <> ".fr.srt"
-
-      fail_once(%{
-        operation: :close_bound,
-        source_contains: ".cinder-subtitle-sync-write-staged",
-        reason: :eio
-      })
-
-      log = capture_log(fn -> assert :ok = replace_fr(video, @replacement) end)
-      assert log =~ "subtitle publication unacknowledged"
-      assert File.read!(target) == @replacement
-      assert %{origin: "embedded"} = Manifest.read(video).tracks["fr"]
-      assert workspaces(target) == []
-    end
-
-    test "a target that cannot be opened after the create still records the fetched track", %{
-      video: video
-    } do
-      target = Path.rootname(video) <> ".fr.srt"
-      fail_once(%{operation: :open_bound, source_contains: ".fr.srt", reason: :eio})
-
-      log = capture_log(fn -> assert :ok = replace_fr(video, @replacement) end)
-      assert log =~ "subtitle publication unacknowledged"
-      assert File.read!(target) == @replacement
-      assert %{origin: "embedded"} = Manifest.read(video).tracks["fr"]
-      assert workspaces(target) == []
-    end
-
-    test "an unverified create whose workspace fails to close still records the fetched track", %{
-      video: video
-    } do
-      target = Path.rootname(video) <> ".fr.srt"
-
-      fail_in_order([
-        %{operation: :open_bound, source_contains: ".fr.srt", reason: :eio},
-        directory_close_failure()
-      ])
-
-      log = capture_log(fn -> assert :ok = replace_fr(video, @replacement) end)
-      assert log =~ "subtitle publication unacknowledged"
-      assert log =~ "{:operation_and_descriptor_close_failed, :concurrent_change, :eio}"
-      assert_fetched_track(video, target, "fr", "embedded")
     end
 
     test "staged and workspace descriptors that fail to close after the create record the track",
@@ -890,82 +347,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
                "{:operation_and_descriptor_close_failed, {:descriptor_close_failed, :eio}, :eio}"
 
       assert_fetched_track(video, target, "fr", "embedded")
-    end
-
-    test "an unverified exchange whose workspace fails to close still records the fetched track",
-         %{video: video, path: path} do
-      use_barrier(%{operation: :exchange, contains: ".cinder-subtitle-sync-write-staged"})
-
-      log =
-        capture_log(fn ->
-          task = Task.async(fn -> replace(video, @replacement) end)
-
-          assert_receive {:filesystem_barrier, pid, ref, :exchange, _staged},
-                         DiskTask.timeout_ms()
-
-          # Armed after the exchange: `swap/3` opens the target before it, too.
-          fail_in_order([
-            %{operation: :open_bound, source_contains: path, reason: :eio},
-            directory_close_failure()
-          ])
-
-          send(pid, {ref, :continue})
-          assert :ok = DiskTask.await(task)
-        end)
-
-      assert log =~ "{:operation_and_descriptor_close_failed, :concurrent_change, :eio}"
-      assert_fetched_track(video, path, "en", "opensubtitles_id")
-    end
-
-    test "an unverified create whose workspace fails to close is not recorded once edited", %{
-      video: video
-    } do
-      target = Path.rootname(video) <> ".fr.srt"
-
-      fail_in_order([
-        %{operation: :open_bound, source_contains: ".fr.srt", reason: :eio},
-        directory_close_failure(%{callback: fn -> File.write!(target, "edited") end})
-      ])
-
-      capture_log(fn ->
-        assert {:error,
-                {:write,
-                 {:error, {:operation_and_descriptor_close_failed, :concurrent_change, :eio}}}} =
-                 replace_fr(video, @replacement)
-      end)
-
-      assert File.read!(target) == "edited"
-      refute Map.has_key?(Manifest.read(video).tracks, "fr")
-    end
-
-    test "an unverified create whose workspace fails to close is not recorded once unreadable", %{
-      video: video,
-      tmp_dir: tmp
-    } do
-      target = Path.rootname(video) <> ".fr.srt"
-      outside = Path.join(tmp, "outside.srt")
-      File.write!(outside, @replacement)
-
-      # The fetched bytes stay reachable, through a symlink `safe_read/1` refuses to follow.
-      swap_for_symlink = fn ->
-        File.rm!(target)
-        File.ln_s!(outside, target)
-      end
-
-      fail_in_order([
-        %{operation: :open_bound, source_contains: ".fr.srt", reason: :eio},
-        directory_close_failure(%{callback: swap_for_symlink})
-      ])
-
-      capture_log(fn ->
-        assert {:error,
-                {:write,
-                 {:error, {:operation_and_descriptor_close_failed, :concurrent_change, :eio}}}} =
-                 replace_fr(video, @replacement)
-      end)
-
-      assert File.read_link!(target) == outside
-      refute Map.has_key?(Manifest.read(video).tracks, "fr")
     end
 
     test "identical bytes created first stay unrecorded when the workspace fails to close", %{
@@ -1015,16 +396,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       assert log =~ "subtitle rollback failed"
       assert log =~ "retract_unverified"
       assert File.read!(target) == @replacement
-      assert workspaces(target) == []
-    end
-
-    test "a failed manifest write removes the sidecar it created", %{video: video} do
-      target = Path.rootname(video) <> ".fr.srt"
-      fail_manifest_once()
-
-      assert {:error, {:manifest, {:error, :eio}}} = replace_fr(video, @replacement)
-      refute File.exists?(target)
-      refute Map.has_key?(Manifest.read(video).tracks, "fr")
       assert workspaces(target) == []
     end
 

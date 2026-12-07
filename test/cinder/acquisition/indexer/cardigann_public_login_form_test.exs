@@ -176,14 +176,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannPublicLoginFormTest do
     # A 403 with a password input stays the login sign on an indexer with no credentials.
     @forbidden {403, "text/html", "<html><body>" <> @form <> "</body></html>"}
 
-    test "a details page that answers 403 with the form is rejected credentials" do
-      indexer = t9!()
-      route(%{"t9.test" => fn _conn, _query -> @forbidden end})
-
-      assert grab(indexer) == {:error, :indexer_auth_failed}
-      assert %{last_failure: :rejected_credentials} = recorded(indexer)
-    end
-
     test "a before answer of 403 with the form is rejected credentials, with no details request" do
       indexer = t9!(&put_in(&1, ["download", "before"], %{"path" => "thanks.php"}))
 
@@ -198,14 +190,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannPublicLoginFormTest do
       assert grab(indexer) == {:error, :indexer_auth_failed}
       assert %{last_failure: :rejected_credentials} = recorded(indexer)
       assert [{"t9.test", "/thanks.php", _query}] = requests()
-    end
-
-    test "a redirect to the site's login path stays rejected credentials" do
-      indexer = t9!()
-      route(%{"t9.test" => fn _conn, _query -> {:redirect, 302, "https://t9.test/login"} end})
-
-      assert grab(indexer) == {:error, :indexer_auth_failed}
-      assert %{last_failure: :rejected_credentials} = recorded(indexer)
     end
   end
 

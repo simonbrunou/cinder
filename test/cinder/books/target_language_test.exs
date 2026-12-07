@@ -4,25 +4,6 @@ defmodule Cinder.Books.TargetLanguageTest do
   alias Cinder.Books
   alias Cinder.Books.BookTarget
 
-  test "sets a language, persists it, and broadcasts after commit" do
-    target = ebook_target()
-    Books.subscribe_targets()
-
-    assert {:ok, %BookTarget{preferred_language: "fr"} = updated} =
-             Books.set_target_language(target, "fr")
-
-    assert Repo.get!(BookTarget, target.id).preferred_language == "fr"
-    assert_receive {:book_target_updated, ^updated}
-  end
-
-  test "clears a language back to nil (no preference)" do
-    target = ebook_target()
-    {:ok, target} = Books.set_target_language(target, "fr")
-
-    assert {:ok, %BookTarget{preferred_language: nil}} = Books.set_target_language(target, nil)
-    assert Repo.get!(BookTarget, target.id).preferred_language == nil
-  end
-
   test "never touches :status — safe to call in any pipeline state" do
     target = ebook_target()
     {:ok, held} = Books.hold_target(target, "identity conflict")

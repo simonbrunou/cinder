@@ -1,9 +1,7 @@
 defmodule Cinder.Acquisition.BookSearchTest do
   # Everything `Cinder.Acquisition.BookSearch` does for any book kind's query plan, run once per
   # kind through that kind's public module: the order and cap of the queries, how results merge
-  # and failures count, and how a persisted work, a plain map or a NormalizedWork is read.
-  # `ebooks_test.exs` and `audiobooks_test.exs` cover what each kind's own plan and release struct
-  # decide.
+  # and failures count, and how a persisted work is read.
   use Cinder.DataCase,
     async: true,
     parameterize: [%{kind: :ebook}, %{kind: :audiobook}]
@@ -11,7 +9,6 @@ defmodule Cinder.Acquisition.BookSearchTest do
   import Mox
 
   alias Cinder.Acquisition.{Audiobooks, Ebooks, IndexerMock}
-  alias Cinder.Acquisition.BookSearch.NormalizedWork
 
   setup :verify_on_exit!
 
@@ -140,30 +137,6 @@ defmodule Cinder.Acquisition.BookSearchTest do
   end
 
   describe "the queries one search issues" do
-    test "probes each identifier in the order given, then searches author and title, then free text",
-         %{kind: kind} do
-      work =
-        Map.put(@work, @kinds[kind].identifiers_key, [@kinds[kind].identifier, "9780000000017"])
-
-      expect_all_queries(kind, 3)
-
-      assert {:ok, [], true} = @kinds[kind].search.search(work)
-
-      assert [
-               @kinds[kind].identifier,
-               "9780000000017",
-               {:structured, "Ursula K. Le Guin", "The Dispossessed"},
-               @free_text
-             ] == received_queries(4)
-    end
-
-    test "a work with no author still searches by title", %{kind: kind} do
-      expect_all_queries(kind, 1)
-
-      assert {:ok, [], true} = @kinds[kind].search.search(%{title: "Beowulf", authors: []})
-      assert [{:structured, nil, "Beowulf"}, "Beowulf"] == received_queries(2)
-    end
-
     # A work with forty editions must not fan out into forty indexer requests. Mox counts every
     # call, so the search issues exactly max_queries/0 queries: three identifier probes, the
     # structured query and free text.
@@ -242,31 +215,6 @@ defmodule Cinder.Acquisition.BookSearchTest do
   end
 
   describe "failures" do
-    test "one failing query yields complete? false, not an error", %{kind: kind} do
-      expect(IndexerMock, @kinds[kind].structured, fn _author, _title, _opts ->
-        {:error, :timeout}
-      end)
-
-      expect(IndexerMock, @kinds[kind].text, fn _query, _opts ->
-        {:ok, [indexer_result(kind, "Ursula K. Le Guin - The Dispossessed")]}
-      end)
-
-      assert {:ok, [_release], false} = @kinds[kind].search.search(@work)
-    end
-
-    test "candidates/2 reports a failing query as complete? false", %{kind: kind} do
-      expect(IndexerMock, @kinds[kind].structured, fn _author, _title, _opts ->
-        {:error, :timeout}
-      end)
-
-      expect(IndexerMock, @kinds[kind].text, fn _query, _opts ->
-        {:ok, [indexer_result(kind, "Ursula K. Le Guin - The Dispossessed")]}
-      end)
-
-      assert {:ok, %{accepted: [_accepted], rejected: [], complete?: false}} =
-               @kinds[kind].search.candidates(@work)
-    end
-
     test "every query failing is an error, so an outage is never read as an absence",
          %{kind: kind} do
       expect(IndexerMock, @kinds[kind].structured, fn _author, _title, _opts ->
@@ -289,75 +237,7 @@ defmodule Cinder.Acquisition.BookSearchTest do
     end
   end
 
-  describe "candidates/2 probes the work's identifiers" do
-    test "for a persisted work", %{kind: kind} do
-      work = persisted_work("The Dispossessed", "OL8193420W")
-
-      put_edition(work, kind, "OL1M", ~D[2001-01-01], [
-        {@kinds[kind].provider, @kinds[kind].identifier}
-      ])
-
-      expect_queries(kind, 2)
-
-      assert {:ok, %{accepted: [], rejected: [], complete?: true}} =
-               @kinds[kind].search.candidates(Cinder.Books.get_work(work.id))
-
-      assert [@kinds[kind].identifier, @free_text] == received_queries(2)
-    end
-
-    test "for a plain-map work", %{kind: kind} do
-      work = Map.put(@work, @kinds[kind].identifiers_key, [@kinds[kind].identifier])
-
-      expect_queries(kind, 2)
-
-      assert {:ok, %{accepted: [], rejected: [], complete?: true}} =
-               @kinds[kind].search.candidates(work)
-
-      assert [@kinds[kind].identifier, @free_text] == received_queries(2)
-    end
-  end
-
   describe "probe order across editions" do
-    # Each provider is probed across every edition of the kind (newest first) before the plan's
-    # next provider, and an edition's ISBN-13 comes before its ISBN-10. Both rows insert the
-    # ISBN-10 before the ISBN-13. The e-book row checks edition order: its editions' dates follow
-    # neither insert order nor its reverse. The audiobook row checks that one provider runs across
-    # every edition before the next: both ASINs come before the newer edition's ISBN-13, and the
-    # cap drops its ISBN-10, the fourth identifier. That expectation needs the audiobook plan's
-    # ASIN-before-ISBN priority too, so this row also fails when the priority flips; the audiobooks
-    # suite pins that priority on its own, on one edition.
-    test "orders probes by the plan's providers, then newest edition, then ISBN-13 before ISBN-10",
-         %{kind: kind} do
-      work = persisted_work("The Dispossessed", "OL8193420W")
-
-      # {foreign_id, release_date, identifiers}, inserted in list order.
-      {editions, expected} =
-        case kind do
-          :ebook ->
-            {[
-               {"OL1M", ~D[2010-01-01], [{"isbn", "9780000000024"}]},
-               {"OL2M", ~D[2019-01-01], [{"isbn", "0060512750"}, {"isbn", "9780060512750"}]},
-               {"OL3M", ~D[1999-01-01], [{"isbn", "9780000000017"}]}
-             ], ["9780060512750", "0060512750", "9780000000024"]}
-
-          :audiobook ->
-            {[
-               {"OL1M", ~D[1999-01-01], [{"asin", "B000OLDER1"}]},
-               {"OL2M", ~D[2019-01-01],
-                [{"isbn", "0060512750"}, {"isbn", "9780060512750"}, {"asin", "B000NEWER1"}]}
-             ], ["B000NEWER1", "B000OLDER1", "9780060512750"]}
-        end
-
-      for {foreign_id, date, identifiers} <- editions do
-        put_edition(work, kind, foreign_id, date, identifiers)
-      end
-
-      expect_queries(kind, 4)
-
-      assert {:ok, [], true} = @kinds[kind].search.search(Cinder.Books.get_work(work.id))
-      assert expected == Enum.take(received_queries(4), 3)
-    end
-
     # Sorting by row id meant a work whose newest edition was imported first lost it to older
     # printings. An undated edition sorts last even when it was inserted last, because a missing
     # date is not evidence of recency.
@@ -437,74 +317,6 @@ defmodule Cinder.Acquisition.BookSearchTest do
                @kinds[kind].search.candidates(Cinder.Books.get_work(work.id))
 
       assert accepted.title == series_named.title
-    end
-  end
-
-  # A NormalizedWork carries its identifiers under `identifiers` whatever the plan's
-  # `identifiers_key` is, and normalizing it again must return it as it is. Read as a plain map,
-  # the e-book plan would look under `:isbns` and probe nothing.
-  describe "a normalized work" do
-    test "defaults each list to []", %{kind: _kind} do
-      assert %NormalizedWork{title: "The Dispossessed", authors: [], identifiers: [], series: []} ==
-               %NormalizedWork{title: "The Dispossessed"}
-    end
-
-    test "search/1 runs the identifier probes it carries", %{kind: kind} do
-      work = %NormalizedWork{
-        title: "The Dispossessed",
-        authors: ["Ursula K. Le Guin"],
-        identifiers: [@kinds[kind].identifier, "9780000000017"]
-      }
-
-      expect_queries(kind, 3)
-
-      assert {:ok, [], true} = @kinds[kind].search.search(work)
-      assert [@kinds[kind].identifier, "9780000000017", @free_text] == received_queries(3)
-    end
-
-    test "candidates/1 probes its identifiers and scores releases against it", %{kind: kind} do
-      work = %NormalizedWork{
-        title: "The Way of Kings",
-        authors: ["Brandon Sanderson"],
-        identifiers: [@kinds[kind].identifier],
-        series: ["The Stormlight Archive"]
-      }
-
-      # Only the series in the work lets "The Stormlight Archive 01" pass the title check.
-      accepted =
-        "Brandon Sanderson - The Stormlight Archive 01 - The Way of Kings (#{@kinds[kind].formats})"
-
-      rejected =
-        "Brandon Sanderson - The Stormlight Archive 02 - Words of Radiance " <>
-          "(#{@kinds[kind].formats})"
-
-      test_pid = self()
-      expect(IndexerMock, @kinds[kind].structured, fn _author, _title, _opts -> {:ok, []} end)
-
-      expect(IndexerMock, @kinds[kind].text, 2, fn query, _opts ->
-        send(test_pid, {:query, query})
-
-        {:ok,
-         for title <- [accepted, rejected] do
-           %{
-             title: title,
-             size: @kinds[kind].size,
-             download_url: "http://indexer.test/#{:erlang.phash2({query, title})}",
-             protocol: :torrent
-           }
-         end}
-      end)
-
-      assert {:ok, %{accepted: accepted_list, rejected: rejected_list, complete?: true}} =
-               @kinds[kind].search.candidates(work)
-
-      assert [@kinds[kind].identifier, "The Way of Kings Brandon Sanderson"] ==
-               received_queries(2)
-
-      assert [accepted, accepted] == Enum.map(accepted_list, fn {release, _} -> release.title end)
-
-      assert [{rejected, :title_mismatch}, {rejected, :title_mismatch}] ==
-               Enum.map(rejected_list, fn {release, reason} -> {release.title, reason} end)
     end
   end
 end

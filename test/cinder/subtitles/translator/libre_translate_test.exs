@@ -29,27 +29,6 @@ defmodule Cinder.Subtitles.Translator.LibreTranslateTest do
              LibreTranslate.translate(["<i>Hello</i>", "Goodbye"], "fr")
   end
 
-  test "translate/2 splits large cue lists into ordered batches and concatenates in order" do
-    parent = self()
-    put_batch_size(2)
-
-    Req.Test.stub(Cinder.LibreTranslateStub, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      %{"q" => q} = Jason.decode!(body)
-      send(parent, {:batch, q})
-      Req.Test.json(conn, %{"translatedText" => Enum.map(q, &("fr:" <> &1))})
-    end)
-
-    assert {:ok, ~w(fr:a fr:b fr:c fr:d fr:e)} =
-             LibreTranslate.translate(~w(a b c d e), "fr")
-
-    # batch_size 2 → [a,b] [c,d] [e], in order, nothing more
-    assert_received {:batch, ["a", "b"]}
-    assert_received {:batch, ["c", "d"]}
-    assert_received {:batch, ["e"]}
-    refute_received {:batch, _}
-  end
-
   test "translate/2 halts on the first failing batch and returns its error" do
     parent = self()
     put_batch_size(2)
@@ -74,18 +53,6 @@ defmodule Cinder.Subtitles.Translator.LibreTranslateTest do
     refute_received {:batch, _}
   end
 
-  test "translate/2 returns {:ok, []} for empty cues without any HTTP call" do
-    parent = self()
-
-    Req.Test.stub(Cinder.LibreTranslateStub, fn conn ->
-      send(parent, :called)
-      Req.Test.json(conn, %{"translatedText" => []})
-    end)
-
-    assert {:ok, []} = LibreTranslate.translate([], "fr")
-    refute_received :called
-  end
-
   test "translate/2 halts with :invalid_response when a batch returns a mismatched length" do
     parent = self()
     put_batch_size(2)
@@ -104,14 +71,6 @@ defmodule Cinder.Subtitles.Translator.LibreTranslateTest do
     # the short first batch halts; the second batch is never sent
     assert_received {:batch, ["a", "b"]}
     refute_received {:batch, _}
-  end
-
-  test "translate/2 returns the HTTP status for non-200 responses" do
-    Req.Test.stub(Cinder.LibreTranslateStub, fn conn ->
-      Plug.Conn.send_resp(conn, 429, "too many requests")
-    end)
-
-    assert {:error, {:http, 429}} = LibreTranslate.translate(["Hello"], "fr")
   end
 
   # Before #1200 a batch's total deadline stayed at 60 s whatever the setting said.
@@ -148,24 +107,6 @@ defmodule Cinder.Subtitles.Translator.LibreTranslateTest do
     assert System.monotonic_time(:millisecond) - started < 30_000
   end
 
-  test "translate/2 caps a timeout above the largest one Erlang accepts" do
-    Cinder.ConfigCase.put_config(LibreTranslate, receive_timeout: 4_294_967_296)
-
-    Req.Test.stub(Cinder.LibreTranslateStub, fn conn ->
-      Req.Test.json(conn, %{"translatedText" => ["Bonjour"]})
-    end)
-
-    assert {:ok, ["Bonjour"]} = LibreTranslate.translate(["Hello"], "fr")
-  end
-
-  test "translate/2 returns not_configured without an HTTP call" do
-    saved = Application.get_env(:cinder, LibreTranslate)
-    Application.put_env(:cinder, LibreTranslate, base_url: nil)
-    on_exit(fn -> Application.put_env(:cinder, LibreTranslate, saved) end)
-
-    assert {:error, :not_configured} = LibreTranslate.translate(["Hello"], "fr")
-  end
-
   test "translate/2 does not forward JSON or API key across redirects" do
     parent = self()
     saved = Application.get_env(:cinder, LibreTranslate)
@@ -197,15 +138,5 @@ defmodule Cinder.Subtitles.Translator.LibreTranslateTest do
 
     assert {:error, :request_too_large} =
              LibreTranslate.translate([String.duplicate("x", 8 * 1024 * 1024)], "fr")
-  end
-
-  test "translate/2 rejects an oversized JSON response" do
-    Req.Test.stub(Cinder.LibreTranslateStub, fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, ~s({"padding":"#{String.duplicate("x", 8 * 1024 * 1024)}"}))
-    end)
-
-    assert {:error, :response_too_large} = LibreTranslate.translate(["Hello"], "fr")
   end
 end

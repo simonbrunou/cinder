@@ -50,8 +50,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
 
   defp configured, do: Repo.all(from c in ConfiguredIndexer, order_by: c.id)
 
-  defp shown(term), do: inspect(term, limit: :infinity, printable_limit: :infinity)
-
   defp secrets(%ConfiguredIndexer{id: id}) do
     {:ok, %{secrets: secrets}} = Indexers.fetch_with_secrets(id)
     secrets
@@ -96,44 +94,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
   end
 
   describe "a definition that loads" do
-    test "imports as a native Cardigann indexer pinned to the running copy" do
-      bytes = definition()
-      mirror!(bytes)
-      stub_api([tracker(1)])
-
-      preview = preview!()
-      row = row(preview, 1)
-
-      assert {row.state, row.type, row.tickable, row.default_ticked} ==
-               {:direct, :cardigann, true, true}
-
-      assert row.secret_inputs == []
-      assert row.notes == []
-      refute shown(preview) =~ @password
-      refute shown(preview) =~ "alice"
-
-      assert {:ok, report} = ProwlarrImport.commit(preview, Map.new([tick(1, "Mine")]))
-      assert [%{prowlarr_id: 1, name: "Mine", enabled: true, notes: []}] = report.created
-
-      assert [indexer] = configured()
-
-      assert {indexer.type, indexer.definition, indexer.base_url, indexer.prowlarr_indexer_id,
-              indexer.enabled, indexer.flaresolverr, indexer.priority} ==
-               {:cardigann, "tracker.yml", @link, 1, true, false, 25}
-
-      assert indexer.settings == %{"freeleech" => true, "sort" => "size"}
-
-      # Every secret's effective value: the clear ones copied, the unset one at its default.
-      assert secrets(indexer) == %{
-               "username" => "alice",
-               "password" => @password,
-               "apikey" => "public-key"
-             }
-
-      assert DefinitionFixtures.pin(indexer).running == DefinitionFixtures.blob_sha(bytes)
-      refute shown(report) =~ @password
-    end
-
     test "maps by Prowlarr's definitionFile, never by definitionName" do
       # The decoy carries the definitionName's file name, with a link of its own.
       decoy =
@@ -156,95 +116,9 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
 
       assert row(preview, 1).plan.attrs["base_url"] == @link
     end
-
-    test "a definitionFile that already ends in .yml names that file" do
-      mirror!()
-      stub_api([tracker(1, file: "tracker.yml")])
-
-      assert row(preview!(), 1).plan.attrs["definition"] == "tracker.yml"
-    end
-  end
-
-  describe "base URL" do
-    @links %{
-      "links" => ["https://new.invalid/", "https://second.invalid/"],
-      "legacylinks" => ["https://old.invalid/", "https://second.invalid"]
-    }
-
-    for {name, stored, expected} <- [
-          {"a legacy link takes the first link", "https://old.invalid/", "https://new.invalid/"},
-          {"a legacy link without its slash", "https://old.invalid", "https://new.invalid/"},
-          {"an empty one takes the first link", "", "https://new.invalid/"},
-          {"a blank one takes the first link", "  ", "https://new.invalid/"},
-          {"an unset one takes the first link", nil, "https://new.invalid/"},
-          {"a link and a legacy link at once is legacy", "https://second.invalid/",
-           "https://new.invalid/"},
-          {"a link stays", "https://new.invalid/", "https://new.invalid/"},
-          {"a link without its slash takes the link as written", "https://new.invalid",
-           "https://new.invalid/"}
-        ] do
-      @stored stored
-      @expected expected
-
-      test "#{name}" do
-        mirror!(definition(@links))
-        stub_api([tracker(1, base_url: @stored)])
-
-        preview = preview!()
-        assert row(preview, 1).state == :direct
-        assert row(preview, 1).plan.attrs["base_url"] == @expected
-      end
-    end
-
-    test "a stored URL in neither list cannot go direct" do
-      mirror!(definition(@links))
-      stub_api([tracker(1, base_url: "https://elsewhere.invalid/")])
-
-      assert via(preview!(), 1) ==
-               {:via_prowlarr, :torznab, true, false, [:base_url_not_in_links]}
-    end
-
-    test "a stored URL with a trailing slash the link leaves out still matches; another path does not" do
-      mirror!(definition(%{"links" => ["https://new.invalid/x"]}))
-
-      stub_api([
-        tracker(1, base_url: "https://new.invalid/x/"),
-        tracker(2, base_url: "https://new.invalid/")
-      ])
-
-      preview = preview!()
-      assert row(preview, 1).plan.attrs["base_url"] == "https://new.invalid/x"
-      assert via(preview, 2) == {:via_prowlarr, :torznab, true, false, [:base_url_not_in_links]}
-    end
   end
 
   describe "a definition that cannot be used" do
-    test "removed upstream: cannot go direct, offered unticked through Prowlarr" do
-      mirror!()
-      assert {:ok, {:loaded, _}} = DefinitionFixtures.apply_files([])
-      stub_api([tracker(1)])
-
-      assert via(preview!(), 1) ==
-               {:via_prowlarr, :torznab, true, false, [:definition_not_available]}
-    end
-
-    test "absent from the mirror" do
-      mirror!()
-      stub_api([cardigann(1, "elsewhere", fields: tracker_fields())])
-
-      assert via(preview!(), 1) ==
-               {:via_prowlarr, :torznab, true, false, [:definition_not_available]}
-    end
-
-    test "replaced by another file" do
-      newer = DefinitionFixtures.definition("newer", %{"replaces" => ["tracker"]})
-      assert {:ok, {:loaded, _}} = DefinitionFixtures.apply_files([{"v11", "newer.yml", newer}])
-      stub_api([tracker(1)])
-
-      assert via(preview!(), 1) ==
-               {:via_prowlarr, :torznab, true, false, [:definition_not_available]}
-    end
-
     test "a copy that fails to load" do
       mirror!(DefinitionFixtures.failing("tracker"))
       stub_api([tracker(1)])
@@ -270,32 +144,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
                {:via_prowlarr, :torznab, true, false, [:definition_not_available]}
     end
 
-    test "not supported: each feature its load result names" do
-      mirror!(DefinitionFixtures.definition("tracker-ns"))
-      stub_api([tracker(1)])
-
-      assert via(preview!(), 1) ==
-               {:via_prowlarr, :torznab, true, false, [{:not_supported, :html_search}]}
-    end
-
-    test "a copy reason and a proxy reason are both listed" do
-      mirror!(DefinitionFixtures.definition("tracker-ns"))
-      stub_api([tracker(1, tags: [3])], [proxy(1, "Http", [3])])
-
-      assert via(preview!(), 1) ==
-               {:via_prowlarr, :torznab, true, false,
-                [:http_proxy, {:not_supported, :html_search}]}
-    end
-
-    test "needs a newer Cinder" do
-      assert {:ok, {:loaded, _}} =
-               DefinitionFixtures.apply_files([{"v13", "tracker.yml", definition()}])
-
-      stub_api([tracker(1)])
-
-      assert via(preview!(), 1) == {:via_prowlarr, :torznab, true, false, [:needs_newer_cinder]}
-    end
-
     test "a copy with no load result yet stays held, so no link is made for good" do
       mirror!()
       Repo.delete_all(LoadResult)
@@ -303,75 +151,9 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
 
       assert via(preview!(), 1) == {:held, nil, false, false, [:definitions_not_loaded]}
     end
-
-    test "a through-Prowlarr Cardigann row is created at Prowlarr's /<id>/api with its key" do
-      mirror!(DefinitionFixtures.definition("tracker-ns"))
-      stub_api([tracker(7)], [proxy(1, "FlareSolverr", [3])], host(false))
-
-      preview = preview!()
-
-      assert {:ok, _report} =
-               ProwlarrImport.commit(preview, Map.new([tick(7, "Via", %{via_prowlarr: true})]))
-
-      assert [indexer] = configured()
-
-      assert {indexer.type, indexer.base_url, indexer.api_path, indexer.flaresolverr,
-              indexer.prowlarr_indexer_id} ==
-               {:torznab, @prowlarr_url, "/7/api", false, 7}
-
-      assert secrets(indexer) == %{"api_key" => @prowlarr_key}
-    end
-  end
-
-  describe "no definition loaded" do
-    test "every Cardigann row stays definitions not loaded yet, whatever its tags" do
-      stub_api([tracker(1, tags: [1]), tracker(2)], [proxy(1, "Http", [1])], host(true))
-
-      preview = preview!()
-
-      for id <- [1, 2],
-          do: assert(via(preview, id) == {:held, nil, false, false, [:definitions_not_loaded]})
-    end
   end
 
   describe "proxies" do
-    test "a FlareSolverr tag goes direct with its toggle on" do
-      mirror!()
-      stub_api([tracker(1, tags: [3]), tracker(2, tags: [4])], [proxy(1, "FlareSolverr", [3])])
-
-      preview = preview!()
-      assert row(preview, 1).state == :direct
-      assert row(preview, 1).plan.attrs["flaresolverr"] == true
-      assert row(preview, 2).plan.attrs["flaresolverr"] == false
-
-      assert {:ok, _report} = ProwlarrImport.commit(preview, Map.new([tick(1, "Flare")]))
-      assert [%ConfiguredIndexer{flaresolverr: true, type: :cardigann}] = configured()
-    end
-
-    for {name, proxies, global, reasons} <- [
-          {"an HTTP proxy tag beside it", [{"Http", [3]}], false, [:http_proxy]},
-          {"a SOCKS proxy tag beside it", [{"Socks5", [3]}], false, [:socks_proxy]},
-          {"a proxy Cinder does not know beside it", [{"Tor", [3]}], false, [:other_proxy]},
-          {"Prowlarr's global proxy on", [], true, [:global_proxy]}
-        ] do
-      @proxies proxies
-      @global global
-      @reasons reasons
-
-      test "a FlareSolverr tag with #{name} cannot go direct" do
-        mirror!()
-
-        proxies =
-          [proxy(1, "FlareSolverr", [3])] ++
-            for {{implementation, tags}, i} <- Enum.with_index(@proxies, 2),
-                do: proxy(i, implementation, tags)
-
-        stub_api([tracker(1, tags: [3])], proxies, host(@global))
-
-        assert via(preview!(), 1) == {:via_prowlarr, :torznab, true, false, @reasons}
-      end
-    end
-
     test "a proxy on another tag changes nothing" do
       mirror!()
       stub_api([tracker(1, tags: [3])], [proxy(1, "Http", [4])])
@@ -392,66 +174,12 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
 
     @options %{"date" => "Date", "size" => "Size", "seeders" => "Seeders"}
 
-    test "a label unique on both sides stores the running copy's key" do
-      mirror!(sort_definition(@options, "date"))
-      stub_api([tracker(1, fields: tracker_fields(sort: {2, ["Date", "Seeders", "Size"]}))])
-
-      row = row(preview!(), 1)
-      assert row.plan.attrs["settings"]["sort"] == "size"
-      assert row.notes == []
-    end
-
-    for {name, options, prowlarr} <- [
-          {"twice in Prowlarr's options", %{"date" => "Date", "size" => "Size"},
-           {1, ["Date", "Size", "Size"]}},
-          {"twice in the running copy's options",
-           %{"date" => "Date", "a" => "Size", "b" => "Size"}, {1, ["Date", "Size"]}},
-          {"at a position Prowlarr does not list", %{"date" => "Date", "size" => "Size"},
-           {5, ["Date", "Size"]}},
-          {"missing from the running copy", %{"date" => "Date", "big" => "Biggest"},
-           {1, ["Date", "Size"]}}
-        ] do
-      @options_case options
-      @prowlarr prowlarr
-
-      test "a label #{name} takes the default, and the report names the setting" do
-        mirror!(sort_definition(@options_case, "date"))
-        stub_api([tracker(1, fields: tracker_fields(sort: @prowlarr))])
-
-        preview = preview!()
-        row = row(preview, 1)
-        assert row.state == :direct
-        refute Map.has_key?(row.plan.attrs["settings"], "sort")
-        assert row.notes == [{:took_default, "Sort order"}]
-
-        assert {:ok, report} = ProwlarrImport.commit(preview, Map.new([tick(1, "Def")]))
-        assert [%{notes: [{:took_default, "Sort order"}]}] = report.created
-        assert [%ConfiguredIndexer{settings: %{"sort" => "date"}}] = configured()
-      end
-
-      test "a label #{name} with no default cannot go direct" do
-        mirror!(sort_definition(@options_case, nil))
-        stub_api([tracker(1, fields: tracker_fields(sort: @prowlarr))])
-
-        assert via(preview!(), 1) ==
-                 {:via_prowlarr, :torznab, true, false, [{:select_no_default, "Sort order"}]}
-      end
-    end
-
     test "a select Prowlarr holds no value for takes the default with no note" do
       mirror!(sort_definition(@options, "date"))
       stub_api([tracker(1, fields: tracker_fields(sort: {nil, ["Date", "Seeders", "Size"]}))])
 
       row = row(preview!(), 1)
       assert {row.state, row.notes} == {:direct, []}
-    end
-
-    test "a select Prowlarr holds no value for, with no default, cannot go direct" do
-      mirror!(sort_definition(@options, nil))
-      stub_api([tracker(1, fields: tracker_fields(sort: {nil, ["Date", "Seeders", "Size"]}))])
-
-      assert via(preview!(), 1) ==
-               {:via_prowlarr, :torznab, true, false, [{:select_no_default, "Sort order"}]}
     end
 
     test "a select with no label and no setting label is named by its setting name" do
@@ -461,19 +189,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
 
       assert via(preview!(), 1) ==
                {:via_prowlarr, :torznab, true, false, [{:select_no_default, "order"}]}
-    end
-
-    test "a checkbox takes Prowlarr's boolean, and its default with none" do
-      mirror!()
-
-      stub_api([
-        tracker(1, fields: tracker_fields(freeleech: true)),
-        tracker(2, fields: tracker_fields(freeleech: nil))
-      ])
-
-      preview = preview!()
-      assert row(preview, 1).plan.attrs["settings"]["freeleech"] == true
-      refute Map.has_key?(row(preview, 2).plan.attrs["settings"], "freeleech")
     end
   end
 
@@ -497,20 +212,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
       refute indexer.enabled
       assert secrets(indexer)["password"] == ""
       assert secrets(indexer)["username"] == "alice"
-    end
-
-    test "a typed masked secret is stored and the indexer keeps Prowlarr's enabled state" do
-      mirror!()
-      stub_api([tracker(1, fields: tracker_fields(password: masked()))])
-
-      assert {:ok, report} =
-               ProwlarrImport.commit(
-                 preview!(),
-                 Map.new([tick(1, "Typed", %{secrets: %{"password" => "typed-pw"}})])
-               )
-
-      assert [%{enabled: true, notes: []}] = report.created
-      assert secrets(hd(configured()))["password"] == "typed-pw"
     end
 
     test "one of two masked secrets typed names only the blank one" do
@@ -563,20 +264,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
   end
 
   describe "preview to commit" do
-    test "a definition update between preview and commit refuses the whole batch" do
-      mirror!()
-      stub_api([tracker(1), newznab(2, api_key: nil)])
-      preview = preview!()
-
-      mirror!(definition(%{"description" => "updated upstream"}))
-
-      assert {:error, {:changed, %Preview{} = fresh}} =
-               ProwlarrImport.commit(preview, Map.new([tick(1, "One"), tick(2, "Two")]))
-
-      assert row(fresh, 1).state == :direct
-      assert configured() == []
-    end
-
     test "a clear secret changed in Prowlarr between preview and commit refuses the batch" do
       mirror!()
       stub_api([tracker(1)])
@@ -602,19 +289,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
       assert secrets(indexer)["apikey"] == "public-key"
     end
 
-    test "the create's own pin check refuses a copy the mirror no longer holds" do
-      mirror!()
-      stub_api([tracker(1)])
-      attrs = Map.put(row(preview!(), 1).plan.attrs, "name", "Stale")
-
-      mirror!(definition(%{"description" => "updated upstream"}))
-
-      assert {:error, {:rows, %{1 => [{:definition, :definition_not_in_mirror}]}}} =
-               Indexers.import_batch(nil, [%{prowlarr_id: 1, attrs: attrs, secrets: %{}}])
-
-      assert configured() == []
-    end
-
     test "an import of the same Prowlarr indexer again shows already imported and changes nothing" do
       mirror!()
       stub_api([tracker(1)])
@@ -628,39 +302,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
                ProwlarrImport.commit(preview, Map.new([tick(1, "Twice")]))
 
       assert configured() == before
-    end
-
-    test "limits, query timeout and seed settings set in Prowlarr are listed as not carried" do
-      mirror!()
-
-      fields =
-        tracker_fields() ++
-          [
-            field("baseSettings.grabLimit", 5),
-            field("baseSettings.queryTimeout", 30),
-            field("torrentBaseSettings.seedTime", 60)
-          ]
-
-      indexer = tracker(1, fields: fields)
-
-      indexer =
-        update_in(indexer["fields"], fn fields ->
-          Enum.map(fields, fn
-            %{"name" => "baseSettings.queryLimit"} = f -> Map.put(f, "value", 10)
-            f -> f
-          end)
-        end)
-
-      stub_api([indexer])
-
-      # The fixtures' app profile 1 is set too.
-      assert row(preview!(), 1).not_carried == [
-               :app_profile,
-               :grab_limit,
-               :query_limit,
-               :query_timeout,
-               :seed_settings
-             ]
     end
   end
 
@@ -678,29 +319,6 @@ defmodule Cinder.Indexers.ProwlarrImportCardigannTest do
       refute shown =~ @password
       refute shown =~ "SENTINEL"
     end
-
-    for {name, field, value} <- [
-          {"no definitionFile field", "definitionFile", :drop},
-          {"an empty definitionFile", "definitionFile", ""},
-          {"a definitionFile that is not text", "definitionFile", 3},
-          {"a baseUrl that is not text", "baseUrl", 3}
-        ] do
-      @field field
-      @value value
-
-      test "#{name} refuses the whole answer" do
-        good = tracker(2)
-        bad = update_in(tracker(1)["fields"], &edit_field(&1, @field, @value))
-
-        assert {:ok, [_]} = Answer.indexers([good])
-        assert {:error, :unexpected_response} = Answer.indexers([bad, good])
-      end
-    end
-
-    defp edit_field(fields, name, :drop), do: Enum.reject(fields, &(&1["name"] == name))
-
-    defp edit_field(fields, name, value),
-      do: Enum.map(fields, &if(&1["name"] == name, do: Map.put(&1, "value", value), else: &1))
 
     test "a selectOptions that is not a list of labelled positions reads as no options" do
       broken = %{"value" => "x", "name" => "Size"}

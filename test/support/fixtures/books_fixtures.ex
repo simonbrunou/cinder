@@ -10,8 +10,7 @@ defmodule Cinder.BooksFixtures do
   alias Cinder.Repo
 
   @doc """
-  The classified states, each `{target status, a grab in progress?}`: the same six rows as
-  `Cinder.Books.AttentionTest`.
+  The classified states, each `{target status, a grab in progress?}`.
   """
   def book_states do
     [

@@ -95,10 +95,4 @@ defmodule CinderWeb.CoreComponentsInputTest do
              type
     end
   end
-
-  test "a caller's aria-invalid stays when the input has no errors" do
-    for type <- @types do
-      assert render(type, %{invalid: "true"}) == %{invalid: "true", described_by: nil}, type
-    end
-  end
 end

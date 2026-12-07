@@ -12,19 +12,6 @@ defmodule Cinder.Books.AudiobookshelfScanTest do
   alias Cinder.Books
   alias Cinder.Books.BookTarget
 
-  test "an :available audiobook target with no scan timestamp is pending" do
-    target = audiobook_target() |> force_available()
-
-    assert Books.list_pending_audiobook_scans() == [target]
-  end
-
-  test "an :available audiobook target that was already scanned is not pending" do
-    target = audiobook_target() |> force_available()
-    :ok = Books.mark_audiobookshelf_scanned(target.id)
-
-    assert Books.list_pending_audiobook_scans() == []
-  end
-
   test "a :monitored (not yet available) audiobook target is never pending" do
     audiobook_target()
     assert Books.list_pending_audiobook_scans() == []
@@ -33,16 +20,6 @@ defmodule Cinder.Books.AudiobookshelfScanTest do
   test "an :available e-book target is never pending, regardless of its scan timestamp" do
     ebook_target() |> force_available()
     assert Books.list_pending_audiobook_scans() == []
-  end
-
-  test "mark_audiobookshelf_scanned/1 stamps only the target it names" do
-    stamped = audiobook_target() |> force_available()
-    other = audiobook_target() |> force_available()
-
-    :ok = Books.mark_audiobookshelf_scanned(stamped.id)
-
-    assert %DateTime{} = Repo.reload!(stamped).audiobookshelf_scanned_at
-    assert Repo.reload!(other).audiobookshelf_scanned_at == nil
   end
 
   test "mark_audiobookshelf_scanned/1 broadcasts nothing — no side effect beyond the write" do

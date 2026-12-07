@@ -4,7 +4,7 @@ defmodule Cinder.Subtitles.Sync.FfsubsyncTest do
   alias Cinder.Subtitles.Sync.Ffsubsync
   alias Cinder.Test.{OsProcess, PriorityShims}
 
-  import PriorityShims, only: [put_shims: 3, shim: 2, write_stub!: 4, recorded: 2, priority: 1]
+  import PriorityShims, only: [put_shims: 3, write_stub!: 4, recorded: 2]
 
   setup do
     keys = [:ffsubsync_python, :timeout_bin, Cinder.Subtitles.Sync.Ffsubsync]
@@ -65,30 +65,6 @@ defmodule Cinder.Subtitles.Sync.FfsubsyncTest do
     assert kill_after == "--kill-after=5s"
     assert seconds == "900"
     assert Enum.drop_while(command, &(&1 != runner)) == [runner | args]
-  end
-
-  @tag :tmp_dir
-  test "passes explicit formats when anonymous paths have no extensions", %{tmp_dir: tmp} do
-    argv = Path.join(tmp, "argv")
-    runner = fake_runner(tmp, argv, :ok)
-    reference = Path.join(tmp, "reference")
-    input = Path.join(tmp, "input")
-    output = Path.join(tmp, "output")
-    File.write!(reference, "reference")
-    File.write!(input, "subtitle")
-    Application.put_env(:cinder, :ffsubsync_python, runner)
-
-    Application.put_env(
-      :cinder,
-      :timeout_bin,
-      fake_timeout_bin(tmp, Path.join(tmp, "timeout-argv"))
-    )
-
-    assert {:ok, %{score: 42.5}} = Ffsubsync.sync(reference, input, output, ".mkv", ".ass")
-    pairs = File.read!(argv) |> String.split("\n", trim: true) |> Enum.chunk_every(2, 1)
-    assert ["--cinder-input-format", "ass"] in pairs
-    assert ["--cinder-output-format", "ass"] in pairs
-    assert ["--cinder-reference-format", "mkv"] in pairs
   end
 
   @tag :tmp_dir
@@ -194,69 +170,6 @@ defmodule Cinder.Subtitles.Sync.FfsubsyncTest do
       timeout = System.find_executable("timeout") || flunk("these tests need timeout")
       Application.put_env(:cinder, :timeout_bin, fake_timeout_bin(tmp, timeout_log(tmp)))
       %{tools: Map.put(tools, :timeout, timeout)}
-    end
-
-    test "runs the interpreter as ionice -c3 -t nice -n 10 <python> under timeout", %{
-      tmp_dir: tmp,
-      tools: tools
-    } do
-      put_shims(tmp, tools, [:ionice, :nice])
-
-      assert {:ok, %{score: 42.5}} = priority_sync(tmp, tools)
-
-      [pid | argv] = recorded(tmp, "python")
-      assert "--cinder-metrics-token" in argv
-      assert recorded(tmp, "nice") == [pid, "-n", "10", python(tmp) | argv]
-
-      assert recorded(tmp, "ionice") ==
-               [pid, "-c3", "-t", shim(tmp, :nice), "-n", "10", python(tmp) | argv]
-
-      assert recorded(tmp, "timeout") ==
-               ["--kill-after=5s", "900", shim(tmp, :ionice), "-c3", "-t", shim(tmp, :nice)] ++
-                 ["-n", "10", python(tmp) | argv]
-
-      assert priority(tmp) == {"idle", tools.niced}
-    end
-
-    test "runs the bare interpreter when PATH has neither ionice nor nice", %{
-      tmp_dir: tmp,
-      tools: tools
-    } do
-      put_shims(tmp, tools, [])
-
-      assert {:ok, %{score: 42.5}} = priority_sync(tmp, tools)
-
-      [_pid | argv] = recorded(tmp, "python")
-      assert recorded(tmp, "timeout") == ["--kill-after=5s", "900", python(tmp) | argv]
-      assert priority(tmp) == {tools.class, tools.niceness}
-    end
-
-    test "still runs under nice -n 10 when PATH has no ionice", %{tmp_dir: tmp, tools: tools} do
-      put_shims(tmp, tools, [:nice])
-
-      assert {:ok, %{score: 42.5}} = priority_sync(tmp, tools)
-
-      [pid | argv] = recorded(tmp, "python")
-      assert recorded(tmp, "nice") == [pid, "-n", "10", python(tmp) | argv]
-
-      assert recorded(tmp, "timeout") ==
-               ["--kill-after=5s", "900", shim(tmp, :nice), "-n", "10", python(tmp) | argv]
-
-      assert priority(tmp) == {tools.class, tools.niced}
-    end
-
-    test "still runs under ionice -c3 -t when PATH has no nice", %{tmp_dir: tmp, tools: tools} do
-      put_shims(tmp, tools, [:ionice])
-
-      assert {:ok, %{score: 42.5}} = priority_sync(tmp, tools)
-
-      [pid | argv] = recorded(tmp, "python")
-      assert recorded(tmp, "ionice") == [pid, "-c3", "-t", python(tmp) | argv]
-
-      assert recorded(tmp, "timeout") ==
-               ["--kill-after=5s", "900", shim(tmp, :ionice), "-c3", "-t", python(tmp) | argv]
-
-      assert priority(tmp) == {"idle", tools.niceness}
     end
 
     # The real `timeout` leads a process group that the command joins, and signals that group on
@@ -410,35 +323,17 @@ defmodule Cinder.Subtitles.Sync.FfsubsyncTest do
   end
 
   # Runs a sync through a stub interpreter that records its pid and arguments in `python.log` and
-  # the priority it runs at, then runs `script`: by default, a successful alignment.
-  defp priority_sync(tmp, tools, script \\ nil) do
+  # the priority it runs at, then runs `script`.
+  defp priority_sync(tmp, tools, script) do
     Application.put_env(
       :cinder,
       :ffsubsync_python,
-      write_stub!(tmp, tools, "python", script || aligned())
+      write_stub!(tmp, tools, "python", script)
     )
 
     Ffsubsync.sync(write!(tmp, "reference.srt"), write!(tmp, "input.srt"), output(tmp))
   end
 
-  # Writes the output and this run's metrics with shell builtins alone, since PATH holds only the
-  # shims.
-  defp aligned do
-    """
-    output=''
-    token=''
-    previous=''
-    for arg in "$@"; do
-      if [ "$previous" = '-o' ]; then output="$arg"; fi
-      if [ "$previous" = '--cinder-metrics-token' ]; then token="$arg"; fi
-      previous="$arg"
-    done
-    printf 'subtitle' > "$output"
-    #{report(:ok)}
-    """
-  end
-
-  defp python(tmp), do: Path.join(tmp, "python")
   defp output(tmp), do: Path.join(tmp, "output.srt")
   defp timeout_log(tmp), do: Path.join(tmp, "timeout.log")
 

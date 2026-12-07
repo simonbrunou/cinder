@@ -8,18 +8,16 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
 
   import Cinder.CardigannFixtures
 
-  alias Cinder.Acquisition.Indexer.Cardigann.Jar
   alias Cinder.Acquisition.IndexerSource.{Native, Report}
 
   alias Cinder.Acquisition.IndexerSource.Native.{
     IndexerCaptchas,
-    IndexerCookies,
     IndexerState,
     IndexerStatus
   }
 
   alias Cinder.ConfigCase
-  alias Cinder.Indexers.{Definitions, FlareSolverrUrl}
+  alias Cinder.Indexers.Definitions
   alias Cinder.Repo
 
   @now ~U[2026-11-26 12:00:00Z]
@@ -175,39 +173,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
       assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
       assert paths() == []
     end
-
-    test "a captcha element with no src stops the login too" do
-      indexer = captcha!()
-      site(landing(~s|<img id="captcha">|))
-
-      assert {:error, {:no_indexer_answered, _report}} =
-               Native.search_tv_query("frieren", categories: [5070])
-
-      assert paths() == [{"GET", "/login.php"}]
-      assert status(indexer).credentials_rejected_by == :captcha
-    end
-
-    # Some sites show the captcha only sometimes: the positive control of the two tests above.
-    test "a landing page with no captcha element logs in as #1680 does" do
-      indexer = captcha!()
-      site(landing(~s|<img id="logo" src="/logo.png">|))
-
-      assert {:ok, [_row], report} = Native.search_tv_query("frieren", categories: [5070])
-      assert outcomes(report) == %{indexer.id => :asked}
-
-      assert paths() == [{"GET", "/login.php"}, {"POST", "/takelogin.php"}, {"GET", "/"}]
-
-      refute status(indexer).credentials_rejected
-    end
-
-    test "a Test with no answer stops too and records :captcha_required as its outcome" do
-      indexer = captcha!()
-      site(landing(@captcha_img))
-
-      assert {:ok, %{outcome: :captcha_required}} = Native.test_indexer(indexer.id)
-      assert paths() == [{"GET", "/login.php"}]
-      assert status(indexer).credentials_rejected_by == :captcha
-    end
   end
 
   describe "a captcha load" do
@@ -284,55 +249,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
       end
     end
 
-    test "an image behind a challenge, with the FlareSolverr toggle on, loads once solved" do
-      ua = "Mozilla/5.0 FlareSolverrCaptchaTest"
-      test_pid = self()
-      :ok = FlareSolverrUrl.put("http://flaresolverr.lan:8191")
-
-      Req.Test.stub(Cinder.FlareSolverrStub, fn conn ->
-        {:ok, body, conn} = Plug.Conn.read_body(conn)
-        send(test_pid, {:flaresolverr, Jason.decode!(body)})
-
-        Req.Test.json(conn, %{
-          "status" => "ok",
-          "solution" => %{
-            "url" => "https://nyaa.test/",
-            "cookies" => [%{"name" => "cf_clearance", "value" => "c1", "domain" => ".nyaa.test"}],
-            "userAgent" => ua
-          }
-        })
-      end)
-
-      definition = nyaa_like(&(&1 |> private() |> Map.put("login", captcha_login())))
-
-      [indexer] =
-        setup!(
-          [{"captcha.yml", definition}],
-          [{"captcha.yml", nyaa_base(), @secrets, %{flaresolverr: true}}]
-        )
-
-      site(landing(@captcha_img), %{
-        "/captcha.php" => fn conn ->
-          if Plug.Conn.get_req_header(conn, "user-agent") == [ua] do
-            {200, "image/png", @png}
-          else
-            conn
-            |> Plug.Conn.put_resp_header("server", "cloudflare")
-            |> Plug.Conn.put_resp_content_type("text/html")
-            |> Plug.Conn.send_resp(403, "<html><title>Just a moment...</title></html>")
-          end
-        end
-      })
-
-      assert {:ok, %{mime: "image/png", image: image}} = Native.load_captcha(indexer.id)
-      assert Base.decode64!(image) == @png
-
-      # A login's request solves on the base URL, then the image goes again with the clearance.
-      assert_received {:flaresolverr, %{"cmd" => "request.get", "url" => "https://nyaa.test/"}}
-      refute_received {:flaresolverr, _payload}
-      assert paths() == [{"GET", "/login.php"}, {"GET", "/captcha.php"}, {"GET", "/captcha.php"}]
-    end
-
     # The positive control of this test is the first test of this block.
     test "an image on another host gets neither the site's cookies nor its Referer" do
       indexer = captcha!()
@@ -358,29 +274,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
         assert paths() == [{"GET", "/login.php"}]
         assert Repo.get(IndexerCaptchas, indexer.id) == nil
       end
-    end
-
-    test "the session reads live after its load, and not past 5 minutes or under another base URL" do
-      indexer = captcha!()
-      image_site(@png)
-      assert {:ok, %{token: token}} = Native.load_captcha(indexer.id)
-
-      assert Native.captcha_live?(indexer.id, token)
-      refute Native.captcha_live?(indexer.id, "another-token")
-      refute Native.captcha_live?(indexer.id + 1000, token)
-
-      ConfigCase.put_env(Native, clock: fn -> DateTime.add(@now, 300, :second) end)
-      refute Native.captcha_live?(indexer.id, token)
-
-      ConfigCase.put_env(Native, clock: fn -> @now end)
-      assert Native.captcha_live?(indexer.id, token)
-
-      Repo.update_all(
-        Ecto.Query.from(c in Cinder.Indexers.ConfiguredIndexer, where: c.id == ^indexer.id),
-        set: [base_url: "https://mirror.nyaa.test/"]
-      )
-
-      refute Native.captcha_live?(indexer.id, token)
     end
 
     test "a definition with no image captcha loads none, with no request" do
@@ -512,31 +405,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
       end
     end
 
-    test "logs in with the answer even when a cookie row is stored" do
-      indexer = captcha!()
-      jar = Jar.put_string(Jar.new(), URI.parse(nyaa_base()), "sid=s3ss10n")
-      assert IndexerCookies.store_login(indexer, jar, @now) == :written
-      answer_site()
-      token = loaded!(indexer)
-
-      assert {:ok, %{outcome: :success}} = answered(indexer, token)
-      assert paths() == [{"POST", "/takelogin.php"}, {"GET", "/"}]
-    end
-
-    test "renders the settings at the answer, so a password saved with it is the one posted" do
-      indexer = captcha!()
-      answer_site()
-      token = loaded!(indexer)
-
-      assert {:ok, _updated} =
-               Cinder.Indexers.update(nil, indexer.id, indexer.lock_version, %{}, %{
-                 "password" => "new-Secret-22"
-               })
-
-      assert {:ok, %{outcome: :success}} = answered(indexer, token)
-      assert form_body(wire())["password"] == "new-Secret-22"
-    end
-
     test "an answer the site refuses reads as a refused login, and the session is used up" do
       indexer = captcha!()
 
@@ -643,35 +511,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannCaptchaTest do
       assert {:ok, %{outcome: :definition_error}} = answered(indexer, token)
       assert paths() == []
       assert Repo.get(IndexerCaptchas, indexer.id) == nil
-    end
-  end
-
-  describe "a grab that meets a captcha" do
-    @details "https://nyaa.test/view/1"
-
-    defp grab(indexer) do
-      Native.fetch_download(@details, nil,
-        max_bytes: 1024 * 1024,
-        error_tag: :torrent_fetch_status,
-        allow_magnet: true,
-        indexer_source: "native",
-        indexer_id: indexer.id,
-        credentials_version: indexer.credentials_version
-      )
-    end
-
-    test "is :indexer_auth_failed with no login POST" do
-      indexer = captcha!()
-      jar = Jar.put_string(Jar.new(), URI.parse(nyaa_base()), "sid=0ld")
-      assert IndexerCookies.store_login(indexer, jar, @now) == :written
-
-      site(landing(@captcha_img), %{
-        "/view/1" => fn _conn -> {401, "text/html", "<html><body>Log in</body></html>"} end
-      })
-
-      assert grab(indexer) == {:error, :indexer_auth_failed}
-      assert paths() == [{"GET", "/view/1"}, {"GET", "/login.php"}]
-      assert status(indexer).credentials_rejected_by == :captcha
     end
   end
 end

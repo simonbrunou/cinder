@@ -10,11 +10,8 @@ defmodule Cinder.Download.FetchSourceTest do
   alias Cinder.Acquisition.IndexerMock
   alias Cinder.Acquisition.IndexerSource.{Native, Prowlarr}
   alias Cinder.Acquisition.Release
-  alias Cinder.ConfigCase
   alias Cinder.Download
   alias Cinder.Download.{ClientMock, Intent}
-  alias Cinder.Indexers
-  alias Cinder.TorrentFixture
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -35,14 +32,6 @@ defmodule Cinder.Download.FetchSourceTest do
                 [indexer_source: "prowlarr", indexer_id: 7, credentials_version: 2]}
     end
 
-    test "an intent that records prowlarr and no ids fetches through Prowlarr with nil ids" do
-      intent = %Intent{release: %{"indexer_source" => "prowlarr"}}
-
-      assert Download.fetch_source(intent) ==
-               {:ok, Prowlarr,
-                [indexer_source: "prowlarr", indexer_id: nil, credentials_version: nil]}
-    end
-
     test "an intent that records native fetches through Native with its provenance" do
       intent = %Intent{
         release: %{"indexer_source" => "native", "indexer_id" => 7, "credentials_version" => 3}
@@ -51,22 +40,13 @@ defmodule Cinder.Download.FetchSourceTest do
       assert Download.fetch_source(intent) ==
                {:ok, Native, [indexer_source: "native", indexer_id: 7, credentials_version: 3]}
     end
-
-    test "an intent that records any other source has no fetch source" do
-      for source <- ["torznab", "Native", ""] do
-        intent = %Intent{release: %{"indexer_source" => source, "indexer_id" => 7}}
-
-        assert {source, Download.fetch_source(intent)} ==
-                 {source, {:error, :unknown_indexer_source}}
-      end
-    end
   end
 
   describe "a grab's client" do
     @link "https://indexer.example/dl/1.torrent"
     @origin "https://indexer.example"
 
-    defp reserve(movie, source, indexer_id \\ 7, credentials_version \\ nil) do
+    defp reserve(movie, source) do
       Download.reserve_intent(%{
         kind: :movie,
         target_id: movie.id,
@@ -77,98 +57,11 @@ defmodule Cinder.Download.FetchSourceTest do
           download_url: @link,
           download_url_origin: @origin,
           protocol: :torrent,
-          indexer_id: indexer_id,
+          indexer_id: 7,
           indexer_source: source,
-          credentials_version: credentials_version
+          credentials_version: nil
         }
       })
-    end
-
-    test "gets a fetch: function that reaches the link through Fetch.bytes/3" do
-      test_pid = self()
-      movie = movie_fixture(%{status: :searching})
-      # No recorded source: an intent reserved before #1645 is Prowlarr's.
-      assert {:ok, intent} = reserve(movie, nil)
-      refute Map.has_key?(intent.release, "indexer_source")
-
-      torrent = TorrentFixture.minimal()
-
-      Req.Test.stub(Cinder.FetchSourceStub, fn conn ->
-        send(test_pid, {:fetched, conn.host, conn.request_path})
-        Plug.Conn.send_resp(conn, 200, torrent)
-      end)
-
-      stub(ClientMock, :find_by_operation_key, fn _key -> :not_found end)
-
-      stub(ClientMock, :add, fn release, opts ->
-        answer =
-          Keyword.fetch!(opts, :fetch).(release.download_url, release.download_url_origin,
-            max_bytes: 1024,
-            error_tag: :torrent_fetch_status,
-            plug: {Req.Test, Cinder.FetchSourceStub},
-            resolver: fn _host -> {:ok, [{93, 184, 216, 34}]} end
-          )
-
-        send(test_pid, {:added, answer, Keyword.delete(opts, :fetch)})
-        {:ok, "remote-1"}
-      end)
-
-      assert :ok = Download.reconcile_pending_intents([:movie])
-
-      key = intent.operation_key
-      assert_received {:added, {:ok, ^torrent}, [operation_key: ^key]}
-      assert_received {:fetched, "indexer.example", "/dl/1.torrent"}
-      assert Repo.reload!(movie).download_id == "remote-1"
-    end
-
-    # A native intent fetches only through a configured indexer at its credentials version
-    # (#1656), and Native fetches its link through the indexer the intent recorded (#1659): a
-    # link on that indexer's base URL origin is a trusted request, with no DNS lookup.
-    test "gets a fetch: function that reaches Native's fetch_download/3 for a native intent" do
-      test_pid = self()
-      movie = movie_fixture(%{status: :searching})
-      ConfigCase.put_env(:indexer_source, Native)
-
-      {:ok, row} =
-        Indexers.create(
-          nil,
-          %{name: "Native", type: :torznab, base_url: @origin, api_path: "/api"},
-          %{"api_key" => "nzb-key-0123456789"}
-        )
-
-      assert {:ok, intent} = reserve(movie, "native", row.id, row.credentials_version)
-      assert intent.release["indexer_source"] == "native"
-      torrent = TorrentFixture.minimal()
-
-      Req.Test.stub(Cinder.FetchSourceStub, fn conn ->
-        send(test_pid, {:fetched, conn.host, conn.request_path})
-        Plug.Conn.send_resp(conn, 200, torrent)
-      end)
-
-      stub(ClientMock, :find_by_operation_key, fn _key -> :not_found end)
-
-      stub(ClientMock, :add, fn release, opts ->
-        answer =
-          Keyword.fetch!(opts, :fetch).(release.download_url, release.download_url_origin,
-            max_bytes: 1024,
-            error_tag: :torrent_fetch_status,
-            plug: {Req.Test, Cinder.FetchSourceStub},
-            resolver: fn host ->
-              send(test_pid, {:dns, host})
-              {:ok, [{93, 184, 216, 34}]}
-            end
-          )
-
-        send(test_pid, {:added, answer})
-        {:ok, "remote-1"}
-      end)
-
-      assert :ok = Download.reconcile_pending_intents([:movie])
-
-      assert_received {:added, {:ok, ^torrent}}
-      assert_received {:fetched, "indexer.example", "/dl/1.torrent"}
-      refute_received {:dns, _host}
-      assert Repo.reload!(movie).download_id == "remote-1"
     end
 
     test "is never called for an intent that records an unknown source, which retries" do

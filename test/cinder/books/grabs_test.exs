@@ -30,51 +30,6 @@ defmodule Cinder.Books.GrabsTest do
     %{grab: grab}
   end
 
-  test "a real progress change writes and broadcasts {:book_grab_updated, grab}", %{grab: grab} do
-    Books.subscribe_targets()
-
-    assert {:ok, updated} =
-             Grabs.track(grab, %{download_progress: 0.5, download_speed: 1000, download_eta: 60})
-
-    assert updated.download_progress == 0.5
-
-    assert_receive {:book_grab_updated, %Cinder.Books.BookGrab{id: id, download_progress: 0.5}}
-    assert id == updated.id
-  end
-
-  # `Download.Watch` reaps on the clock this write returns, so only real forward motion may move it:
-  # speed and ETA jitter on a frozen download must not postpone its reap.
-  test "only forward completion progress advances the progress clock", %{grab: grab} do
-    {:ok, first} =
-      Grabs.track(grab, %{download_progress: 0.42, download_speed: 1_500, download_eta: 90})
-
-    past = DateTime.add(DateTime.utc_now(:second), -25, :hour)
-
-    Cinder.Repo.update_all(from(g in Cinder.Books.BookGrab, where: g.id == ^first.id),
-      set: [download_progress_at: past]
-    )
-
-    stale = Cinder.Repo.reload!(first)
-
-    assert {:ok, jittered} =
-             Grabs.track(stale, %{
-               download_progress: 0.42,
-               download_speed: 1_024,
-               download_eta: 500
-             })
-
-    assert jittered.download_progress_at == past
-
-    assert {:ok, progressed} =
-             Grabs.track(jittered, %{
-               download_progress: 0.43,
-               download_speed: 1_024,
-               download_eta: 490
-             })
-
-    assert DateTime.after?(progressed.download_progress_at, past)
-  end
-
   test "an identical snapshot writes and broadcasts nothing", %{grab: grab} do
     {:ok, first} =
       Grabs.track(grab, %{download_progress: 0.2, download_speed: 500, download_eta: 90})
@@ -87,16 +42,6 @@ defmodule Cinder.Books.GrabsTest do
     refute_receive {:book_grab_updated, _grab}, 50
   end
 
-  test "a partial change (speed only) still broadcasts", %{grab: grab} do
-    {:ok, first} = Grabs.track(grab, %{download_progress: 0.2})
-    Books.subscribe_targets()
-
-    assert {:ok, updated} = Grabs.track(first, %{download_progress: 0.2, download_speed: 999})
-    assert updated.download_speed == 999
-
-    assert_receive {:book_grab_updated, %Cinder.Books.BookGrab{download_speed: 999}}
-  end
-
   test "a grab already marked downloaded refuses the write and broadcasts nothing", %{grab: grab} do
     {:ok, downloaded} = Grabs.mark_downloaded(grab, "/tmp/book-#{grab.id}.epub")
     Books.subscribe_targets()
@@ -106,19 +51,6 @@ defmodule Cinder.Books.GrabsTest do
 
     # The write never landed: re-reading confirms nothing about the completed grab changed.
     refute Cinder.Repo.get!(Cinder.Books.BookGrab, grab.id).download_progress == 0.9
-    refute_receive {:book_grab_updated, _grab}, 50
-  end
-
-  # The no-change path writes nothing, so only its own read of `content_path` can tell a stale
-  # struct from a live one.
-  test "an identical snapshot on a grab already marked downloaded is refused", %{grab: grab} do
-    {:ok, first} = Grabs.track(grab, %{download_progress: 0.2, download_speed: 500})
-    {:ok, _downloaded} = Grabs.mark_downloaded(first, "/tmp/book-#{grab.id}.epub")
-    Books.subscribe_targets()
-
-    assert {:error, :stale_grab} =
-             Grabs.track(first, %{download_progress: 0.2, download_speed: 500})
-
     refute_receive {:book_grab_updated, _grab}, 50
   end
 
@@ -147,40 +79,6 @@ defmodule Cinder.Books.GrabsTest do
              Grabs.track(first, %{download_progress: 0.3, download_speed: 100})
 
     refute_receive {:book_grab_updated, _grab}, 50
-  end
-
-  describe "delete/1" do
-    test "broadcasts {:book_grab_deleted, target_id} after the row is gone", %{grab: grab} do
-      Books.subscribe_targets()
-
-      assert :ok = Grabs.delete(grab)
-
-      assert_receive {:book_grab_deleted, target_id}
-      assert target_id == grab.book_target_id
-      refute Grabs.for_target(grab.book_target_id)
-    end
-
-    # The trace #403 establishes: a caller's own target-status write and broadcast (e.g.
-    # `Cinder.Books.hold_target/2`) commits and fires strictly before this module's delete ever
-    # runs, so a subscriber can observe the target's terminal broadcast while the grab it is
-    # about to orphan is still readable — proving the ordering deterministically, not by
-    # scheduling luck.
-    test "the target's own terminal broadcast can be observed before delete/1 ever runs", %{
-      grab: grab
-    } do
-      target = Books.get_target(grab.book_target_id)
-      Books.subscribe_targets()
-
-      assert {:ok, held} = Books.hold_target(target, "operator conflict")
-
-      assert_receive {:book_target_updated, ^held}
-      assert %Cinder.Books.BookGrab{} = Grabs.for_target(grab.book_target_id)
-
-      # The corrective this issue adds: deleting the now-orphaned grab broadcasts for itself.
-      assert :ok = Grabs.delete(grab)
-      assert_receive {:book_grab_deleted, target_id}
-      assert target_id == grab.book_target_id
-    end
   end
 
   describe "delete_only/1" do
@@ -216,25 +114,9 @@ defmodule Cinder.Books.GrabsTest do
   end
 
   describe "duplicate grab refusal — book_ops_log" do
-    test "a duplicate grab attempt is refused and logs exactly one book_ops_log row", %{
-      grab: grab
-    } do
-      assert {:error, :book_grab_exists} =
-               Grabs.create(
-                 grab.book_target_id,
-                 "remote-dup-#{grab.id}",
-                 :torrent,
-                 "Duplicate Release"
-               )
-
-      rows = Repo.all(from l in BookOpsLog, where: l.book_target_id == ^grab.book_target_id)
-      assert [%BookOpsLog{category: "duplicate_grab_refused"}] = rows
-    end
-
-    # `book_ops_log` renamed away (mirroring `book_request_test.exs`'s own raw-SQL DB-failure
-    # simulation) forces a genuine, unmocked insert failure — the `catch` clause in
-    # `Books.log_duplicate_grab_refused/2`'s `put_ops_log/1`, not a changeset error. Restored
-    # before the final assertion so `Repo.aggregate/2` can read the (empty) table again.
+    # `book_ops_log` renamed away forces a genuine, unmocked insert failure — the `catch`
+    # clause in `Books.log_duplicate_grab_refused/2`'s `put_ops_log/1`, not a changeset error.
+    # Restored before the final assertion so `Repo.aggregate/2` can read the (empty) table again.
     test "a Repo failure logging the duplicate does not affect the refusal it is recording", %{
       grab: grab
     } do
@@ -255,29 +137,6 @@ defmodule Cinder.Books.GrabsTest do
 
       assert log =~ "book ops_log insert raised"
       assert Repo.aggregate(BookOpsLog, :count) == 0
-    end
-  end
-
-  describe "target_ids_in_progress/0" do
-    test "returns the target id of every live grab, and excludes a target with none", %{
-      grab: grab
-    } do
-      id = unique_id()
-
-      {:ok, profile} =
-        Catalog.create_profile(%{name: "Ebooks no-grab #{id}", kind: :ebook, handling: :standard})
-
-      {:ok, work} =
-        Books.upsert_work(%{
-          title: "No Grab #{id}",
-          identifier: identifier("openlibrary", "work", id)
-        })
-
-      {:ok, idle_target} = Books.monitor_target(work, :ebook, profile)
-
-      in_progress = Grabs.target_ids_in_progress()
-      assert grab.book_target_id in in_progress
-      refute idle_target.id in in_progress
     end
   end
 

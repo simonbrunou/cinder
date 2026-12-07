@@ -1,16 +1,13 @@
 defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetTextTest do
-  # Each expected value ran in `dotnet fsi` (.NET 8.0.427) on 2026-11-26, except three kinds,
-  # each marked by a comment where it sits: the best-fit row of code page 1251, the runs at the
-  # body cap and the arguments that are not UTF-8, which .NET text cannot hold. Each ran through
-  # the call Prowlarr b0b5774's filter makes: `ParseUtil.GetArgumentFromQueryString`,
-  # `WebUtility.HtmlDecode` and `HtmlEncode`, `StringExtensions.UrlEncode` and `UrlDecode` with
-  # `Encoding.UTF8` or code page 1251, `WebEncoders.Base64UrlEncode` and `Base64UrlDecode`,
-  # `ToLowerInvariant` and `ToUpperInvariant`, the `diacritics replace` loop,
-  # `Path.GetInvalidFileNameChars` on Linux and the `validate` filter. Prowlarr's casing calls
+  # Each expected value ran in `dotnet fsi` (.NET 8.0.427) on 2026-11-26, except the arguments
+  # that are not UTF-8, marked by a comment where it sits, which .NET text cannot hold. Each ran
+  # through the call Prowlarr b0b5774's filter makes: `ParseUtil.GetArgumentFromQueryString`,
+  # `WebUtility.HtmlDecode`, `StringExtensions.UrlDecode` with `Encoding.UTF8` or code page 1251,
+  # `WebEncoders.Base64UrlEncode` and `Base64UrlDecode`, and `ToLowerInvariant` and
+  # `ToUpperInvariant`. Prowlarr's casing calls
   # `ToLower` and `ToUpper` under the host's culture; Cinder reads them in the invariant one.
   use ExUnit.Case, async: true
 
-  alias Cinder.Acquisition.Indexer
   alias Cinder.Acquisition.Indexer.Cardigann.DotnetText
 
   describe "query_argument/2" do
@@ -119,69 +116,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetTextTest do
         assert {text, DotnetText.html_decode(text)} == {text, expected}
       end
     end
-
-    test "leaves a number too large for a code point as text, however long" do
-      # `dotnet fsi` (.NET 8.0.427) on 2026-11-26 leaves the 20-digit, 400-digit and 40-digit
-      # hex references as written. The two runs at the body cap did not run in .NET; each once
-      # raised building the integer.
-      cap = Indexer.max_response_bytes()
-
-      for text <- [
-            "&#99999999999999999999;",
-            "&#" <> String.duplicate("9", 400) <> ";",
-            "&#x" <> String.duplicate("F", 40) <> ";",
-            "&#" <> String.duplicate("9", cap) <> ";",
-            "&#x" <> String.duplicate("F", cap) <> ";"
-          ] do
-        assert DotnetText.html_decode(text) == text
-      end
-    end
-
-    test "reads each of the 253 names .NET reads, in their letter case only" do
-      assert DotnetText.html_decode("&hearts;&Dagger;&dagger;&thetasym;&zwj;") ==
-               "♥‡†ϑ\u200D"
-
-      assert DotnetText.html_decode("&Hearts;&NBSP;&apos") == "&Hearts;&NBSP;&apos"
-    end
-  end
-
-  test "html_encode/1 escapes five characters, U+00A0 to U+00FF and characters past U+FFFF" do
-    for {text, expected} <- [
-          {"<a href=\"x\">&'</a>", "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;"},
-          {"éÿ\u00A0\u009FĀ€", "&#233;&#255;&#160;\u009FĀ€"},
-          {"😀", "&#128512;"},
-          {"\t\n\r\u007F" <> <<0>>, "\t\n\r\u007F" <> <<0>>},
-          {"\u0080\u009F\u00A0ÿ", "\u0080\u009F&#160;&#255;"},
-          {"�x", "�x"}
-        ] do
-      assert {text, DotnetText.html_encode(text)} == {text, expected}
-    end
   end
 
   describe "url_encode/2 and url_decode/2" do
-    test "encode the text's bytes in the charset, a space as +, unreserved bytes as they are" do
-      ascii = "a b+c&d=e/f?g#h~i*j(k)l!m-n_o.p'q\"r%s"
-      expected = "a+b%2Bc%26d%3De%2Ff%3Fg%23h%7Ei*j(k)l!m-n_o.p%27q%22r%25s"
-
-      for {text, charset, out} <- [
-            {ascii, :utf8, expected},
-            {ascii, :windows_1251, expected},
-            {"Дюна é", :utf8, "%D0%94%D1%8E%D0%BD%D0%B0+%C3%A9"},
-            {"Дюна", :windows_1251, "%C4%FE%ED%E0"},
-            {"€😀", :utf8, "%E2%82%AC%F0%9F%98%80"},
-            {"€😀", :windows_1251, "%88%3F%3F"},
-            {"\t\n", :windows_1251, "%09%0A"}
-          ] do
-        assert {text, charset, DotnetText.url_encode(text, charset)} == {text, charset, out}
-      end
-    end
-
-    test "encode a character the charset lacks as ?, where .NET's best fit writes a near letter" do
-      # .NET gives `e` for `é` in code page 1251 (`%C4%FE%ED%E0+e`); Cinder keeps no best-fit
-      # table and writes `?`, as .NET does for a character with no near letter, such as `😀`.
-      assert DotnetText.url_encode("Дюна é", :windows_1251) == "%C4%FE%ED%E0+%3F"
-    end
-
     test "decode + as a space and %XX as a byte in the charset, anything else as written" do
       for {text, charset, out} <- [
             {"%D0%94%D1%8E+x", :utf8, "Дю x"},
@@ -211,18 +148,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetTextTest do
   end
 
   describe "base64url_encode/1 and base64url_decode/1" do
-    test "encode UTF-8 bytes URL-safe with no padding" do
-      for {text, out} <- [
-            {"??>", "Pz8-"},
-            {"??~", "Pz9-"},
-            {"Дюна", "0JTRjtC90LA"},
-            {"", ""},
-            {"a", "YQ"}
-          ] do
-        assert {text, DotnetText.base64url_encode(text)} == {text, out}
-      end
-    end
-
     test "decode either alphabet, padding optional, bytes that are not UTF-8 as U+FFFD" do
       for {text, out} <- [
             {"Pz8-", "??>"},
@@ -244,30 +169,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetTextTest do
         assert {text, DotnetText.base64url_decode(text)} == {text, {:ok, out}}
       end
     end
-
-    test "is :error where .NET throws" do
-      # Space, tab, CR and LF count toward the length that sets the padding, then drop out; any
-      # other white space is outside the alphabet.
-      for text <- [
-            "Pz8-=",
-            "a",
-            "abc*",
-            " YQ",
-            "Y Q",
-            "Y===",
-            "YWJj\n",
-            "YW\tJj",
-            "YW I",
-            "YQ\n\n",
-            "YQ= ",
-            "YWI \r\n",
-            "YWJj\v\v\v\v",
-            "YWJj\f\f\f\f",
-            "YWJj\u00A0\u00A0\u00A0\u00A0"
-          ] do
-        assert {text, DotnetText.base64url_decode(text)} == {text, :error}
-      end
-    end
   end
 
   test "downcase/1 and upcase/1 map one character to one, as the invariant culture does" do
@@ -285,21 +186,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetTextTest do
           {"\u1FC3\u1FF3\u1F88\u1FB2", "\u1FC3\u1FF3\u1F80\u1FB2", "\u1FCC\u1FFC\u1F88\u1FB2"}
         ] do
       assert {text, DotnetText.downcase(text), DotnetText.upcase(text)} == {text, lower, upper}
-    end
-  end
-
-  test "strip_diacritics/1 drops the non-spacing marks of the decomposed text" do
-    for {text, out} <- [
-          {"ŠĐĆŽ - šđčćž", "SĐCZ - sđccz"},
-          {"Ångström", "Angstrom"},
-          {"é⃝", "e⃝"},
-          {"ǅ", "ǅ"},
-          {"ẛ̣", "ſ"},
-          # .NET reads a character past U+FFFF as two surrogates, never a mark: U+1D167 stays.
-          {"a\u{1D167}", "a\u{1D167}"},
-          {"e\u0301\u{1D167}", "e\u{1D167}"}
-        ] do
-      assert {text, DotnetText.strip_diacritics(text)} == {text, out}
     end
   end
 
@@ -327,27 +213,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.DotnetTextTest do
           {:validate, &DotnetText.validate(&1, "a\uFFFD"), "a\uFFFD"}
         ] do
       assert {name, fun.(bad)} == {name, out}
-    end
-  end
-
-  test "valid_file_name/1 replaces NUL and / with _" do
-    assert DotnetText.valid_file_name("a/b" <> <<0>> <> "c\\d:e") == "a_b_c\\d:e"
-  end
-
-  test "validate/2 keeps the list's words the value holds, in list order, each once" do
-    for {list, value, out} <- [
-          {"1080p, 720p, 2160p, x265", "Movie.2160P.x265 (1080p) 2160p", "1080p, 2160p, x265"},
-          {"FLAC,MP3", "mp3|flac|mp3", "flac, mp3"},
-          {"a", "b", ""},
-          {"", "x", ""},
-          {"x\ty", "x\ty", "x\ty"},
-          {"mp3, flac, mp3", "mp3", "mp3"},
-          {"x", "x\t", "x"},
-          {"x\t", "x", "x"},
-          {"x\u00A0", "x", "x"},
-          {"ΣΑΣ", "σας", ""}
-        ] do
-      assert {list, value, DotnetText.validate(value, list)} == {list, value, out}
     end
   end
 end

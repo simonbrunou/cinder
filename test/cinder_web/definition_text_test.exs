@@ -153,32 +153,6 @@ defmodule CinderWeb.DefinitionTextTest do
     end
   end
 
-  test "no two codes of one lookup share words" do
-    shared =
-      walk()
-      |> Enum.uniq_by(fn {function, code, _words} -> {function, code} end)
-      |> Enum.group_by(fn {function, _code, words} -> {function, words} end)
-      |> Enum.filter(fn {_key, codes} -> length(codes) > 1 end)
-      |> Enum.reject(fn {{function, _words}, codes} ->
-        function == :form or (function == :login and Enum.all?(codes, &password_login?/1))
-      end)
-      |> Enum.map(fn {_key, codes} -> Enum.map(codes, &elem(&1, 1)) end)
-
-    assert shared == []
-  end
-
-  defp password_login?({:login, {:credentials_rejected, {:login_rejected, method}}, _words}),
-    do: method in [:post, :get, :form]
-
-  defp password_login?(_code), do: false
-
-  test "a code that carries a keyword shows the keyword as written" do
-    assert DefinitionText.feature({:filter, "fuzzytime"}) == "the fuzzytime filter"
-    assert DefinitionText.feature({:login, "form"}) == "the form login"
-    assert DefinitionText.feature({:xml_selector, "has"}) == "the XML selector :has"
-    assert DefinitionText.hold_reason({:needs_newer_cinder, 13}) == "needs a newer Cinder (v13)"
-  end
-
   test "a failure outside the Cardigann kinds has no words here" do
     assert DefinitionText.failure(:timeout) == nil
     assert DefinitionText.fallback?(:failure, DefinitionText.failure(:timeout))

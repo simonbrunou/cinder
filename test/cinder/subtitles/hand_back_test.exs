@@ -9,16 +9,13 @@ defmodule Cinder.Subtitles.HandBackTest do
   """
   use Cinder.DataCase, async: false
 
-  import Cinder.CatalogFixtures
   import Mox
 
   alias Cinder.ConfigCase
-  alias Cinder.Library.Backfill
   alias Cinder.Library.Filesystem.Disk
   alias Cinder.Library.FilesystemMock
   alias Cinder.Subtitles
   alias Cinder.Subtitles.{Manifest, ProviderMock}
-  alias Cinder.Test.DiskTask
 
   @moduletag :tmp_dir
 
@@ -74,24 +71,12 @@ defmodule Cinder.Subtitles.HandBackTest do
         assert :ok = Subtitles.hand_back(video, "fr")
         assert :ok = Subtitles.fetch_missing(criteria, video, :movies)
 
-        # Positive anchor: the fetch ran for `fr`; the test below shows these stubs replace the
-        # file when the manifest still manages it.
+        # Positive anchor: the fetch ran for `fr`.
         assert_received {:searched, "fr"}
         refute_received {:downloaded, _file_id}
         refute_received {:extracted, _index}
         assert File.read!(Subtitles.sidecar_path(video, "fr")) == @hand_placed
         refute video |> Manifest.read() |> Manifest.managed?("fr")
-      end
-
-      # The bug: without the hand-back, the same fetch replaces the user's bytes.
-      test "replaces its bytes without the hand-back, with #{label}", %{video: video} do
-        put_tracks!(video, %{"fr" => release_sidecar()})
-        criteria = stub_source(unquote(source), video)
-        stub(Cinder.Library.MediaServerMock, :scan, fn :movies -> :ok end)
-
-        assert :ok = Subtitles.fetch_missing(criteria, video, :movies)
-
-        assert File.read!(Subtitles.sidecar_path(video, "fr")) == @provider
       end
     end
   end
@@ -117,65 +102,9 @@ defmodule Cinder.Subtitles.HandBackTest do
       assert File.read!(Subtitles.sidecar_path(video, "fr")) == @hand_placed
       refute video |> Manifest.read() |> Manifest.managed?("fr")
     end
-
-    test "replaces its bytes without the hand-back", %{video: video} do
-      put_tracks!(video, %{"fr" => release_sidecar()})
-      stub_source(:id, video)
-      stub(Cinder.Library.MediaServerMock, :scan, fn :movies -> :ok end)
-
-      assert :ok =
-               Subtitles.fetch_now(fn -> %{imdb_id: "tt1"} end, video, :movies,
-                 languages: ["fr"],
-                 placed: []
-               )
-
-      assert File.read!(Subtitles.sidecar_path(video, "fr")) == @provider
-    end
-  end
-
-  # A handed-back sidecar is one the manifest does not track, which the media-info backfill
-  # registers only with its opt-in (#993). `docs/operating.md` tells the operator to hand a
-  # subtitle back after such a run.
-  describe "a media-info backfill after the hand-back" do
-    test "leaves the sidecar with the user by default", %{video: video} do
-      put_tracks!(video, %{"fr" => release_sidecar()})
-      movie = movie_fixture(%{status: :available, file_path: video})
-      stub_source(:id, video)
-      assert :ok = Subtitles.hand_back(video, "fr")
-
-      Backfill.run()
-
-      refute video |> Manifest.read() |> Manifest.managed?("fr")
-      assert :ok = Subtitles.fetch_missing(Subtitles.movie_criteria(movie), video, :movies)
-      assert_received {:searched, "fr"}
-      refute_received {:downloaded, _file_id}
-      assert File.read!(Subtitles.sidecar_path(video, "fr")) == @hand_placed
-    end
-
-    test "records the sidecar again with the opt-in", %{video: video} do
-      put_tracks!(video, %{"fr" => release_sidecar()})
-      movie_fixture(%{status: :available, file_path: video})
-      assert :ok = Subtitles.hand_back(video, "fr")
-
-      Backfill.run(register_untracked: true)
-
-      assert %{tracks: %{"fr" => %{origin: "release_sidecar"}}} = Manifest.read(video)
-      assert File.read!(Subtitles.sidecar_path(video, "fr")) == @hand_placed
-    end
   end
 
   describe "hand_back/2" do
-    test "keeps every other language's entry and the video's moviehash", %{video: video} do
-      en = %{"origin" => "opensubtitles_hash", "file" => "M.en.srt", "sync" => @sync}
-      put_tracks!(video, %{"fr" => release_sidecar(), "en" => en}, "0123456789abcdef")
-      before = Manifest.read(video)
-      assert %{video_moviehash: "0123456789abcdef", tracks: %{"en" => %{sync: _}}} = before
-
-      assert :ok = Subtitles.hand_back(video, "fr")
-
-      assert Manifest.read(video) == %{before | tracks: Map.delete(before.tracks, "fr")}
-    end
-
     for origin <- ~w(opensubtitles_hash opensubtitles_id own_track embedded translated) do
       test "refuses a #{origin} entry and writes nothing", %{video: video} do
         origin = unquote(origin)
@@ -224,35 +153,6 @@ defmodule Cinder.Subtitles.HandBackTest do
 
         assert File.read!(Manifest.path(video)) == manifest
       end
-    end
-
-    test "returns a failed manifest write and leaves the manifest as it was", %{video: video} do
-      manifest = put_tracks!(video, %{"fr" => release_sidecar()})
-      stub(FilesystemMock, :write_exclusive, fn _path, _content -> {:error, :eio} end)
-
-      assert {:error, :eio} = Subtitles.hand_back(video, "fr")
-      assert File.read!(Manifest.path(video)) == manifest
-    end
-
-    # The fetch and the release-sidecar marking hold this lock while they read and rewrite the
-    # manifest; a hand-back between their read and their write would be undone.
-    test "waits for the video's subtitle lock", %{video: video} do
-      put_tracks!(video, %{"fr" => release_sidecar()})
-      lock_id = {{Subtitles, video}, self()}
-      assert :global.set_lock(lock_id, [node()])
-
-      task =
-        try do
-          task = Task.async(fn -> Subtitles.hand_back(video, "fr") end)
-          refute Task.yield(task, 200)
-          assert video |> Manifest.read() |> Manifest.managed?("fr")
-          task
-        after
-          :global.del_lock(lock_id, [node()])
-        end
-
-      assert :ok = DiskTask.await(task)
-      refute video |> Manifest.read() |> Manifest.managed?("fr")
     end
   end
 

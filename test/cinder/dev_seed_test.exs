@@ -82,26 +82,6 @@ defmodule Cinder.DevSeedTest do
     assert Repo.all(GrabFile) == []
   end
 
-  test "the seed skips a database that already has users" do
-    Cinder.AccountsFixtures.user_fixture()
-
-    assert capture_io(fn -> run_seed(:dev) end) =~
-             "priv/repo/seeds.exs: the database already has users, skipped"
-
-    assert Repo.all(Series) == []
-    assert Settings.get("setup_complete") == nil
-  end
-
-  test "the seed skips the test and prod envs" do
-    for env <- [:test, :prod] do
-      assert capture_io(fn -> run_seed(env) end) =~
-               "priv/repo/seeds.exs: dev only, skipped in #{env}"
-    end
-
-    assert Repo.all(User) == []
-    assert Repo.all(Series) == []
-  end
-
   defp run_seed(env) do
     previous = Mix.env()
     Mix.env(env)

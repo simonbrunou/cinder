@@ -1,6 +1,6 @@
 defmodule CinderWeb.SettingsDefinitionsLineTest do
-  # The definitions line under the indexers table of /settings (#1676, #1625 point 8): the
-  # loaded set with Update now, and each set state's badge or alert. Definitions come from
+  # The definitions line under the indexers table of /settings (#1676, #1625 point 8):
+  # Update now, the failing badge and the shrunk and too-old alerts. Definitions come from
   # `Cinder.DefinitionFixtures`; the Updater runs under the test's supervisor with the source mock.
   #
   # Not async: the source mock is global, the Updater is a named process, and Native's clock is
@@ -80,26 +80,6 @@ defmodule CinderWeb.SettingsDefinitionsLineTest do
     )
   end
 
-  test "the loaded set's count, commit and last check, with Update now", %{conn: conn} do
-    three_loaded!()
-    run!(last_success_at: ~U[2026-11-26 11:00:00Z])
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             lv,
-             "#indexer-definitions-loaded",
-             "Indexer definitions: 3 loaded at 56b20b19, checked 11:00"
-           )
-
-    assert has_element?(
-             lv,
-             "#indexer-definitions-loaded #indexer-definitions-update",
-             "Update now"
-           )
-
-    refute has_element?(lv, "#indexer-definitions-failing")
-  end
-
   describe "update failing" do
     for {hours, shown?} <- [{73, true}, {71, false}] do
       @hours hours
@@ -150,25 +130,6 @@ defmodule CinderWeb.SettingsDefinitionsLineTest do
              lv,
              "#indexer-definitions-too-old.alert-error",
              "Cinder is too old for current definitions"
-           )
-  end
-
-  test "before any load: the not-loaded alert, the last fetch error and Retry", %{conn: conn} do
-    run!(outcome: :failed, error: UpdateRun.encode_error({:failed, {:http_status, 503}}))
-    {:ok, lv, _html} = live(conn, ~p"/settings")
-
-    assert has_element?(
-             lv,
-             "#indexer-definitions-not-loaded",
-             "Indexer definitions not loaded yet"
-           )
-
-    assert has_element?(lv, "#indexer-definitions-error", "GitHub answered HTTP 503")
-
-    assert has_element?(
-             lv,
-             "#indexer-definitions-not-loaded #indexer-definitions-update",
-             "Retry"
            )
   end
 

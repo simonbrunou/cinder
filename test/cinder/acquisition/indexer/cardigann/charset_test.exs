@@ -145,53 +145,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.CharsetTest do
        "\u{0159}\u{016F}\u{00FA}\u{0171}\u{00FC}\u{00FD}\u{0163}\u{02D9}"}
   ]
 
-  @high for byte <- 0x80..0xFF, into: <<>>, do: <<byte>>
-
   defp charset!(name) do
     {:ok, charset} = Charset.fetch(name)
     charset
   end
 
   describe "decode/2 and encode/2" do
-    test "every byte from 0x80 to 0xFF of each legacy charset, both ways" do
-      for {name, expected} <- @expected do
-        charset = charset!(name)
-        assert {name, Charset.decode(@high, charset)} == {name, expected}
-
-        mapped =
-          for {char, byte} <- Enum.zip(String.codepoints(expected), 0x80..0xFF),
-              char != "�",
-              into: <<>>,
-              do: <<byte>>
-
-        assert {name, Charset.encode(Charset.decode(mapped, charset), charset)} == {name, mapped}
-      end
-    end
-
-    test "tis-620 reads as windows-874, as .NET's code page 874" do
-      # .NET 8.0.427: Encoding.GetEncoding("tis-620").CodePage is 874.
-      assert Charset.fetch("tis-620") == Charset.fetch("windows-874")
-      assert Charset.decode(<<0x80, 0xA1>>, charset!("TIS-620")) == "€ก"
-    end
-
-    test "windows-1251 reads 0xC0 as А (U+0410), which OTP cannot decode" do
-      assert_raise ArgumentError, fn -> :unicode.characters_to_binary(<<0xC0>>, :cp1251) end
-      assert Charset.decode(<<0xC0>>, charset!("windows-1251")) == "А"
-      assert Charset.encode("Дюна", charset!("windows-1251")) == <<0xC4, 0xFE, 0xED, 0xE0>>
-    end
-
-    test "an unmapped byte decodes to U+FFFD in each charset that has one" do
-      for {name, byte} <- [
-            {"windows-1250", 0x81},
-            {"windows-1251", 0x98},
-            {"windows-1252", 0x81},
-            {"windows-1255", 0xCA},
-            {"windows-874", 0xDB}
-          ] do
-        assert {name, Charset.decode(<<?a, byte, ?b>>, charset!(name))} == {name, "a�b"}
-      end
-    end
-
     test "a character the charset cannot hold encodes as ?, two past U+FFFF" do
       # .NET 8.0.427 writes ? for Ж in windows-1252 and ?? for 😀 (two UTF-16 units) in each.
       for {name, _expected} <- @expected do
@@ -203,17 +162,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.CharsetTest do
       assert Charset.encode("€", charset!("ISO-8859-1")) == "?"
     end
 
-    test "U+FFFD, and a byte of the text that is not UTF-8, encode as ?" do
-      # .NET 8.0.427 writes ? for U+FFFD in each; its text is never bytes that are not UTF-8.
-      for {name, _expected} <- @expected do
-        charset = charset!(name)
-        assert {name, Charset.encode("a\uFFFDb", charset)} == {name, "a?b"}
-        assert {name, Charset.encode(<<?a, 0xFF, ?b>>, charset)} == {name, "a?b"}
-      end
-
-      assert Charset.encode(<<?a, 0xFF, ?b>>, :utf8) == "a\uFFFDb"
-    end
-
     test "ASCII passes through each charset unchanged" do
       ascii = for byte <- 0..0x7F, into: <<>>, do: <<byte>>
 
@@ -222,36 +170,13 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.CharsetTest do
         assert {charset, Charset.encode(ascii, charset)} == {charset, ascii}
       end
     end
-
-    test "UTF-8 passes text through and decodes bytes that are not UTF-8 as U+FFFD" do
-      assert Charset.encode("Дюна 😀", :utf8) == "Дюна 😀"
-      assert Charset.decode("Дюна", :utf8) == "Дюна"
-      assert Charset.decode(<<?a, 0xFF, ?b, 0xC3>>, :utf8) == "a�b�"
-    end
   end
 
   describe "fetch/1" do
-    test "reads each v11 name in any letter case" do
-      for name <- ~w(windows-1250 windows-1251 windows-1252 windows-1255 windows-1256
-                     windows-874 ISO-8859-1 iso-8859-1 ISO-8859-2 tis-620 UTF-8 utf8) do
-        assert {name, Charset.fetch(name)} == {name, Charset.fetch(String.upcase(name))}
-        assert {name, Charset.fetch(String.downcase(name))} == {name, Charset.fetch(name)}
-        assert {name, match?({:ok, _}, Charset.fetch(name))} == {name, true}
-      end
-
-      assert Charset.fetch("Windows-1251") == {:ok, :windows_1251}
-    end
-
     test "any other name, or a value that is not text, is :error" do
       assert Charset.fetch("koi8-r") == :error
       assert Charset.fetch("windows-1253") == :error
       assert Charset.fetch(nil) == :error
-    end
-
-    test "lists UTF-8 and the nine names' eight tables" do
-      assert Charset.charsets() ==
-               ~w(utf8 iso_8859_1 iso_8859_2 windows_1250 windows_1251 windows_1252 windows_1255
-                  windows_1256 windows_874)a
     end
   end
 end

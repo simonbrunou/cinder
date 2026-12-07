@@ -41,8 +41,7 @@ defmodule Cinder.LibraryStubs do
   A task whose test points a library root at a real directory publishes its sidecar and manifest
   through a run of Disk subprocesses, and on a loaded runner they outlasted the 5 s
   `:sys.get_state/1` default (#1007, #1028). `Cinder.DataCase.drain_subtitle_fetcher!/1` runs
-  this at the end of every test, and `test/code_health/fetcher_wait_test.exs` fails a test that
-  waits on the Fetcher another way.
+  this at the end of every test.
   """
   def await_subtitle_tasks do
     _state = :sys.get_state(Cinder.Subtitles.Fetcher, DiskTask.timeout_ms())
@@ -93,32 +92,6 @@ defmodule Cinder.LibraryStubs do
     stub(Cinder.Library.FilesystemMock, :ln, fn _src, _dest -> :ok end)
     stub(Cinder.Library.FilesystemMock, :rm, fn _path -> :ok end)
     stub(Cinder.Library.FilesystemMock, :rename, fn _src, _dest -> :ok end)
-    stub(Cinder.Library.MediaServerMock, :scan, fn _kind -> :ok end)
-  end
-
-  @doc """
-  Stubs a successful cross-filesystem import: `ln` from the download returns `{:error, :exdev}`, so
-  the engine copies the download into its candidate (`cp`) and then hardlinks the candidate into
-  place. Mirrors `stub_import_ok/1` for the same happy-path shape.
-  """
-  def stub_import_exdev(size \\ 1) do
-    stub(Cinder.Library.FilesystemMock, :dir?, fn _ -> false end)
-
-    stub(Cinder.Library.FilesystemMock, :lstat, fn path ->
-      import_lstat(path, size)
-    end)
-
-    stub(Cinder.Library.FilesystemMock, :mkdir_p, fn _ -> :ok end)
-    stub(Cinder.Library.FilesystemMock, :chmod, fn _path, _mode -> :ok end)
-
-    stub(Cinder.Library.FilesystemMock, :ln, fn source, _dest ->
-      if candidate_path?(source), do: :ok, else: {:error, :exdev}
-    end)
-
-    stub(Cinder.Library.FilesystemMock, :find_files, fn _ -> {:ok, []} end)
-    stub(Cinder.Library.FilesystemMock, :cp, fn _src, _dest -> :ok end)
-    stub(Cinder.Library.FilesystemMock, :rename, fn _src, _dest -> :ok end)
-    stub(Cinder.Library.FilesystemMock, :rm, fn _path -> :ok end)
     stub(Cinder.Library.MediaServerMock, :scan, fn _kind -> :ok end)
   end
 

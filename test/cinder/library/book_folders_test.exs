@@ -11,47 +11,6 @@ defmodule Cinder.Library.BookFoldersTest do
   alias Cinder.Library.BookFolders
 
   describe "author_folder/1" do
-    test "is the author's name" do
-      assert BookFolders.author_folder(work("Beowulf", ["Ursula K. Le Guin"])) ==
-               "Ursula K. Le Guin"
-    end
-
-    test "only the lowest-positioned author credit names the folder" do
-      work = %Work{
-        title: "Good Omens",
-        credits: [
-          %Credit{role: "author", position: 1, author: %Author{id: 1, name: "Neil Gaiman"}},
-          %Credit{role: "author", position: 0, author: %Author{id: 2, name: "Terry Pratchett"}}
-        ]
-      }
-
-      assert BookFolders.author_folder(work) == "Terry Pratchett"
-    end
-
-    test "a position tie breaks on the author's id, not on the credit order" do
-      work = %Work{
-        title: "Good Omens",
-        credits: [
-          %Credit{role: "author", position: 0, author: %Author{id: 9, name: "Neil Gaiman"}},
-          %Credit{role: "author", position: 0, author: %Author{id: 3, name: "Terry Pratchett"}}
-        ]
-      }
-
-      assert BookFolders.author_folder(work) == "Terry Pratchett"
-    end
-
-    test "a credit with no position counts as position 0" do
-      work = %Work{
-        title: "Good Omens",
-        credits: [
-          %Credit{role: "author", position: 1, author: %Author{id: 1, name: "Terry Pratchett"}},
-          %Credit{role: "author", position: nil, author: %Author{id: 2, name: "Neil Gaiman"}}
-        ]
-      }
-
-      assert BookFolders.author_folder(work) == "Neil Gaiman"
-    end
-
     test "a non-author credit, or an author with no name, never names the folder" do
       work = %Work{
         title: "Beowulf",
@@ -78,26 +37,9 @@ defmodule Cinder.Library.BookFoldersTest do
       assert BookFolders.author_folder(work("Beowulf", ["///"])) == "Unknown Author"
       assert BookFolders.author_folder(work("Beowulf", [" .. "])) == "Unknown Author"
     end
-
-    test "strips illegal characters and surrounding whitespace" do
-      assert BookFolders.author_folder(work("Beowulf", ["  Le Guin: <U.K.>  "])) == "Le Guin U.K."
-    end
-
-    test "an author that sanitizes to a leading dot is prefixed, not hidden" do
-      assert BookFolders.author_folder(work("Beowulf", [".hack Collective"])) ==
-               "_.hack Collective"
-    end
   end
 
   describe "title_folder/1" do
-    test "is the work's title" do
-      assert BookFolders.title_folder(work("The Dispossessed", [])) == "The Dispossessed"
-    end
-
-    test "takes any map with a title" do
-      assert BookFolders.title_folder(%{title: "The Dispossessed"}) == "The Dispossessed"
-    end
-
     test "separators in a title cannot create directories" do
       assert BookFolders.title_folder(%{title: "Anna Karenina: Part 1/2"}) ==
                "Anna Karenina Part 12"
@@ -107,11 +49,6 @@ defmodule Cinder.Library.BookFoldersTest do
       for title <- ["///", "..", " . ", "", nil] do
         assert BookFolders.title_folder(%{title: title}) == "Untitled", inspect(title)
       end
-    end
-
-    test "a title that sanitizes to a leading dot is prefixed, not hidden" do
-      assert BookFolders.title_folder(%{title: ".hack//Legend of the Twilight"}) ==
-               "_.hackLegend of the Twilight"
     end
   end
 

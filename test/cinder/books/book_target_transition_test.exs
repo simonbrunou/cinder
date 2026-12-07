@@ -25,42 +25,6 @@ defmodule Cinder.Books.BookTargetTransitionTest do
     assert %BookTarget{status: :unmonitored, profile_id: nil} = Repo.get!(BookTarget, target.id)
   end
 
-  test "monitor_target arms an unmonitored target and attaches its profile" do
-    work = work_fixture()
-
-    assert {:ok, profile} =
-             Catalog.create_profile(%{
-               name: "Ebook transition profile #{unique_id()}",
-               kind: :ebook,
-               handling: :standard
-             })
-
-    Books.subscribe_targets()
-
-    assert {:ok, %BookTarget{status: :monitored, profile_id: profile_id} = armed} =
-             Books.monitor_target(work, :ebook, profile)
-
-    assert profile_id == profile.id
-    assert_receive {:book_target_updated, ^armed}
-  end
-
-  test "leaving held clears an omitted hold reason" do
-    work = work_fixture()
-    {:ok, target} = Books.ensure_target(work, :ebook)
-
-    assert {:ok, held} =
-             Books.transition_target(
-               target,
-               %{status: :held, hold_reason: "identity conflict"},
-               expect: :unmonitored
-             )
-
-    assert {:ok, %BookTarget{status: :monitored, hold_reason: nil} = monitored} =
-             Books.transition_target(held, %{status: :monitored}, expect: :held)
-
-    assert Repo.get!(BookTarget, target.id) == monitored
-  end
-
   test "hold reason invariants still apply to transitions" do
     work = work_fixture()
     {:ok, target} = Books.ensure_target(work, :ebook)

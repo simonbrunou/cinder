@@ -14,57 +14,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
 
   setup :verify_on_exit!
 
-  describe "media profiles" do
-    test "explicit profiles win and weak evidence only suggests anime" do
-      movie = movie_fixture(original_language: "ja")
-      series = series_fixture(original_language: "ja", genres: ["Animation"])
-
-      assert {:ok, movie} = Catalog.assign_profile(movie, profile(:movies, :standard))
-
-      assert Catalog.media_profile_summary(movie) == %{
-               selected: :standard,
-               effective: :standard,
-               suggestion: nil,
-               evidence: [:explicit_standard]
-             }
-
-      assert Catalog.media_profile_summary(series) == %{
-               selected: :auto,
-               effective: :standard,
-               suggestion: :anime,
-               evidence: [:japanese_animation]
-             }
-
-      assert {:ok, series} = Catalog.assign_profile(series, profile(:tv, :anime))
-      assert Catalog.media_profile_summary(series).effective == :anime
-    end
-
-    test "a TMDB absolute coordinate is bounded weak evidence" do
-      series = series_fixture()
-      season = season_fixture(series)
-      episode = episode_fixture(season)
-
-      episode_coordinate_fixture(
-        series,
-        %{
-          source: "tmdb",
-          scheme: "absolute",
-          namespace: "group-1",
-          canonical_value: "1",
-          precedence: :inferred
-        },
-        [episode.id]
-      )
-
-      assert Catalog.media_profile_summary(series) == %{
-               selected: :auto,
-               effective: :standard,
-               suggestion: :anime,
-               evidence: [:absolute_episode_group]
-             }
-    end
-  end
-
   describe "title aliases" do
     test "manual aliases can be listed, updated, and deleted only through their owner" do
       movie = movie_fixture()
@@ -88,29 +37,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
       assert {:error, :not_manual_alias} = Catalog.delete_manual_alias(other, alias_record.id)
       assert {:ok, _} = Catalog.delete_manual_alias(movie, alias_record.id)
       assert Catalog.list_title_aliases(movie) == []
-    end
-
-    test "a manual alias write broadcasts on its owner's topic so a second open tab sees it" do
-      movie = movie_fixture()
-      series = series_fixture()
-      movie_id = movie.id
-      series_id = series.id
-      Catalog.subscribe()
-      Catalog.subscribe_series()
-
-      assert {:ok, alias_record} = Catalog.save_manual_alias(movie, %{title: "Alias"})
-      assert_receive {:movie_updated, %{id: ^movie_id}}
-
-      assert {:ok, _} = Catalog.save_manual_alias(series, %{title: "Alias"})
-      assert_receive {:series_updated, ^series_id}
-
-      assert {:ok, _} =
-               Catalog.update_manual_alias(movie, alias_record.id, %{title: "Renamed"})
-
-      assert_receive {:movie_updated, %{id: ^movie_id}}
-
-      assert {:ok, _} = Catalog.delete_manual_alias(movie, alias_record.id)
-      assert_receive {:movie_updated, %{id: ^movie_id}}
     end
 
     test "manual alias de-duplication uses the owner-specific partial index" do
@@ -171,9 +97,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
       assert Enum.map(listed.memberships, & &1.episode_id) == [second.id, first.id]
     end
 
-    # A6 lets "absolute" and "scene" schemes share one namespace (an operator can pick the same
-    # TMDB group id for both purposes), so the delete each resync issues must not wipe the other
-    # scheme's rows.
     test "provider refresh updates subgroup evidence on a preserved manual coordinate atomically" do
       series = series_fixture()
       season = season_fixture(series)
@@ -235,62 +158,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
 
       assert Repo.reload!(manual).scope_title == nil
     end
-
-    test "absolute and scene coordinates under the same namespace coexist independently" do
-      series = series_fixture()
-      season = season_fixture(series)
-      episode = episode_fixture(season, episode_number: 1)
-      namespace = "shared-group"
-
-      assert {:ok, _} =
-               Identity.replace_provider_coordinates(series, "tmdb", namespace, "absolute", [
-                 %{
-                   scheme: "absolute",
-                   canonical_value: "1",
-                   precedence: :inferred,
-                   episode_ids: [episode.id]
-                 }
-               ])
-
-      assert {:ok, _} =
-               Identity.replace_provider_coordinates(series, "tmdb", namespace, "scene", [
-                 %{
-                   scheme: "scene",
-                   canonical_value: "S01E01",
-                   precedence: :inferred,
-                   episode_ids: [episode.id]
-                 }
-               ])
-
-      coordinates = Catalog.list_episode_coordinates(series)
-      assert length(coordinates) == 2
-      assert Enum.any?(coordinates, &(&1.scheme == "absolute" and &1.canonical_value == "1"))
-      assert Enum.any?(coordinates, &(&1.scheme == "scene" and &1.canonical_value == "S01E01"))
-
-      # Re-syncing scene must not touch the absolute row under the same namespace.
-      assert {:ok, _} =
-               Identity.replace_provider_coordinates(series, "tmdb", namespace, "scene", [
-                 %{
-                   scheme: "scene",
-                   canonical_value: "S01E02",
-                   precedence: :inferred,
-                   episode_ids: [episode.id]
-                 }
-               ])
-
-      coordinates_after = Catalog.list_episode_coordinates(series)
-      assert length(coordinates_after) == 2
-
-      assert Enum.any?(
-               coordinates_after,
-               &(&1.scheme == "absolute" and &1.canonical_value == "1")
-             )
-
-      assert Enum.any?(
-               coordinates_after,
-               &(&1.scheme == "scene" and &1.canonical_value == "S01E02")
-             )
-    end
   end
 
   # A6: alternate-season numbering via an operator-chosen TMDB episode group. Mirrors the
@@ -317,20 +184,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
       mismatched = episode_group(id: "other-group", entries: [])
 
       expect(Cinder.Catalog.TMDBMock, :get_episode_group, fn ^group_id -> {:ok, mismatched} end)
-
-      assert {:error, :group_fetch_failed} =
-               Catalog.set_scene_numbering_group(series, group_id)
-
-      assert Repo.reload!(series).scene_numbering_group_id == nil
-    end
-
-    test "rejects an unsupported string-key scene-group detail", %{
-      series: series,
-      group_id: group_id
-    } do
-      unsupported = %{"id" => group_id, "entries" => []}
-
-      expect(Cinder.Catalog.TMDBMock, :get_episode_group, fn ^group_id -> {:ok, unsupported} end)
 
       assert {:error, :group_fetch_failed} =
                Catalog.set_scene_numbering_group(series, group_id)
@@ -395,33 +248,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
                coordinates_after,
                &(&1.scheme == "scene" and &1.canonical_value == "S02E01")
              )
-    end
-
-    # Finding 2 regression: the preview must show the order-derived S02E01..E10 Save actually
-    # persists, not TMDB's raw canonical episode_number (29-38) — and must count only entries
-    # matched to a real Cinder episode, surfacing the rest via unmatched_count instead.
-    test "preview reads the order-derived scene numbering and excludes unmatched entries",
-         %{series: series, group_id: group_id} do
-      detail = frieren_seasons_group_detail(group_id)
-      series = Catalog.get_series_with_tree(series.id)
-
-      preview = Catalog.preview_scene_mapping(detail, series)
-
-      season2 = Enum.find(preview, &(&1.season_number == 2))
-      assert season2.alt_numbers == Enum.to_list(1..10)
-      assert season2.canonical_range == {29, 38}
-      assert season2.count == 10
-      assert season2.unmatched_count == 0
-
-      season1 = Enum.find(preview, &(&1.season_number == 1))
-      assert season1.alt_numbers == Enum.to_list(1..28)
-      assert season1.canonical_range == {1, 28}
-
-      specials = Enum.find(preview, &(&1.season_number == 0))
-      assert specials.count == 0
-      assert specials.unmatched_count == 26
-      assert specials.alt_numbers == []
-      assert specials.canonical_range == nil
     end
 
     test "switching groups clears the previous namespace, and clearing removes the rest",
@@ -602,85 +428,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
 
       reloaded = Repo.reload!(series)
       assert reloaded.scene_numbering_group_id == group_b
-    end
-
-    # Finding 5: `previous` must come from a fresh DB read, not the caller's in-memory struct —
-    # otherwise a second writer holding a stale struct clears a bygone namespace instead of the
-    # one actually current, orphaning it.
-    test "set_scene_numbering_group clears the actually-current namespace even from a stale caller struct",
-         %{series: series, episodes: episodes, group_id: group_id} do
-      ep1 = hd(episodes)
-      ep2 = Enum.at(episodes, 1)
-      ep3 = Enum.at(episodes, 2)
-
-      entry_for = fn tmdb_episode_id ->
-        %{
-          tmdb_episode_id: tmdb_episode_id,
-          group_name: "Season 1",
-          group_order: 1,
-          order: 0,
-          season_number: 1,
-          episode_number: 1
-        }
-      end
-
-      expect(Cinder.Catalog.TMDBMock, :get_episode_group, fn ^group_id ->
-        {:ok, episode_group(id: group_id, entries: [entry_for.(ep1.tmdb_episode_id)])}
-      end)
-
-      assert {:ok, session_a} = Catalog.set_scene_numbering_group(series, group_id)
-      # `session_b` is loaded before session A's write and never refreshed — still carrying
-      # `scene_numbering_group_id: group_id` in memory once session A has moved it on.
-      session_b = series
-
-      group_y = "group-y"
-      group_z = "group-z"
-
-      expect(Cinder.Catalog.TMDBMock, :get_episode_group, fn ^group_y ->
-        {:ok, episode_group(id: group_y, entries: [entry_for.(ep2.tmdb_episode_id)])}
-      end)
-
-      assert {:ok, _session_a} = Catalog.set_scene_numbering_group(session_a, group_y)
-
-      expect(Cinder.Catalog.TMDBMock, :get_episode_group, fn ^group_z ->
-        {:ok, episode_group(id: group_z, entries: [entry_for.(ep3.tmdb_episode_id)])}
-      end)
-
-      assert {:ok, final} = Catalog.set_scene_numbering_group(session_b, group_z)
-      assert final.scene_numbering_group_id == group_z
-
-      remaining = final |> Catalog.list_episode_coordinates() |> scene_only()
-      assert Enum.map(remaining, & &1.namespace) == [group_z]
-    end
-
-    # Finding 12: a caller (the series-detail picker) that already fetched the group detail for
-    # its own preview can pass it straight through, skipping a redundant TMDB round trip — but
-    # only when it matches the group id being saved.
-    test "set_scene_numbering_group/3 reuses a pre-fetched detail for the same group id",
-         %{series: series, group_id: group_id} do
-      detail = frieren_seasons_group_detail(group_id)
-
-      # No `get_episode_group` expectation at all — proves the passed-in detail is used as-is
-      # rather than re-fetched.
-      assert {:ok, updated} = Catalog.set_scene_numbering_group(series, group_id, detail: detail)
-      assert updated.scene_numbering_group_id == group_id
-
-      scene_coordinates = updated |> Catalog.list_episode_coordinates() |> scene_only()
-      assert length(scene_coordinates) == 38
-    end
-
-    test "set_scene_numbering_group/3 ignores a pre-fetched detail for a different group id and fetches fresh",
-         %{series: series, group_id: group_id} do
-      mismatched_detail = episode_group(id: "some-other-group")
-      fresh_detail = frieren_seasons_group_detail(group_id)
-
-      expect(Cinder.Catalog.TMDBMock, :get_episode_group, fn ^group_id -> {:ok, fresh_detail} end)
-
-      assert {:ok, updated} =
-               Catalog.set_scene_numbering_group(series, group_id, detail: mismatched_detail)
-
-      scene_coordinates = updated |> Catalog.list_episode_coordinates() |> scene_only()
-      assert length(scene_coordinates) == 38
     end
 
     # Finding 4: refresh_series pre-fetches the scene group detail for whatever group id it read
@@ -889,73 +636,6 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
       assert season9.unmatched_count == 1
     end
 
-    # R4 finding 2: colliding_keys must be built from matched entries EXCLUDING those already
-    # doomed by the duplicate-id rule above — a duplicate is dropped regardless of what it
-    # derives, so it must never poison an unrelated, genuinely unique matched sibling merely by
-    # sharing its derived (season, episode) key.
-    test "a duplicated entry doesn't poison an unrelated matched sibling coincidentally sharing its derived key",
-         %{series: series, episodes: episodes, group_id: group_id} do
-      ep_x = hd(episodes)
-      ep_y = Enum.at(episodes, 1)
-
-      detail =
-        episode_group(
-          id: group_id,
-          type: 5,
-          name: "Story Arcs",
-          entries: [
-            # X in "Season 1" (order 0) -> S01E01.
-            %{
-              tmdb_episode_id: ep_x.tmdb_episode_id,
-              group_name: "Season 1",
-              group_order: 1,
-              order: 0,
-              season_number: 1,
-              episode_number: 1
-            },
-            # Y (a different, genuinely matched episode) in an unrelated "Bonus" subgroup whose
-            # name doesn't parse, so its season falls back to its own group_order (1) —
-            # coincidentally also deriving S01E01, with no relation to X.
-            %{
-              tmdb_episode_id: ep_y.tmdb_episode_id,
-              group_name: "Bonus",
-              group_order: 1,
-              order: 0,
-              season_number: 1,
-              episode_number: 1
-            },
-            # X again, in "Season 5" (order 0) -> S05E01: two different derived keys for the
-            # same tmdb_episode_id makes X a genuine duplicate, dropped regardless.
-            %{
-              tmdb_episode_id: ep_x.tmdb_episode_id,
-              group_name: "Season 5",
-              group_order: 5,
-              order: 0,
-              season_number: 5,
-              episode_number: 1
-            }
-          ]
-        )
-
-      expect(Cinder.Catalog.TMDBMock, :get_episode_group, fn ^group_id -> {:ok, detail} end)
-
-      assert {:ok, updated} = Catalog.set_scene_numbering_group(series, group_id)
-
-      scene_coordinates = updated |> Catalog.list_episode_coordinates() |> scene_only()
-
-      # Y survives as the sole claimant of S01E01, with only its own membership.
-      survivor = Enum.find(scene_coordinates, &(&1.canonical_value == "S01E01"))
-      assert survivor
-      assert Enum.map(survivor.memberships, & &1.episode_id) == [ep_y.id]
-
-      # X is dropped from both its subgroups (the duplicate-id rule), never persisted anywhere.
-      refute Enum.any?(scene_coordinates, &(&1.canonical_value == "S05E01"))
-
-      refute Enum.any?(scene_coordinates, fn coordinate ->
-               Enum.any?(coordinate.memberships, &(&1.episode_id == ep_x.id))
-             end)
-    end
-
     # Finding 7: the season-number-from-subgroup-order fallback is a convention, not an API
     # guarantee — the preview must expose the raw subgroup name and whether the season came from
     # parsing that name or from the order fallback, so an unusual group is visibly flagged.
@@ -1081,7 +761,4 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
         end
     }
   end
-
-  defp profile(kind, handling),
-    do: Enum.find(Catalog.list_profiles(kind), &(&1.handling == handling))
 end

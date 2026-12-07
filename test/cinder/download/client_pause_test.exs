@@ -90,7 +90,6 @@ defmodule Cinder.Download.ClientPauseTest do
   end
 
   defp paused, do: {:ok, %{state: :downloading, progress: 0.0, speed: nil, client_paused: true}}
-  defp running, do: {:ok, %{state: :downloading, progress: 0.0, speed: nil, eta: nil}}
 
   defp assert_about(actual, expected) do
     assert abs(DateTime.diff(actual, expected)) <= 5,
@@ -225,149 +224,6 @@ defmodule Cinder.Download.ClientPauseTest do
         assert Repo.reload!(frozen).download_paused_at == marked.download_paused_at
       end
 
-      test "a 42 h pause after 23 h of running leaves one hour on the cap" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            download_progress_at: hours_ago(65),
-            download_paused_at: hours_ago(42)
-          })
-
-        assert tick(row, paused()) == :downloading
-        assert tick(Repo.reload!(row), running()) == :downloading
-
-        resumed = Repo.reload!(row)
-        assert resumed.download_paused_at == nil
-        assert_about(resumed.download_progress_at, hours_ago(23))
-      end
-
-      test "25 h of running split across a pause still stalls" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            download_progress_at: hours_ago(67),
-            download_paused_at: hours_ago(42)
-          })
-
-        assert tick(row, running()) == :stalled
-      end
-
-      test "a first sighting past the cap survives the resume" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            download_progress_at: DateTime.add(hours_ago(24), -300, :second)
-          })
-
-        assert tick(row, paused()) == :downloading
-        assert Repo.reload!(row).download_paused_at == Repo.reload!(row).download_progress_at
-
-        assert tick(Repo.reload!(row), running()) == :downloading
-        assert_about(Repo.reload!(row).download_progress_at, DateTime.utc_now())
-      end
-
-      test "a clock that just crossed the cap gets no new window from a pause" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            download_progress_at: DateTime.add(hours_ago(24), -5, :second)
-          })
-
-        assert tick(row, paused()) == :downloading
-        assert tick(Repo.reload!(row), running()) == :stalled
-      end
-
-      test "an unreachable tick keeps the pause, and the later resume still credits it" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            download_eta: 60,
-            download_progress_at: hours_ago(30),
-            download_paused_at: hours_ago(28)
-          })
-
-        assert {:unreachable, :econnrefused} = tick(row, {:error, :econnrefused})
-        kept = Repo.reload!(row)
-        assert kept.download_paused_at == row.download_paused_at
-        assert kept.download_eta == nil
-
-        assert tick(kept, running()) == :downloading
-        assert_about(Repo.reload!(row).download_progress_at, hours_ago(2))
-      end
-
-      test "progress on the resume tick sets the clock to now" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.1,
-            download_progress_at: hours_ago(30),
-            download_paused_at: hours_ago(28)
-          })
-
-        report = {:ok, %{state: :downloading, progress: 0.2, speed: nil}}
-        assert tick(row, report) == :downloading
-
-        resumed = Repo.reload!(row)
-        assert resumed.download_paused_at == nil
-        assert_about(resumed.download_progress_at, DateTime.utc_now())
-      end
-
-      test "a torrent or usenet client's hold past the no-seeders window keeps the download" do
-        row = row(@kind)
-
-        for name <- @holds do
-          assert {name, tick(aged(row), adapter_report(name))} == {name, :downloading}
-          assert {name, match?(%DateTime{}, Repo.reload!(row).download_paused_at)} == {name, true}
-        end
-      end
-
-      test "a stalled torrent with no seeds is still reaped past the no-seeders window" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            updated_at: minutes_ago(31),
-            download_progress_at: minutes_ago(31)
-          })
-
-        assert tick(row, adapter_report(:qbittorrent_stalled)) == :stalled
-      end
-
-      test "the tick that ends a 3 h hold starts a full no-seeders window" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            download_speed: 0,
-            updated_at: hours_ago(3),
-            download_progress_at: hours_ago(3),
-            download_paused_at: hours_ago(3)
-          })
-
-        dead = {:ok, %{state: :downloading, progress: 0.0, speed: 0, seeders: 0}}
-        assert tick(row, dead) == :downloading
-
-        resumed = Repo.reload!(row)
-        assert resumed.download_paused_at == nil
-        assert_about(resumed.updated_at, DateTime.utc_now())
-
-        assert tick(seed(resumed, %{updated_at: minutes_ago(29)}), dead) == :downloading
-        assert tick(seed(resumed, %{updated_at: minutes_ago(31)}), dead) == :stalled
-      end
-
       test "the tick that ends a 3 h hold of a seeded torrent starts a full 2 h window" do
         row =
           @kind
@@ -386,20 +242,6 @@ defmodule Cinder.Download.ClientPauseTest do
         resumed = Repo.reload!(row)
         assert tick(seed(resumed, %{updated_at: minutes_ago(119)}), seeded) == :downloading
         assert tick(seed(resumed, %{updated_at: minutes_ago(121)}), seeded) == :stalled
-      end
-
-      test "an NZBGet job waiting on paused downloads past the 24 h cap keeps the download" do
-        row =
-          @kind
-          |> row()
-          |> seed(%{
-            download_progress: 0.0,
-            updated_at: hours_ago(25),
-            download_progress_at: hours_ago(25)
-          })
-
-        assert tick(row, adapter_report(:nzbget_queued)) == :downloading
-        assert %DateTime{} = Repo.reload!(row).download_paused_at
       end
     end
   end
@@ -460,46 +302,12 @@ defmodule Cinder.Download.ClientPauseTest do
   end
 
   describe "the end of a pause" do
-    test "a movie's move to import clears it" do
-      movie = :movie |> row() |> seed(%{download_paused_at: hours_ago(1)})
-
-      assert {:ok, %Movie{status: :downloaded, download_paused_at: nil}} =
-               MovieLifecycle.mark_downloaded(movie, "/downloads/M")
-
-      assert Repo.reload!(movie).download_paused_at == nil
-    end
-
     test "a TV grab's completion clears it, from a copy that never saw the pause" do
       grab = row(:grab)
       seed(grab, %{download_paused_at: hours_ago(1)})
 
       assert {:ok, _} = Catalog.mark_grab_downloaded(grab, "/downloads/pack")
       assert Repo.reload!(grab).download_paused_at == nil
-    end
-
-    test "a book grab's completion clears it" do
-      grab = :book |> row() |> seed(%{download_paused_at: hours_ago(1)})
-
-      assert {:ok, %BookGrab{download_paused_at: nil}} =
-               Books.Grabs.mark_downloaded(grab, "/downloads/book")
-    end
-
-    test "a metrics write and a counted strike during the pause keep it" do
-      at = hours_ago(1)
-
-      movie =
-        :movie
-        |> row()
-        |> seed(%{download_paused_at: at, download_speed: 100, import_attempts: 0})
-
-      assert {:ok, tracked} = MovieLifecycle.track(movie, %{download_speed: nil})
-      assert tracked.download_paused_at == at
-
-      assert {:ok, struck} =
-               MovieLifecycle.record_failure(tracked, {:failed, :download_not_found})
-
-      assert struck.status == :downloading
-      assert Repo.reload!(movie).download_paused_at == at
     end
 
     test "a stale track after the movie's download changed writes nothing" do

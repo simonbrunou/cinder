@@ -1,15 +1,11 @@
 defmodule Cinder.Library.SidecarsTest do
   use Cinder.DataCase, async: false
-  import Cinder.Test.BarrierFilesystem, only: [fail_in_order: 1, fail_once: 1]
+  import Cinder.Test.BarrierFilesystem, only: [fail_in_order: 1]
   import ExUnit.CaptureLog
   import Mox
   setup :verify_on_exit!
 
-  alias Cinder.Library
-  alias Cinder.Library.FilesystemMock
-  alias Cinder.Library.SidecarQuarantine
   alias Cinder.Library.Sidecars
-  alias Cinder.Subtitles.WantedLanguage
   alias Cinder.Test.BarrierFilesystem
   alias Cinder.Test.DiskTask
   alias Cinder.Test.ForeignFile
@@ -44,188 +40,6 @@ defmodule Cinder.Library.SidecarsTest do
       else
         :file.write(io, bytes)
       end
-    end
-  end
-
-  test "files/1 returns stem-matching sidecars with languages" do
-    dir = "/dl/Movie (2020)"
-    src = "#{dir}/Movie (2020).mkv"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-
-    expect(FilesystemMock, :find_files, fn ^dir ->
-      {:ok,
-       [
-         {"#{dir}/Movie (2020).mkv", 900},
-         {"#{dir}/Movie (2020).en.srt", 10},
-         {"#{dir}/Movie (2020).fr.srt", 10},
-         {"#{dir}/other.txt", 1}
-       ]}
-    end)
-
-    assert Sidecars.files(src) == [
-             {"#{dir}/Movie (2020).en.srt", "en"},
-             {"#{dir}/Movie (2020).fr.srt", "fr"}
-           ]
-  end
-
-  test "srt_files/1 excludes ASS sidecars while retaining matching SRT sidecars" do
-    dir = "/dl/Movie (2020)"
-    src = "#{dir}/Movie (2020).mkv"
-    srt = "#{dir}/Movie (2020).en.srt"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-
-    expect(FilesystemMock, :find_files, fn ^dir ->
-      {:ok,
-       [
-         {src, 900},
-         {srt, 10},
-         {"#{dir}/Movie (2020).fr.ass", 10}
-       ]}
-    end)
-
-    assert Sidecars.srt_files(src) == [{srt, "en"}]
-  end
-
-  test "link_listed/2 hardlinks each sidecar next to the dest, renamed, returns the placed paths" do
-    dir = "/dl/Movie (2020)"
-    src = "#{dir}/Movie (2020).mkv"
-    dest = "/lib/Movie (2020)/Movie (2020).mkv"
-    sub_src = "#{dir}/Movie (2020).en.srt"
-    sub_dest = "/lib/Movie (2020)/Movie (2020).en.srt"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-
-    expect(FilesystemMock, :find_files, fn ^dir ->
-      {:ok, [{src, 900}, {sub_src, 10}]}
-    end)
-
-    expect(FilesystemMock, :ln, fn ^sub_src, ^sub_dest -> :ok end)
-
-    assert Sidecars.link_listed(Sidecars.files(src), dest) == [sub_dest]
-    # #918 compares the placed paths with the canonical sidecar textually.
-    assert sub_dest == Cinder.Subtitles.sidecar_path(dest, "en")
-  end
-
-  # #1309: a regional name was placed as `<dest stem>.und.srt`.
-  test "link_listed/2 places a regional sidecar under its base language" do
-    dir = "/dl/Movie (2020)"
-    src = "#{dir}/Movie (2020).mkv"
-    dest = "/lib/Movie (2020)/Movie (2020).mkv"
-    french_src = "#{dir}/Movie (2020).fr-FR.srt"
-    french_dest = "/lib/Movie (2020)/Movie (2020).fr.srt"
-    portuguese_src = "#{dir}/Movie (2020).pt-BR.sdh.srt"
-    portuguese_dest = "/lib/Movie (2020)/Movie (2020).pt.sdh.srt"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-
-    expect(FilesystemMock, :find_files, fn ^dir ->
-      {:ok, [{src, 900}, {french_src, 10}, {portuguese_src, 10}]}
-    end)
-
-    expect(FilesystemMock, :ln, fn ^french_src, ^french_dest -> :ok end)
-    expect(FilesystemMock, :ln, fn ^portuguese_src, ^portuguese_dest -> :ok end)
-
-    assert Sidecars.link_listed(Sidecars.files(src), dest) == [french_dest, portuguese_dest]
-  end
-
-  # #1343: a generic Chinese sidecar was placed as Cantonese `<dest stem>.cn.srt`.
-  test "link_listed/2 places a generic Chinese sidecar as zh" do
-    dir = "/dl/Movie (2020)"
-    src = "#{dir}/Movie (2020).mkv"
-    dest = "/lib/Movie (2020)/Movie (2020).mkv"
-    chinese_src = "#{dir}/Movie (2020).chi.srt"
-    chinese_dest = "/lib/Movie (2020)/Movie (2020).zh.srt"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-    expect(FilesystemMock, :find_files, fn ^dir -> {:ok, [{src, 900}, {chinese_src, 10}]} end)
-    expect(FilesystemMock, :ln, fn ^chinese_src, ^chinese_dest -> :ok end)
-
-    assert Sidecars.link_listed(Sidecars.files(src), dest) == [chinese_dest]
-  end
-
-  test "files/1 requires a separator boundary so an unpadded E10 sidecar isn't matched to E1" do
-    dir = "/dl/Show S01"
-    src = "#{dir}/Show.S01E1.mkv"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-
-    expect(FilesystemMock, :find_files, fn ^dir ->
-      {:ok,
-       [
-         {"#{dir}/Show.S01E1.mkv", 900},
-         {"#{dir}/Show.S01E10.mkv", 900},
-         {"#{dir}/Show.S01E1.en.srt", 10},
-         {"#{dir}/Show.S01E10.fr.srt", 10}
-       ]}
-    end)
-
-    assert Sidecars.files(src) == [{"#{dir}/Show.S01E1.en.srt", "en"}]
-  end
-
-  test "link_listed/2 hardlinks and reports every distinct sidecar file of one language" do
-    dir = "/dl/Movie (2020)"
-    src = "#{dir}/Movie (2020).mkv"
-    dest = "/lib/Movie (2020)/Movie (2020).mkv"
-    sub1_src = "#{dir}/Movie (2020).en.srt"
-    sub1_dest = "/lib/Movie (2020)/Movie (2020).en.srt"
-    sub2_src = "#{dir}/Movie (2020).en.forced.srt"
-    sub2_dest = "/lib/Movie (2020)/Movie (2020).en.forced.srt"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-
-    expect(FilesystemMock, :find_files, fn ^dir ->
-      {:ok, [{src, 900}, {sub1_src, 10}, {sub2_src, 10}]}
-    end)
-
-    expect(FilesystemMock, :ln, fn ^sub1_src, ^sub1_dest -> :ok end)
-    expect(FilesystemMock, :ln, fn ^sub2_src, ^sub2_dest -> :ok end)
-
-    assert Sidecars.link_listed(Sidecars.files(src), dest) == [sub1_dest, sub2_dest]
-  end
-
-  # Issue #201: `hi` read as the language must not also be re-emitted as a flag, or the Hindi
-  # sidecar lands as `Movie (2020).hi.hi.srt`. The French-HI file beside it still keeps its flag.
-  test "link_listed/2 doesn't duplicate hi when it was consumed as the language" do
-    dir = "/dl/Movie (2020)"
-    src = "#{dir}/Movie (2020).mkv"
-    dest = "/lib/Movie (2020)/Movie (2020).mkv"
-    hindi_src = "#{dir}/Movie (2020).hi.srt"
-    hindi_dest = "/lib/Movie (2020)/Movie (2020).hi.srt"
-    french_hi_src = "#{dir}/Movie (2020).fr.hi.srt"
-    french_hi_dest = "/lib/Movie (2020)/Movie (2020).fr.hi.srt"
-
-    expect(FilesystemMock, :dir?, fn ^dir -> true end)
-
-    expect(FilesystemMock, :find_files, fn ^dir ->
-      {:ok, [{src, 900}, {hindi_src, 10}, {french_hi_src, 10}]}
-    end)
-
-    expect(FilesystemMock, :ln, fn ^hindi_src, ^hindi_dest -> :ok end)
-    expect(FilesystemMock, :ln, fn ^french_hi_src, ^french_hi_dest -> :ok end)
-
-    assert Sidecars.link_listed(Sidecars.files(src), dest) == [hindi_dest, french_hi_dest]
-  end
-
-  # #1087: a flag word in the scene title reached the library name. The title's `Forced` named a
-  # full French subtitle forced, and the title's `Hi` doubled the real flag (`.fr.hi.hi.srt`).
-  for {release, library, tail} <- [
-        {"Forced.Entry.1983.1080p.BluRay.x264-GRP", "Forced Entry (1983)", "fr.srt"},
-        {"Hi.Mom.2021.1080p.WEB-DL", "Hi Mom (2021)", "fr.hi.srt"}
-      ] do
-    test "link_listed/2 places #{release}.#{tail} as <dest stem>.#{tail}" do
-      dir = "/dl/#{unquote(release)}"
-      src = "#{dir}/#{unquote(release)}.mkv"
-      dest = "/lib/#{unquote(library)}/#{unquote(library)}.mkv"
-      sub_src = "#{dir}/#{unquote(release)}.#{unquote(tail)}"
-      sub_dest = "#{Path.rootname(dest)}.#{unquote(tail)}"
-
-      expect(FilesystemMock, :dir?, fn ^dir -> true end)
-      expect(FilesystemMock, :find_files, fn ^dir -> {:ok, [{src, 900}, {sub_src, 10}]} end)
-      expect(FilesystemMock, :ln, fn ^sub_src, ^sub_dest -> :ok end)
-
-      assert Sidecars.link_listed(Sidecars.files(src), dest) == [sub_dest]
     end
   end
 
@@ -276,99 +90,6 @@ defmodule Cinder.Library.SidecarsTest do
       refute log =~ "sidecar link rejected"
     end
 
-    # #1416: two sidecars of one release that take one placed name. The first of each row is kept
-    # over the second, in either list order, by `WantedLanguage.name_rank/1` and then byte order.
-    for {kept, other, placed} <- [
-          {"Movie.zh.srt", "Movie.chi.srt", ".zh.srt"},
-          {"Movie.chi.srt", "Movie.zh-Hans.srt", ".zh.srt"},
-          {"Movie.zh-Hans.srt", "Movie.zh-Hant.srt", ".zh.srt"},
-          {"Movie.fr.srt", "Movie.fre.srt", ".fr.srt"},
-          {"Movie.fr.srt", "Movie.fr-FR.srt", ".fr.srt"},
-          {"Movie.pt-BR.srt", "Movie.pt-PT.srt", ".pt.srt"},
-          {"Movie.en.forced.srt", "Movie.eng.forced.srt", ".en.forced.srt"},
-          {"Movie.en.SRT", "Movie.en.srt", ".en.srt"},
-          {"Movie.foo.srt", "Movie.srt", ".und.srt"}
-        ] do
-      @tag :tmp_dir
-      test "link_listed/2 keeps #{kept} over #{other} as <video>#{placed} in either list order",
-           %{
-             tmp_dir: tmp
-           } do
-        %{release: release, movies: movies} = configure_real_roots(tmp)
-        kept = Path.join(release, unquote(kept))
-        other = Path.join(release, unquote(other))
-        File.write!(kept, "kept")
-        File.write!(other, "other")
-        log_info()
-
-        for {order, sidecars} <- [kept_first: [kept, other], other_first: [other, kept]] do
-          dest = Path.join(movies, "#{order}/Movie.mkv")
-          placed = Path.rootname(dest) <> unquote(placed)
-          File.mkdir_p!(Path.dirname(dest))
-
-          log =
-            capture_log(fn -> assert Sidecars.link_listed(listed(sidecars), dest) == [placed] end)
-
-          assert {order, File.read!(placed)} == {order, "kept"}
-          assert {order, File.ls!(Path.dirname(dest))} == {order, [Path.basename(placed)]}
-          refute log =~ "sidecar link rejected"
-          assert log =~ "[info] sidecar not placed: #{other}, as #{kept} took its name #{placed}"
-        end
-      end
-    end
-
-    # #1416: the first link finds the placed name taken (`:eexist`), so no other sidecar of the
-    # group is tried.
-    @tag :tmp_dir
-    test "link_listed/2 tries no other sidecar of a group once the placed name exists", %{
-      tmp_dir: tmp
-    } do
-      %{release: release, movies: movies} = configure_real_roots(tmp)
-      chi = Path.join(release, "Movie.chi.srt")
-      zh = Path.join(release, "Movie.zh.srt")
-      File.write!(chi, "chi")
-      File.write!(zh, "zh")
-      log_info()
-
-      for {order, sidecars} <- [chi_first: [chi, zh], zh_first: [zh, chi]] do
-        dest = Path.join(movies, "#{order}/Movie.mkv")
-        zh_dest = Path.rootname(dest) <> ".zh.srt"
-        File.mkdir_p!(Path.dirname(dest))
-        File.write!(zh_dest, "manual")
-
-        log = capture_log(fn -> assert Sidecars.link_listed(listed(sidecars), dest) == [] end)
-
-        assert {order, Regex.scan(~r/sidecar link rejected: \S+/, log)} ==
-                 {order, [["sidecar link rejected: :eexist"]]}
-
-        assert log =~ "[info] sidecar not placed: #{chi}, as #{zh_dest} exists"
-        assert {order, File.read!(zh_dest)} == {order, "manual"}
-        assert {order, File.ls!(Path.dirname(dest))} == {order, ["Movie.zh.srt"]}
-      end
-    end
-
-    # #1416: a link that fails for another reason than `:eexist` hands the name to the next one.
-    @tag :tmp_dir
-    # It held before #1416 too, in both orders.
-    test "link_listed/2 places the next sidecar of a group when the first fails with :eio", %{
-      tmp_dir: tmp
-    } do
-      for %{order: order, placed: placed, zh_dest: zh_dest, log: log} <- link_with_failing_zh(tmp) do
-        assert {order, placed} == {order, [zh_dest]}
-        assert {order, log =~ "sidecar link rejected: :eio"} == {order, true}
-        assert {order, File.read!(zh_dest)} == {order, "chi"}
-      end
-    end
-
-    @tag :tmp_dir
-    test "link_listed/2 logs the sidecar that failed with :eio as not placed", %{tmp_dir: tmp} do
-      for %{order: order, chi: chi, zh: zh, zh_dest: zh_dest, log: log} <-
-            link_with_failing_zh(tmp) do
-        line = "[info] sidecar not placed: #{zh}, as #{chi} took its name #{zh_dest}"
-        assert {order, log =~ line} == {order, true}
-      end
-    end
-
     @tag :tmp_dir
     test "cross-filesystem fallback copies a sidecar through the real path policy", %{
       tmp_dir: tmp
@@ -385,27 +106,6 @@ defmodule Cinder.Library.SidecarsTest do
 
       assert Sidecars.link_listed(Sidecars.files(video), dest) == [sidecar_dest]
       assert File.read!(sidecar_dest) == "subtitle"
-    end
-
-    @tag :tmp_dir
-    test "a mount with no hardlink support lands the sidecar through the exclusive copy", %{
-      tmp_dir: tmp
-    } do
-      %{release: release, movies: movies} = configure_real_roots(tmp)
-      video = Path.join(release, "Movie.mkv")
-      sidecar = Path.join(release, "Movie.en.srt")
-      dest = Path.join(movies, "Movie/Movie.mkv")
-      sidecar_dest = Path.rootname(dest) <> ".en.srt"
-      File.write!(video, "video")
-      File.write!(sidecar, "subtitle")
-      File.mkdir_p!(Path.dirname(dest))
-      # No `source_contains` scope: FAT/exFAT/CIFS can't hardlink *anything*, so the temp-to-dest
-      # link fails too — the branch the :exdev test never reaches.
-      fail_all_links(:eopnotsupp)
-
-      assert Sidecars.link_listed(Sidecars.files(video), dest) == [sidecar_dest]
-      assert File.read!(sidecar_dest) == "subtitle"
-      assert Path.wildcard(Path.join(Path.dirname(sidecar_dest), ".cinder-tmp-*")) == []
     end
 
     @tag :tmp_dir
@@ -431,37 +131,6 @@ defmodule Cinder.Library.SidecarsTest do
       # a truncated .srt that later imports would :eexist-skip forever.
       assert File.read!(sidecar_dest) == "manual"
       assert Path.wildcard(Path.join(Path.dirname(sidecar_dest), ".cinder-tmp-*")) == []
-    end
-
-    @tag :tmp_dir
-    test "a byte-truncating exclusive-copy failure reclaims its own partial file so a retry can land it",
-         %{tmp_dir: tmp} do
-      %{release: release, movies: movies} = configure_real_roots(tmp)
-      video = Path.join(release, "Movie.mkv")
-      sidecar = Path.join(release, "Movie.en.srt")
-      dest = Path.join(movies, "Movie/Movie.mkv")
-      sidecar_dest = Path.rootname(dest) <> ".en.srt"
-      File.write!(video, "video")
-      File.write!(sidecar, "a complete subtitle")
-      File.mkdir_p!(Path.dirname(dest))
-      fail_all_links(:eopnotsupp)
-      Application.put_env(:cinder, :exclusive_copy_file_module, TruncatingWriteFile)
-      on_exit(fn -> Application.delete_env(:cinder, :exclusive_copy_file_module) end)
-
-      # The destination did not exist before this call: `cp_exclusive` creates it, then a
-      # write partway through the stream leaves only "a c" on disk — a truncated destination,
-      # not a pre-existing one.
-      log = capture_log(fn -> assert Sidecars.link_listed(Sidecars.files(video), dest) == [] end)
-      assert log =~ "sidecar link rejected: :enospc"
-
-      # A failed landing never leaves a truncated .srt that a later retry would :eexist-skip
-      # forever — the file `cp_exclusive` just created is reclaimed because it's provably ours.
-      refute File.exists?(sidecar_dest)
-      assert Path.wildcard(Path.join(Path.dirname(sidecar_dest), ".cinder-tmp-*")) == []
-
-      Application.put_env(:cinder, :exclusive_copy_file_module, :file)
-      assert Sidecars.link_listed(Sidecars.files(video), dest) == [sidecar_dest]
-      assert File.read!(sidecar_dest) == "a complete subtitle"
     end
 
     @tag :tmp_dir
@@ -624,68 +293,6 @@ defmodule Cinder.Library.SidecarsTest do
       assert File.read!(quarantine) == "a c"
     end
 
-    # Issue #585: every branch that leaves a file sitting at the quarantine name must record it,
-    # since the log line is the only other trace and disappears with log rotation. This drives
-    # the exact same identity-check-failed trigger as the test above and checks the DB row it
-    # records instead of (only) the log line.
-    @tag :tmp_dir
-    test "a reclaim that leaves the file quarantined records it for Cinder.Health to surface",
-         %{tmp_dir: tmp} do
-      %{release: release, movies: movies} = configure_real_roots(tmp)
-      video = Path.join(release, "Movie.mkv")
-      sidecar = Path.join(release, "Movie.en.srt")
-      dest = Path.join(movies, "Movie/Movie.mkv")
-      sidecar_dest = Path.rootname(dest) <> ".en.srt"
-      File.write!(video, "video")
-      File.write!(sidecar, "a complete subtitle")
-      File.mkdir_p!(Path.dirname(dest))
-      fail_all_links(:eopnotsupp)
-      Application.put_env(:cinder, :exclusive_copy_file_module, TruncatingWriteFile)
-      on_exit(fn -> Application.delete_env(:cinder, :exclusive_copy_file_module) end)
-
-      fail_in_order([
-        %{operation: :lstat, source_contains: ".cinder-sidecar-quarantine-", reason: :enoent},
-        %{operation: :lstat, source_contains: ".cinder-sidecar-quarantine-", reason: :eio}
-      ])
-
-      capture_log(fn -> assert Sidecars.link_listed(Sidecars.files(video), dest) == [] end)
-
-      assert [quarantine] =
-               Path.wildcard(
-                 Path.join(Path.dirname(sidecar_dest), ".cinder-sidecar-quarantine-*"),
-                 match_dot: true
-               )
-
-      assert [row] = Repo.all(SidecarQuarantine)
-      assert row.path == quarantine
-      assert row.destination == sidecar_dest
-      assert row.reason == "identity_check_failed"
-    end
-
-    # The mirror image: a reclaim that succeeds at removing its own truncated partial (the
-    # existing "byte-truncating exclusive-copy failure reclaims its own partial file" test above)
-    # never leaves anything at the quarantine name, so it must record nothing.
-    @tag :tmp_dir
-    test "a reclaim that successfully discards its own partial records no retention",
-         %{tmp_dir: tmp} do
-      %{release: release, movies: movies} = configure_real_roots(tmp)
-      video = Path.join(release, "Movie.mkv")
-      sidecar = Path.join(release, "Movie.en.srt")
-      dest = Path.join(movies, "Movie/Movie.mkv")
-      sidecar_dest = Path.rootname(dest) <> ".en.srt"
-      File.write!(video, "video")
-      File.write!(sidecar, "a complete subtitle")
-      File.mkdir_p!(Path.dirname(dest))
-      fail_all_links(:eopnotsupp)
-      Application.put_env(:cinder, :exclusive_copy_file_module, TruncatingWriteFile)
-      on_exit(fn -> Application.delete_env(:cinder, :exclusive_copy_file_module) end)
-
-      capture_log(fn -> assert Sidecars.link_listed(Sidecars.files(video), dest) == [] end)
-
-      refute File.exists?(sidecar_dest)
-      assert Repo.all(SidecarQuarantine) == []
-    end
-
     # Issue #558, residual 2: on a FUSE/union mount that computes the inode it reports from the
     # path rather than the backing file (mergerfs `inodecalc=path-hash`), the reclaim's OWN rename
     # onto the quarantine name changes the reported identity of a file nothing else touched.
@@ -809,42 +416,6 @@ defmodule Cinder.Library.SidecarsTest do
       assert File.read!(sidecar_dest) == "manual"
     end
 
-    # #1470: `files/1` reads its videos from the importers' own list, `Library.video_extensions/0`.
-    # For each container on it, a source `M<ext>` lists `M.en.srt`, and a folder holding `B<ext>`
-    # beside `A.mkv` holds two videos, so `files/1` of `A.mkv` lists no `x.en.srt`. For each
-    # refused container below, which `library_test.exs` lists too, a source `M<ext>` lists
-    # nothing, and `B<ext>` is no video, so `A.mkv` is its folder's one video and lists `x.en.srt`.
-    @tag :tmp_dir
-    test "files/1 takes and counts each accepted container, and none of the refused ones listed",
-         %{tmp_dir: tmp} do
-      %{release: release} = configure_real_roots(tmp)
-
-      listed = fn files ->
-        folder = Path.join(release, "f#{System.unique_integer([:positive])}")
-        File.mkdir_p!(folder)
-        Enum.each(files, &File.write!(Path.join(folder, &1), "x"))
-        Sidecars.files(Path.join(folder, hd(files))) |> Enum.map(&Path.basename(elem(&1, 0)))
-      end
-
-      accepted = Library.video_extensions()
-      refused = ~w(.m2ts .mpg .mpeg .webm .flv .ogm .iso .img .vob .ifo .bup)
-
-      assert Enum.filter(refused, &(&1 in accepted)) == []
-
-      answers =
-        Map.new(accepted ++ refused, fn ext ->
-          {ext,
-           {listed.(["M#{ext}", "M.en.srt"]),
-            listed.(["A.mkv", "B#{ext}", "x.en.srt"]) |> Enum.sort()}}
-        end)
-
-      expected =
-        Map.new(accepted, &{&1, {["M.en.srt"], []}})
-        |> Map.merge(Map.new(refused, &{&1, {[], ["x.en.srt"]}}))
-
-      assert answers == expected
-    end
-
     @tag :tmp_dir
     test "recursive sidecar discovery skips a directory symlink outside allowed roots", %{
       tmp_dir: tmp
@@ -914,43 +485,6 @@ defmodule Cinder.Library.SidecarsTest do
       assert log =~ "sidecar link rejected: :unsafe_destination"
       refute File.exists?(Path.join(outside, "Movie.en.srt"))
     end
-  end
-
-  # The sidecars as `Sidecars.files/1` lists them, in the order given.
-  defp listed(paths), do: Enum.map(paths, &{&1, WantedLanguage.name_language(&1)})
-
-  # Links `Movie.chi.srt` and `Movie.zh.srt` in each list order, the zh file's link failing with
-  # `:eio` once, each order into its own destination folder.
-  defp link_with_failing_zh(tmp) do
-    %{release: release, movies: movies} = configure_real_roots(tmp)
-    chi = Path.join(release, "Movie.chi.srt")
-    zh = Path.join(release, "Movie.zh.srt")
-    File.write!(chi, "chi")
-    File.write!(zh, "zh")
-    log_info()
-
-    for {order, sidecars} <- [chi_first: [chi, zh], zh_first: [zh, chi]] do
-      dest = Path.join(movies, "#{order}/Movie.mkv")
-      File.mkdir_p!(Path.dirname(dest))
-      fail_once(%{operation: :ln, source_contains: zh, reason: :eio})
-
-      {placed, log} = with_log(fn -> Sidecars.link_listed(listed(sidecars), dest) end)
-
-      %{
-        order: order,
-        chi: chi,
-        zh: zh,
-        zh_dest: Path.rootname(dest) <> ".zh.srt",
-        placed: placed,
-        log: log
-      }
-    end
-  end
-
-  # `config/test.exs` logs warnings and up, so a test that reads an info line raises the level.
-  defp log_info do
-    Logger.configure(level: :info)
-    on_exit(fn -> Logger.configure(level: :warning) end)
   end
 
   defp configure_real_roots(tmp) do

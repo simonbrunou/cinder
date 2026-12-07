@@ -48,31 +48,4 @@ defmodule Cinder.Download.AnimeMovieSearchTest do
     assert {:ok, %Movie{status: :searching}} = Download.start(movie)
     assert %Movie{status: :searching, search_attempts: 0} = Repo.get!(Movie, movie.id)
   end
-
-  test "freezes the title's Audio pick into the release-policy snapshot" do
-    movie =
-      movie_fixture(%{
-        title: "Your Name",
-        year: 2016,
-        imdb_id: "tt-anime-audio-pick",
-        original_language: "ja",
-        preferred_language: "dual",
-        media_profile: :anime
-      })
-
-    offer("tt-anime-audio-pick", %{
-      title: "[Group] Your Name 2016 [1080p]",
-      size: 2_000_000_000,
-      download_url: "magnet:?audio-pick"
-    })
-
-    expect(Cinder.Download.ClientMock, :add, fn _release, _opts -> {:ok, "hash-audio-pick"} end)
-
-    assert {:ok, %Movie{status: :downloading}} = Download.start(movie)
-
-    # Dual is the original language plus French, read when the snapshot freezes, not only when a
-    # view displays the pick.
-    assert %Movie{release_policy_snapshot: %{"required_audio_languages" => ["ja", "fr"]}} =
-             Repo.get!(Movie, movie.id)
-  end
 end

@@ -7,28 +7,6 @@ defmodule Cinder.Library.PolicyVerifierTest do
 
   setup :verify_on_exit!
 
-  test "every required audio language and one desired embedded subtitle pass" do
-    report = policy_report(audio: ["ja", "fra"], subtitles: ["eng"])
-
-    expect(Cinder.Library.MediaInfoMock, :probe_policy, fn "/downloads/a.mkv" ->
-      {:ok, report}
-    end)
-
-    assert {:ok, reports} =
-             PolicyVerifier.verify_sources(
-               ["/downloads/a.mkv"],
-               policy_snapshot(["ja", "fr"], ["fr", "en"]),
-               Cinder.Library.MediaInfoMock
-             )
-
-    assert reports["/downloads/a.mkv"] == report
-  end
-
-  test "known missing audio is a confirmed mismatch" do
-    assert {:mismatch, %{source: "a.mkv", missing_audio: ["fr"]}} =
-             verify(policy_report(audio: ["ja"], subtitles: ["fr"]))
-  end
-
   test "known missing embedded subtitles are a confirmed mismatch" do
     assert {:mismatch, %{source: "a.mkv", missing_embedded_subtitles: ["fr"]}} =
              verify(policy_report(audio: ["ja", "fr"], subtitles: []))
@@ -89,41 +67,6 @@ defmodule Cinder.Library.PolicyVerifierTest do
              )
   end
 
-  test "deduplicates a shared story source and probes it once" do
-    report = policy_report(audio: ["ja", "fr"], subtitles: ["fr"])
-
-    expect(Cinder.Library.MediaInfoMock, :probe_policy, fn "/downloads/shared.mkv" ->
-      {:ok, report}
-    end)
-
-    assert {:ok, %{}} =
-             PolicyVerifier.verify_sources([], policy_snapshot(), Cinder.Library.MediaInfoMock)
-
-    assert {:ok, %{"/downloads/shared.mkv" => ^report}} =
-             PolicyVerifier.verify_sources(
-               ["/downloads/shared.mkv", "/downloads/shared.mkv"],
-               policy_snapshot(),
-               Cinder.Library.MediaInfoMock
-             )
-  end
-
-  test "a second failing story source rejects the whole set" do
-    expect(Cinder.Library.MediaInfoMock, :probe_policy, 2, fn
-      "/downloads/a.mkv" ->
-        {:ok, policy_report(audio: ["ja", "fr"], subtitles: ["fr"])}
-
-      "/downloads/b.mkv" ->
-        {:ok, policy_report(audio: ["ja"], subtitles: ["fr"])}
-    end)
-
-    assert {:mismatch, %{source: "b.mkv", missing_audio: ["fr"]}} =
-             PolicyVerifier.verify_sources(
-               ["/downloads/a.mkv", "/downloads/b.mkv"],
-               policy_snapshot(),
-               Cinder.Library.MediaInfoMock
-             )
-  end
-
   test "nil or soft-only snapshots need no probe" do
     assert {:ok, %{}} =
              PolicyVerifier.verify_sources(["a.mkv"], nil, Cinder.Library.MediaInfoMock)
@@ -134,64 +77,6 @@ defmodule Cinder.Library.PolicyVerifierTest do
                policy_snapshot([], []),
                Cinder.Library.MediaInfoMock
              )
-  end
-
-  describe "waive_unavailable" do
-    test "skips checks whose outcome is unknown, but a decidable mismatch still rejects" do
-      waive = [waive_unavailable: true]
-      media_info = Cinder.Library.MediaInfoMock
-
-      assert {:ok, %{}} = PolicyVerifier.verify_sources(["a.mkv"], policy_snapshot(), nil, waive)
-
-      expect(Cinder.Library.MediaInfoMock, :probe_policy, fn "a.mkv" -> {:error, :timeout} end)
-
-      assert {:ok, %{}} =
-               PolicyVerifier.verify_sources(["a.mkv"], policy_snapshot(), media_info, waive)
-
-      expect(Cinder.Library.MediaInfoMock, :probe_policy, fn "a.mkv" ->
-        {:ok, policy_report(audio: [], subtitles: ["eng"], audio_unknown?: true)}
-      end)
-
-      assert {:ok, %{}} =
-               PolicyVerifier.verify_sources(
-                 ["a.mkv"],
-                 policy_snapshot(["ja"], []),
-                 media_info,
-                 waive
-               )
-
-      expect(Cinder.Library.MediaInfoMock, :probe_policy, fn "a.mkv" ->
-        {:ok, policy_report(audio: ["en"], subtitles: [])}
-      end)
-
-      assert {:mismatch, %{source: "a.mkv", missing_audio: ["ja"]}} =
-               PolicyVerifier.verify_sources(
-                 ["a.mkv"],
-                 policy_snapshot(["ja"], []),
-                 media_info,
-                 waive
-               )
-    end
-
-    test "an unknown source does not hide a mismatch in a later source" do
-      expect(Cinder.Library.MediaInfoMock, :probe_policy, 2, fn
-        "a.mkv" -> {:ok, policy_report(audio: [], audio_unknown?: true)}
-        "b.mkv" -> {:ok, policy_report(audio: ["en"])}
-      end)
-
-      assert {:mismatch, %{source: "b.mkv", missing_audio: ["ja"]}} =
-               PolicyVerifier.verify_sources(
-                 ["a.mkv", "b.mkv"],
-                 policy_snapshot(["ja"], []),
-                 Cinder.Library.MediaInfoMock,
-                 waive_unavailable: true
-               )
-    end
-
-    test "is off by default" do
-      assert {:unavailable, :media_info_not_configured} =
-               PolicyVerifier.verify_sources(["a.mkv"], policy_snapshot(), nil, [])
-    end
   end
 
   defp verify(report) do

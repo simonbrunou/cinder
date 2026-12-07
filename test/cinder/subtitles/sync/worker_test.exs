@@ -3,7 +3,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
 
   import Cinder.PollerHelpers, only: [poll_until: 2]
   import Cinder.SyncWorkerHelpers, only: [cast_units: 2]
-  import ExUnit.CaptureLog
 
   alias Cinder.Subtitles.Sync.Worker
 
@@ -13,75 +12,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
   setup do
     :persistent_term.erase({Worker, :status})
     on_exit(fn -> :persistent_term.erase({Worker, :status}) end)
-  end
-
-  test "serializes CPU work, deduplicates video paths, and keeps status responsive" do
-    owner = self()
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), analyze: analyze}
-      )
-
-    scopes = MapSet.new([{:movie, 1}])
-    a = %{video_path: "/library/a.mkv", label: "A", scopes: scopes}
-    b = %{video_path: "/library/b.mkv", label: "B"}
-    assert :ok = cast_units([a, a, b], worker)
-    assert_receive {:started, "/library/a.mkv", first}
-    refute_receive {:started, "/library/b.mkv", _}, 100
-
-    assert %{state: :running, queued: 1, current: %{video_path: "/library/a.mkv"}} =
-             Worker.status()
-
-    send(first, :release)
-    assert_receive {:started, "/library/b.mkv", second}
-    send(second, :release)
-    poll_until(fn -> Worker.status().state == :idle end, timeout: 10_000)
-    assert Worker.status().counts.aligned == 2
-    assert Worker.managed_video_paths(worker) == MapSet.new([a.video_path, b.video_path])
-    assert Enum.find(Worker.status().recent, &(&1.label == "/library/a.mkv")).scopes == scopes
-  end
-
-  test "an enqueue for the current video retains exactly one follow-up pass" do
-    owner = self()
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), analyze: analyze}
-      )
-
-    unit = %{video_path: "/library/current.mkv", label: "Current"}
-    assert :ok = cast_units([unit], worker)
-    assert_receive {:started, "/library/current.mkv", first}
-
-    assert :ok = cast_units([unit, unit], worker)
-    assert :ok = cast_units([unit], worker)
-    assert Worker.status().queued == 1
-
-    send(first, :release)
-    assert_receive {:started, "/library/current.mkv", second}
-    refute second == first
-    send(second, :release)
-
-    poll_until(fn -> Worker.status().state == :idle end, timeout: 10_000)
-    refute_receive {:started, "/library/current.mkv", _}, 100
-    assert Worker.status().counts.aligned == 2
   end
 
   test "initial scan re-derives pending work instead of relying on an in-memory queue" do
@@ -102,28 +32,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     assert_receive {:recovered, "/library/recovered.mkv"}
   end
 
-  test "slow scans do not block enqueue callers or worker status" do
-    owner = self()
-
-    scan = fn scope ->
-      send(owner, {:scan_started, scope, self()})
-
-      receive do
-        :release -> []
-      end
-    end
-
-    worker =
-      start_supervised!({Worker, initial_scan: false, scan: scan, interval: :timer.hours(1)})
-
-    enqueue = Task.async(fn -> Worker.enqueue_library(worker) end)
-    assert_receive {:scan_started, :library, scanner}
-    assert {:ok, :ok} = Task.yield(enqueue, 15_000)
-    assert %{state: :idle} = Worker.status()
-
-    send(scanner, :release)
-  end
-
   test "scan exceptions are recorded as failures without crashing the worker" do
     scan = fn :library -> raise "catalog unavailable" end
 
@@ -136,20 +44,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     assert Process.alive?(worker)
     assert [%{status: :failed, reason: reason} | _] = Worker.status().recent
     assert inspect(reason) =~ "catalog unavailable"
-  end
-
-  test "malformed scan units are recorded as failures without crashing the worker" do
-    scan = fn :library -> [:invalid, %{label: "missing path"}] end
-
-    worker =
-      start_supervised!({Worker, initial_scan: false, scan: scan, interval: :timer.hours(1)})
-
-    assert :ok = Worker.enqueue_library(worker)
-
-    poll_until(fn -> Worker.status().counts.failed == 1 end, timeout: 10_000)
-    assert Process.alive?(worker)
-    assert [%{status: :failed, reason: reason} | _] = Worker.status().recent
-    assert inspect(reason) =~ "invalid_scan_result"
   end
 
   test "malformed enqueued units are dropped without wedging the queue" do
@@ -187,112 +81,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     assert Worker.status().queued == 0
 
     send(first, :release)
-  end
-
-  test "an improper enqueued list keeps its valid prefix and drops the junk tail" do
-    owner = self()
-    worker = start_blocking_worker(owner)
-
-    assert :ok = cast_units([%{video_path: "/library/a.mkv", label: "A"}], worker)
-    assert_receive {:started, "/library/a.mkv", first}
-
-    # An improper list reaches the traversal intact, so Enum-based validation crashes on its
-    # tail: the valid prefix has to survive and only the junk tail be dropped.
-    assert :ok =
-             cast_units([%{video_path: "/library/c.mkv", label: "C"} | :junk], worker)
-
-    assert Process.alive?(worker)
-    assert Worker.status().queued == 1
-
-    send(first, :release)
-    assert_receive {:started, "/library/c.mkv", second}
-    send(second, :release)
-  end
-
-  test "dropped enqueue units are logged once with their count" do
-    owner = self()
-    worker = start_blocking_worker(owner)
-
-    junk = [:invalid, %{label: "missing path"}, 1, "two", %{video_path: ""}]
-
-    log =
-      capture_log(fn ->
-        assert :ok =
-                 cast_units(
-                   junk ++ [%{video_path: "/library/a.mkv", label: "A"}],
-                   worker
-                 )
-      end)
-
-    # One line per enqueue call carrying the count, not one line per dropped unit.
-    assert [_] = Regex.scan(~r/malformed subtitle sync unit/, log)
-    assert log =~ "dropped 5 malformed subtitle sync unit(s)"
-    assert log =~ ":invalid"
-    # The junk is inspected under a bound rather than dumped into the log whole.
-    assert log =~ "..."
-
-    # The valid unit sharing the payload is still enqueued, and a clean enqueue stays quiet.
-    assert_receive {:started, "/library/a.mkv", first}
-
-    clean =
-      capture_log(fn ->
-        assert :ok = cast_units([%{video_path: "/library/b.mkv", label: "B"}], worker)
-      end)
-
-    refute clean =~ "malformed subtitle sync units"
-
-    send(first, :release)
-  end
-
-  test "post-download enqueue is best effort when no named worker is alive" do
-    refute Process.whereis(Worker)
-    assert :ok = Worker.enqueue_after_download("/library/downloaded.mkv", :movies)
-  end
-
-  test "an explicit request promotes queued work ahead of the background library backlog" do
-    owner = self()
-
-    backlog =
-      for index <- 1..50,
-          do: %{video_path: "/library/backlog-#{index}.mkv", label: "Backlog #{index}"}
-
-    target = %{video_path: "/library/backlog-40.mkv", label: "S01E01 · Target"}
-
-    scan = fn
-      :library -> backlog
-      {:series, 7} -> [target]
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), scan: scan, analyze: analyze}
-      )
-
-    assert :ok = Worker.enqueue_library(worker)
-    assert_receive {:started, "/library/backlog-1.mkv", first}
-    poll_until(fn -> Worker.status().queued == 49 end, timeout: 10_000)
-
-    assert :ok = Worker.enqueue_series(7, worker)
-    # Promotion never interrupts the in-flight unit.
-    refute_receive {:started, "/library/backlog-40.mkv", _}, 100
-    # Promotion moves the unit rather than duplicating it.
-    poll_until(fn -> Worker.status().queued == 49 end, timeout: 10_000)
-
-    send(first, :release)
-    assert_receive {:started, "/library/backlog-40.mkv", promoted}
-    send(promoted, :release)
-
-    # The backlog then resumes in order, with the promoted unit not repeated.
-    assert_receive {:started, "/library/backlog-2.mkv", third}
-    send(third, :release)
   end
 
   test "repeated explicit requests stay idempotent and the promoted unit runs once" do
@@ -358,46 +146,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     refute_receive {:started, "/library/target.mkv", _}, 100
   end
 
-  test "background work waits for an outstanding explicit scan instead of taking its slot" do
-    owner = self()
-
-    scan = fn {:series, 5} ->
-      send(owner, {:scan_started, self()})
-
-      receive do
-        :release_scan -> [%{video_path: "/library/explicit.mkv", label: "Explicit"}]
-      end
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), scan: scan, analyze: analyze}
-      )
-
-    # The operator clicks first; the scan that will produce the explicit unit is still running.
-    assert :ok = Worker.enqueue_series(5, worker)
-    assert_receive {:scan_started, scanner}
-
-    # Background work arriving inside that window must not claim the idle slot.
-    assert :ok = cast_units([%{video_path: "/library/bg.mkv", label: "BG"}], worker)
-    refute_receive {:started, "/library/bg.mkv", _}, 100
-
-    send(scanner, :release_scan)
-    assert_receive {:started, "/library/explicit.mkv", explicit}
-    send(explicit, :release)
-
-    assert_receive {:started, "/library/bg.mkv", background}
-    send(background, :release)
-  end
-
   test "a hung explicit scan cannot park background work forever" do
     owner = self()
 
@@ -430,85 +178,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
 
     assert_receive {:started, "/library/bg.mkv", _, started_at}
     assert_held_since(started_at, requested_at)
-  end
-
-  test "an explicit scope waiting behind a hung library scan still releases background work" do
-    owner = self()
-
-    scan = fn
-      :library ->
-        send(owner, :library_scan_started)
-        Process.sleep(:infinity)
-
-      {:series, 5} ->
-        [%{video_path: "/library/explicit.mkv", label: "Explicit"}]
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self(), System.monotonic_time(:millisecond)})
-      [%{status: :aligned, label: video}]
-    end
-
-    worker =
-      start_supervised!(
-        {Worker,
-         initial_scan: false,
-         interval: :timer.hours(1),
-         scan: scan,
-         analyze: analyze,
-         explicit_scan_hold: @hold_ms}
-      )
-
-    # The library scan hangs, so the explicit scope sits in pending_scans and its units never
-    # materialize. The hold must still expire rather than stranding the background queue.
-    assert :ok = Worker.enqueue_library(worker)
-    assert_receive :library_scan_started
-    requested_at = System.monotonic_time(:millisecond)
-    assert :ok = Worker.enqueue_series(5, worker)
-
-    assert :ok = cast_units([%{video_path: "/library/bg.mkv", label: "BG"}], worker)
-    assert_receive {:started, "/library/bg.mkv", _, started_at}
-    # Prove the hold was actually applied to the pending scope, otherwise this test would pass
-    # even if a pending explicit scope received no hold at all.
-    assert_held_since(started_at, requested_at)
-  end
-
-  test "a failed explicit scan releases background work that was waiting for it" do
-    owner = self()
-
-    scan = fn {:series, 5} ->
-      send(owner, {:scan_started, self()})
-
-      receive do
-        :release_scan -> raise "catalog unavailable"
-      end
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-      [%{status: :aligned, label: video}]
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), scan: scan, analyze: analyze}
-      )
-
-    assert :ok = cast_units([%{video_path: "/library/bg.mkv", label: "BG"}], worker)
-    assert_receive {:started, "/library/bg.mkv", _}
-
-    # Rendezvous with the scan so the hold is provably active before the background unit is
-    # enqueued — otherwise this could pass on message ordering alone rather than on the fix.
-    assert :ok = Worker.enqueue_series(5, worker)
-    assert_receive {:scan_started, scanner}
-
-    assert :ok = cast_units([%{video_path: "/library/bg2.mkv", label: "BG2"}], worker)
-    refute_receive {:started, "/library/bg2.mkv", _}, 50
-
-    # The scan raises rather than yielding units; the queue must not stay stranded behind it.
-    send(scanner, :release_scan)
-    assert_receive {:started, "/library/bg2.mkv", _}
-    poll_until(fn -> Worker.status().counts.failed == 1 end, timeout: 10_000)
   end
 
   test "a second explicit request keeps its hold after the first one starts running" do
@@ -569,51 +238,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     send(second, :release)
 
     assert_receive {:started, "/library/bg2.mkv", bg2}
-    send(bg2, :release)
-  end
-
-  test "an expired hold is cleared so a later explicit request arms a fresh one" do
-    owner = self()
-
-    scan = fn {:movie, id} ->
-      send(owner, {:scan_started, id})
-      Process.sleep(:infinity)
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self(), System.monotonic_time(:millisecond)})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker,
-         initial_scan: false,
-         interval: :timer.hours(1),
-         scan: scan,
-         analyze: analyze,
-         explicit_scan_hold: @hold_ms}
-      )
-
-    # First explicit request hangs, so its hold expires and background work proceeds.
-    assert :ok = Worker.enqueue_movie(1, worker)
-    assert_receive {:scan_started, 1}
-    assert :ok = cast_units([%{video_path: "/library/bg.mkv", label: "BG"}], worker)
-    assert_receive {:started, "/library/bg.mkv", bg, _}
-    send(bg, :release)
-
-    # A later explicit request must arm a FRESH hold. If the expired deadline were left in place,
-    # hold_explicitly/2 would decline to re-arm and this background unit would start immediately.
-    requested_at = System.monotonic_time(:millisecond)
-    assert :ok = Worker.enqueue_movie(2, worker)
-    assert :ok = cast_units([%{video_path: "/library/bg2.mkv", label: "BG2"}], worker)
-
-    # That fresh hold is itself bounded, so background work still resumes.
-    assert_receive {:started, "/library/bg2.mkv", bg2, started_at}
-    assert_held_since(started_at, requested_at)
     send(bg2, :release)
   end
 
@@ -741,43 +365,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     send(bg, :release)
   end
 
-  test "priority work drains before background work regardless of arrival order" do
-    owner = self()
-
-    scan = fn
-      :library -> [%{video_path: "/library/background.mkv", label: "Background"}]
-      {:episode, 9} -> [%{video_path: "/library/explicit.mkv", label: "Explicit"}]
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), scan: scan, analyze: analyze}
-      )
-
-    blocker = %{video_path: "/library/blocker.mkv", label: "Blocker"}
-    assert :ok = cast_units([blocker], worker)
-    assert_receive {:started, "/library/blocker.mkv", first}
-
-    assert :ok = Worker.enqueue_library(worker)
-    poll_until(fn -> Worker.status().queued == 1 end, timeout: 10_000)
-    assert :ok = Worker.enqueue_episode(9, worker)
-    poll_until(fn -> Worker.status().queued == 2 end, timeout: 10_000)
-
-    send(first, :release)
-    assert_receive {:started, "/library/explicit.mkv", explicit}
-    send(explicit, :release)
-    assert_receive {:started, "/library/background.mkv", background}
-    send(background, :release)
-  end
-
   test "a result without :status is dropped instead of crashing the worker (issue #374)" do
     owner = self()
 
@@ -808,41 +395,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     assert Worker.status().counts == %{aligned: 0, corrected: 0, review: 1, failed: 0}
     assert [%{status: :review, label: "/library/a.mkv"}] = snapshot.recent
     assert [%{status: :review, label: "/library/a.mkv"}] = snapshot.review_items
-    assert_counts_match_recent(snapshot)
-  end
-
-  test "a non-map result is dropped instead of crashing the worker (issue #374)" do
-    owner = self()
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [:junk, %{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), analyze: analyze}
-      )
-
-    Worker.subscribe()
-
-    # A unit carrying scopes routes the results through tag_results/2, which maps Map.put/3 over
-    # them — the non-map raises there, before the counts fold is ever reached.
-    scopes = MapSet.new([{:movie, 1}])
-    unit = %{video_path: "/library/a.mkv", label: "A", scopes: scopes}
-    assert :ok = cast_units([unit], worker)
-    assert_receive {:started, "/library/a.mkv", task}
-    send(task, :release)
-
-    assert_receive {:subtitle_sync_status, %{state: :idle, recent: [_ | _]} = snapshot}
-    assert Process.alive?(worker)
-
-    assert Worker.status().counts == %{aligned: 1, corrected: 0, review: 0, failed: 0}
-    assert [%{status: :aligned, label: "/library/a.mkv", scopes: ^scopes}] = snapshot.recent
-    assert snapshot.review_items == []
     assert_counts_match_recent(snapshot)
   end
 

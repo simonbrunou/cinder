@@ -1,8 +1,7 @@
 defmodule Cinder.Test.ChildVM do
   @moduledoc """
   Starts `elixir -pa <ebin> -e <code>` in a folder through `sh`, for the tests that run a child
-  VM on this build's code (`Cinder.MutationFailuresTest`, `Cinder.LostTestsTest`,
-  `Cinder.TestPartitionsTest`).
+  VM on this build's code (`Cinder.LostTestsTest`, `Cinder.TestPartitionsTest`).
 
   `open/4` returns the port, for a test that asserts on each line as it comes and acts between
   lines. `sh` prints `exit <status>` once the child ended. `run/4` collects

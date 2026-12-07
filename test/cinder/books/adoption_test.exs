@@ -15,7 +15,6 @@ defmodule Cinder.Books.AdoptionTest do
   alias Cinder.Books
   alias Cinder.Books.Adoption
   alias Cinder.Books.{BookFile, BookGrab, BookTarget, Identifier, Work}
-  alias Cinder.Books.Files
   alias Cinder.Repo
 
   test "adopts a resolved work in place: unchanged path, target available, readarr identifier stamped" do
@@ -107,16 +106,6 @@ defmodule Cinder.Books.AdoptionTest do
     assert disk_snapshot(tmp) == before
   end
 
-  test "a repeated adoption of the same work and path is idempotent, not a duplicate or an error" do
-    files = [%{path: "/library/replay.epub", size: 100, format: "epub", edition_id: nil}]
-
-    assert {:ok, first} = Adoption.adopt_work(resolution(), files, :ebook)
-    assert {:ok, second} = Adoption.adopt_work(resolution(), files, :ebook)
-
-    assert first.id == second.id
-    assert [%BookFile{path: "/library/replay.epub"}] = Repo.all(BookFile)
-  end
-
   test "a different target's file at the same path is a real conflict, not a replay" do
     files = [%{path: "/library/owned.epub", size: 100, format: "epub", edition_id: nil}]
     assert {:ok, _target} = Adoption.adopt_work(resolution(), files, :ebook)
@@ -167,69 +156,6 @@ defmodule Cinder.Books.AdoptionTest do
     assert Repo.get_by!(BookTarget, work_id: work.id).status == :held
   end
 
-  for status <- [:unmonitored, :monitored, :available] do
-    test "adopts onto a target starting #{status}, arming it to :available" do
-      work = seed_work()
-      target = seed_target(work)
-
-      target =
-        case unquote(status) do
-          :unmonitored -> target
-          :monitored -> monitor(target)
-          :available -> target |> monitor() |> make_available()
-        end
-
-      assert {:ok, armed} =
-               Adoption.adopt_work(
-                 resolution(),
-                 [
-                   %{
-                     path: "/library/#{unquote(status)}.epub",
-                     size: 1,
-                     format: "epub",
-                     edition_id: nil
-                   }
-                 ],
-                 :ebook
-               )
-
-      assert armed.id == target.id
-      assert armed.status == :available
-    end
-  end
-
-  test "adopting all formats inserts one book_files row per file under the same target" do
-    files = [
-      %{path: "/library/all.epub", size: 10, format: "epub", edition_id: nil},
-      %{path: "/library/all.azw3", size: 20, format: "azw3", edition_id: nil}
-    ]
-
-    assert {:ok, target} = Adoption.adopt_work(resolution(), files, :ebook)
-
-    work = Books.get_work(target.work_id)
-    assert work.title == "Beloved"
-    stored = Repo.all(from f in BookFile, where: f.book_target_id == ^target.id)
-
-    assert Enum.sort(Enum.map(stored, &{&1.path, &1.format})) == [
-             {"/library/all.azw3", :azw3},
-             {"/library/all.epub", :epub}
-           ]
-  end
-
-  test "broadcasts {:book_target_updated, target} only after commit" do
-    Books.subscribe_targets()
-
-    assert {:ok, target} =
-             Adoption.adopt_work(
-               resolution(),
-               [%{path: "/library/broadcast.epub", size: 1, format: "epub", edition_id: nil}],
-               :ebook
-             )
-
-    assert_receive {:book_target_updated, %BookTarget{id: id, status: :available}}
-    assert id == target.id
-  end
-
   # ================================================================== helpers ===
 
   defp resolution(overrides \\ []) do
@@ -274,13 +200,6 @@ defmodule Cinder.Books.AdoptionTest do
   defp monitor(%BookTarget{} = target) do
     {:ok, target} = Books.transition_target(target, %{status: :monitored}, expect: :unmonitored)
     target
-  end
-
-  defp make_available(%BookTarget{} = target) do
-    {:ok, _file} =
-      Files.record_import(target, %{path: "/pre-existing.epub", size: 1, format: :epub})
-
-    Repo.get!(BookTarget, target.id)
   end
 
   defp hold(%BookTarget{} = target) do

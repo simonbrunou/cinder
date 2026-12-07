@@ -15,7 +15,6 @@ defmodule Cinder.MigrationRepoHelpers do
   returns once DBConnection reports the connection open. DBConnection sends that report from the
   step that then checks the connection into the pool, so the first statement queues only until
   that step ends, not for the whole open.
-  `test/code_health_test.exs` fences every test that defines its own `Ecto.Repo` onto it.
   """
 
   import ExUnit.Assertions, only: [flunk: 1]
@@ -29,10 +28,9 @@ defmodule Cinder.MigrationRepoHelpers do
   connection sees, such as its `PRAGMA foreign_keys` state. The wait lasts ExUnit's per-test
   timeout (`ExUnit.configuration()[:timeout]`) and fails the test with a message naming the
   repo when the connection has not opened by then.
-  `:connect_wait` overrides that bound for the helper's own test.
   """
   def start_repo!(repo, opts) do
-    {bound, opts} = Keyword.pop(opts, :connect_wait, ExUnit.configuration()[:timeout])
+    bound = ExUnit.configuration()[:timeout]
     tag = make_ref()
 
     start_supervised!(

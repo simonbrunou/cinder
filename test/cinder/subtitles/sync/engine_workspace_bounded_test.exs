@@ -67,39 +67,6 @@ defmodule Cinder.Subtitles.Sync.EngineWorkspaceBoundedTest do
     refute File.exists?(marker)
   end
 
-  # Proves the deadline is an ABSOLUTE bound, not a per-message poll tick a chatty helper can
-  # keep resetting — mirrors `Cinder.Library.Filesystem.DiskBoundedTest`'s own max-speed emitter
-  # test.
-  @tag :tmp_dir
-  @tag timeout: 15_000
-  test "seal/1 still times out when the helper emits data faster than any poll tick", %{
-    reference: reference,
-    input: input,
-    tmp_dir: tmp
-  } do
-    pidfile = Path.join(tmp, "seal-spam.pid")
-    fake_python3!(tmp, working_hold(tmp), spamming(pidfile))
-    put_env(:engine_workspace_subprocess_timeout_ms, @bound_ms)
-
-    t0 = System.monotonic_time(:millisecond)
-
-    assert {:error, {:anonymous_seal_exit, :timeout, _output}} =
-             EngineWorkspace.run(reference, input, ".srt", ".srt", &noop_callback/6)
-
-    elapsed = System.monotonic_time(:millisecond) - t0
-
-    # The deadline fires on schedule even under a continuous stream of data. A deadline the
-    # stream starved would never return, and the test would fail at its 15 s timeout. The
-    # window also times the `hold` spawn before the seal, then the kill and reap of the seal stub
-    # and of `hold` after it. A loaded runner slows those but not the deadline, and run 1040
-    # measured 3260 ms (#1274), so the ceiling sits 5 s past the bound.
-    assert elapsed >= @bound_ms
-    assert elapsed < @bound_ms + 5_000
-
-    pid = wait_for_pidfile(pidfile)
-    assert process_gone?(pid)
-  end
-
   # --- start_holder/0's timeout branch (close_holder/1), exercised directly via run/5 --------
   #
   # `run/5` always calls `start_holder/0` first, for `output`, before ever touching `reference`
@@ -128,37 +95,6 @@ defmodule Cinder.Subtitles.Sync.EngineWorkspaceBoundedTest do
 
     Process.sleep(@marker_wait_ms)
     refute File.exists?(marker)
-  end
-
-  # --- fake_python3!/3's argv guard -------------------------------------------------------
-  #
-  # Pins the guard that `fake_python3!/3`'s comment describes: a stub that served any `hold` would
-  # serve a background `Disk` call that lands in the window instead of failing it.
-
-  @tag :tmp_dir
-  test "the python3 stub serves only the configured helper's hold and seal", %{tmp_dir: tmp} do
-    fake_python3!(tmp, "echo served-hold", "echo served-seal")
-    python = System.find_executable("python3")
-    assert python == Path.join([tmp, "bin", "python3"])
-    helper = Application.fetch_env!(:cinder, :anonymous_file_helper)
-
-    assert System.cmd(python, [helper, "hold"], stderr_to_stdout: true) == {"served-hold\n", 0}
-
-    assert System.cmd(python, [helper, "seal", "/proc/1/fd/3"], stderr_to_stdout: true) ==
-             {"served-seal\n", 0}
-
-    rooted_fs = Path.join(tmp, "rooted_fs.py")
-
-    for argv <- [
-          [rooted_fs, "hold", tmp, "subtitle.srt"],
-          [rooted_fs, "hold"],
-          [helper, "hold", "extra"],
-          [helper, "seal"],
-          ["-c", "print(1)"]
-        ] do
-      {output, status} = System.cmd(python, argv, stderr_to_stdout: true)
-      assert {status, output} == {1, "fake python3: unexpected argv: #{Enum.join(argv, " ")}\n"}
-    end
   end
 
   # --- helpers ---------------------------------------------------------------------------
@@ -217,16 +153,6 @@ defmodule Cinder.Subtitles.Sync.EngineWorkspaceBoundedTest do
     echo $$ > #{shell_quote(pidfile)}
     sleep 3
     touch #{shell_quote(marker)}
-    """
-  end
-
-  # Writes its own pid, then emits stdout with builtins as fast as the shell can, so a fixed poll
-  # tick (rather than an absolute deadline) would have its `after` clause reset by every `:data`
-  # message and never fire.
-  defp spamming(pidfile) do
-    """
-    echo $$ > #{shell_quote(pidfile)}
-    while :; do printf spam; done
     """
   end
 

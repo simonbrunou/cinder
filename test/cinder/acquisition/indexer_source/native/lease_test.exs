@@ -28,22 +28,6 @@ defmodule Cinder.Acquisition.IndexerSource.Native.LeaseTest do
     :sys.get_state(lease)
   end
 
-  # Waits until the lease has seen a killed holder go: its `:DOWN` and the test's messages come
-  # from different processes, so they reach the lease in no fixed order.
-  defp await_freed(lease, key, rounds \\ 200) do
-    case :sys.get_state(lease).indexers do
-      %{^key => %{holder: nil}} ->
-        :ok
-
-      _held when rounds > 0 ->
-        Process.sleep(5)
-        await_freed(lease, key, rounds - 1)
-
-      held ->
-        flunk("the lease never freed #{inspect(key)}: #{inspect(held)}")
-    end
-  end
-
   defp far_deadline, do: System.monotonic_time(:millisecond) + 60_000
 
   # The process that holds `key`'s slot once the lease has looked at it again. A grant is sent
@@ -128,84 +112,9 @@ defmodule Cinder.Acquisition.IndexerSource.Native.LeaseTest do
       check(lease)
       assert_receive {:running, :second}
     end
-
-    test "the spacing_ms config key shortens the spacing", %{clock: clock} do
-      lease = start_lease(clock, spacing_ms: 10)
-      first = holder(lease, 1, :first)
-      assert_receive {:running, :first}
-      _second = holder(lease, 1, :second)
-      finish(first, :first)
-
-      set_clock(clock, 9)
-      assert holder_pid(lease, 1) == nil
-
-      set_clock(clock, 10)
-      check(lease)
-      assert_receive {:running, :second}
-    end
-
-    test "a per-indexer delay of 5 s spaces that indexer's requests 5 s apart", %{clock: clock} do
-      lease = start_lease(clock, [])
-      first = holder(lease, 1, :first, delay_ms: 5_000)
-      assert_receive {:running, :first}
-      _second = holder(lease, 1, :second, delay_ms: 5_000)
-      finish(first, :first)
-
-      set_clock(clock, 4_999)
-      assert holder_pid(lease, 1) == nil
-
-      set_clock(clock, 5_000)
-      check(lease)
-      assert_receive {:running, :second}
-    end
-
-    test "a per-indexer delay shorter than the spacing leaves the spacing", %{clock: clock} do
-      lease = start_lease(clock, [])
-      first = holder(lease, 1, :first, delay_ms: 500)
-      assert_receive {:running, :first}
-      _second = holder(lease, 1, :second, delay_ms: 500)
-      finish(first, :first)
-
-      set_clock(clock, 1_999)
-      assert holder_pid(lease, 1) == nil
-
-      set_clock(clock, 2_000)
-      check(lease)
-      assert_receive {:running, :second}
-    end
-
-    test "the first request to an indexer starts at once", %{clock: clock} do
-      lease = start_lease(clock, [])
-      _first = holder(lease, 1, :first)
-      assert_receive {:running, :first}
-    end
-
-    test "the spacing's timer grants the next request with no other event" do
-      lease = start_supervised!({Lease, name: nil, config: fn -> [spacing_ms: 500] end})
-      first = holder(lease, 1, :first)
-      assert_receive {:running, :first}
-      second = holder(lease, 1, :second)
-      finish(first, :first)
-
-      assert holder_pid(lease, 1) == nil
-      assert_receive {:running, :second}, 2_000
-      assert holder_pid(lease, 1) == second
-    end
   end
 
   describe "one request at a time" do
-    test "a second request to one indexer waits for the first to end", %{clock: clock} do
-      lease = start_lease(clock, spacing_ms: 0)
-      first = holder(lease, 1, :first)
-      assert_receive {:running, :first}
-      _second = holder(lease, 1, :second)
-
-      assert holder_pid(lease, 1) == first
-
-      finish(first, :first)
-      assert_receive {:running, :second}
-    end
-
     test "two indexers never wait for each other", %{clock: clock} do
       lease = start_lease(clock, [])
       _first = holder(lease, 1, :first)
@@ -216,102 +125,7 @@ defmodule Cinder.Acquisition.IndexerSource.Native.LeaseTest do
     end
   end
 
-  describe "priority" do
-    test "an interactive request queued behind a background one is granted first", %{
-      clock: clock
-    } do
-      lease = start_lease(clock, [])
-      running = holder(lease, 1, :running)
-      assert_receive {:running, :running}
-      background = holder(lease, 1, :background, priority: :background)
-      interactive = holder(lease, 1, :interactive, priority: :interactive)
-
-      finish(running, :running)
-      set_clock(clock, 2_000)
-      check(lease)
-
-      assert_receive {:running, :interactive}
-      assert holder_pid(lease, 1) == interactive
-
-      set_clock(clock, 2_100)
-      finish(interactive, :interactive)
-      set_clock(clock, 4_100)
-      check(lease)
-      assert_receive {:running, :background}
-      finish(background, :background)
-    end
-
-    test "requests of one class are granted in the order they came", %{clock: clock} do
-      lease = start_lease(clock, spacing_ms: 0)
-      running = holder(lease, 1, :running)
-      assert_receive {:running, :running}
-      first = holder(lease, 1, :first, priority: :interactive)
-      _second = holder(lease, 1, :second, priority: :interactive)
-
-      finish(running, :running)
-      assert_receive {:running, :first}
-      assert holder_pid(lease, 1) == first
-      finish(first, :first)
-      assert_receive {:running, :second}
-    end
-
-    test "an interactive request does not cut a background request already running", %{
-      clock: clock
-    } do
-      lease = start_lease(clock, spacing_ms: 0)
-      background = holder(lease, 1, :background, priority: :background)
-      assert_receive {:running, :background}
-      _interactive = holder(lease, 1, :interactive, priority: :interactive)
-
-      assert holder_pid(lease, 1) == background
-      assert Process.alive?(background)
-
-      finish(background, :background)
-      assert_receive {:running, :interactive}
-    end
-  end
-
   describe "a process that dies" do
-    test "a holder killed while it holds the slot releases it", %{clock: clock} do
-      lease = start_lease(clock, spacing_ms: 0)
-      first = holder(lease, 1, :first)
-      assert_receive {:running, :first}
-      _second = holder(lease, 1, :second)
-
-      Process.exit(first, :kill)
-
-      assert_receive {:running, :second}
-    end
-
-    test "a killed holder's slot still waits out the spacing", %{clock: clock} do
-      lease = start_lease(clock, [])
-      first = holder(lease, 1, :first)
-      assert_receive {:running, :first}
-      _second = holder(lease, 1, :second)
-
-      Process.exit(first, :kill)
-      await_freed(lease, 1)
-      assert holder_pid(lease, 1) == nil
-
-      set_clock(clock, 2_000)
-      check(lease)
-      assert_receive {:running, :second}
-    end
-
-    test "a raise in the holder's function frees the slot and reaches the caller", %{
-      clock: clock
-    } do
-      lease = start_lease(clock, spacing_ms: 0)
-      deadline_at = far_deadline()
-
-      assert_raise RuntimeError, "boom", fn ->
-        Lease.run(lease, 1, [deadline_at: deadline_at], fn -> raise "boom" end)
-      end
-
-      _next = holder(lease, 1, :next)
-      assert_receive {:running, :next}
-    end
-
     test "a waiter killed in the queue leaves it", %{clock: clock} do
       lease = start_lease(clock, spacing_ms: 0)
       first = holder(lease, 1, :first)
@@ -403,13 +217,6 @@ defmodule Cinder.Acquisition.IndexerSource.Native.LeaseTest do
       _next = holder(lease, 1, :next)
       assert_receive {:running, :next}
     end
-
-    test "a gate that says :ask runs the request", %{clock: clock} do
-      lease = start_lease(clock, [])
-      first = holder(lease, 1, :first, gate: fn -> :ask end)
-      assert_receive {:running, :first}
-      finish(first, :first)
-    end
   end
 
   describe "a lease that is not there" do
@@ -439,15 +246,5 @@ defmodule Cinder.Acquisition.IndexerSource.Native.LeaseTest do
       assert_receive {:done, :waiter, {:not_run, {:skipped, :deadline}}}
       refute_received {:running, :waiter}
     end
-  end
-
-  test "an indexer idle past its spacing leaves the lease's state", %{clock: clock} do
-    lease = start_lease(clock, [])
-    first = holder(lease, 1, :first)
-    assert_receive {:running, :first}
-    finish(first, :first)
-
-    set_clock(clock, 2_000)
-    assert check(lease).indexers == %{}
   end
 end

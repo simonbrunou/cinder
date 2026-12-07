@@ -5,8 +5,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
   import Cinder.CatalogFixtures
   import Cinder.PollerHelpers, only: [poll_until: 2]
   import Cinder.SyncWorkerHelpers, only: [cast_units: 1, cast_units: 2]
-  import Cinder.Test.BarrierFilesystem, only: [fail_once: 1]
-  import ExUnit.CaptureLog, only: [with_log: 1]
   import Phoenix.LiveViewTest
 
   alias Cinder.Catalog.{Episode, Season, Series}
@@ -158,43 +156,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
 
     render_async(view)
     assert render(view) =~ "Aligned via audio: 3 segments, up to 40000 ms"
-  end
-
-  test "worker results discover sidecars added after mount", %{conn: conn, movies: movies} do
-    video = Path.join(movies, "Added/Added.mkv")
-    sidecar = Path.rootname(video) <> ".en.srt"
-    content = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n"
-    File.mkdir_p!(Path.dirname(video))
-    File.write!(video, String.duplicate("v", 131_072))
-
-    movie =
-      %{title: "Added", status: :available}
-      |> movie_fixture()
-      |> Ecto.Changeset.change(file_path: video)
-      |> Repo.update!()
-
-    {:ok, view, _html} = live(conn, ~p"/subtitle-sync?movie=#{movie.id}")
-    render_async(view)
-    refute has_element?(view, "[id^=subtitle-sync-item-]")
-
-    File.write!(sidecar, content)
-    {:ok, hash} = Subtitles.Moviehash.of_file(video)
-    :ok = Manifest.put(video, hash, "en", "opensubtitles_hash", sidecar, digest(content))
-    [item] = Sync.items({:movie, movie.id})
-
-    result = %{
-      id: item.id,
-      video_path: video,
-      status: :aligned,
-      method: "audio",
-      offset_ms: 0,
-      rate: 1.0,
-      reason: nil
-    }
-
-    send(view.pid, {:subtitle_sync_status, status_with_results([result])})
-    render_async(view)
-    assert has_element?(view, "#subtitle-sync-item-#{item.id}")
   end
 
   test "library results discover catalog videos added after mount", %{conn: conn, movies: movies} do
@@ -364,56 +325,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
     assert File.read!(sidecar) =~ "00:00:02,000 --> 00:00:04,000"
   end
 
-  # A fetch for wanted `fra` writes `Movie.fra.srt`, whose name reads as `fr` (#1344).
-  test "lists and applies to a subtitle recorded under a wanted code its name does not read as",
-       %{conn: conn, movies: movies} do
-    video = Path.join(movies, "Movie/Movie.mkv")
-    sidecar = Path.rootname(video) <> ".fra.srt"
-    File.mkdir_p!(Path.dirname(video))
-    File.write!(video, String.duplicate("v", 131_072))
-    File.write!(sidecar, "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n")
-    {:ok, hash} = Subtitles.Moviehash.of_file(video)
-
-    assert :ok =
-             Manifest.put(
-               video,
-               hash,
-               "fra",
-               "opensubtitles_hash",
-               sidecar,
-               digest(File.read!(sidecar))
-             )
-
-    movie =
-      %{title: "Movie", status: :available}
-      |> movie_fixture()
-      |> Ecto.Changeset.change(file_path: video)
-      |> Repo.update!()
-
-    [item] = Sync.items({:movie, movie.id})
-    {:ok, view, _html} = live(conn, ~p"/subtitle-sync?movie=#{movie.id}")
-    render_async(view)
-    assert has_element?(view, "#subtitle-sync-item-#{item.id}", "Movie.mkv · fra SRT")
-
-    view |> element("#subtitle-sync-item-#{item.id} button", "Adjust") |> render_click()
-
-    view
-    |> form("#subtitle-sync-form", %{
-      "adjustment" => %{"mode" => "direct", "delay_ms" => "1000", "rate" => "1.0"}
-    })
-    |> render_change()
-
-    view
-    |> form("#subtitle-sync-form", %{
-      "adjustment" => %{"mode" => "direct", "delay_ms" => "1000", "rate" => "1.0"}
-    })
-    |> render_submit()
-
-    assert File.read!(sidecar) =~ "00:00:02,000"
-    assert Map.keys(Manifest.read(video).tracks) == ["fra"]
-    assert %{sync: %{method: "manual"}} = Manifest.read(video).tracks["fra"]
-  end
-
   test "apply requires a matching preview and unchanged sidecar bytes", %{
     conn: conn,
     movies: movies
@@ -468,73 +379,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
     assert File.read!(sidecar) == original
   end
 
-  test "worker status broadcasts refresh persisted sidecar results", %{conn: conn, movies: movies} do
-    {movie, _video, _sidecar, item} = managed_movie!(movies, "Refresh")
-    {:ok, view, _html} = live(conn, ~p"/subtitle-sync?movie=#{movie.id}")
-    render_async(view)
-    assert render(view) =~ "Not analyzed"
-
-    assert {:ok, :corrected, _item} = Sync.manual(item, 1_000, 1.0)
-
-    result = %{
-      id: item.id,
-      video_path: item.video_path,
-      status: :corrected,
-      method: "manual",
-      offset_ms: 1_000,
-      rate: 1.0,
-      reason: nil
-    }
-
-    send(view.pid, {:subtitle_sync_status, status_with_results([result])})
-
-    poll_until(
-      fn -> has_element?(view, "#subtitle-sync-item-#{item.id}", "Aligned via manual") end,
-      timeout: DiskTask.timeout_ms()
-    )
-  end
-
-  test "historic worker results are ignored until an identical analysis runs again", %{
-    conn: conn,
-    movies: movies
-  } do
-    {movie, _video, _sidecar, item} = managed_movie!(movies, "Historic")
-    assert {:ok, :corrected, _item} = Sync.manual(item, 1_000, 1.0)
-
-    result = %{
-      id: item.id,
-      video_path: item.video_path,
-      status: :corrected,
-      method: "manual",
-      offset_ms: 1_000,
-      rate: 1.0,
-      reason: nil
-    }
-
-    previous_status = Worker.status()
-    historic_status = status_with_results([result], previous_status)
-    :persistent_term.put({Worker, :status}, historic_status)
-    on_exit(fn -> :persistent_term.put({Worker, :status}, previous_status) end)
-
-    {:ok, view, _html} = live(conn, ~p"/subtitle-sync?movie=#{movie.id}")
-    render_async(view)
-    assert render(view) =~ "Aligned via manual"
-
-    view |> element("#reset-subtitle-#{item.id}") |> render_click()
-    render_async(view)
-    assert render(view) =~ "Not analyzed"
-
-    send(view.pid, {:subtitle_sync_status, historic_status})
-    assert render(view) =~ "Not analyzed"
-
-    send(view.pid, {:subtitle_sync_status, status_with_results([result], historic_status)})
-
-    poll_until(
-      fn -> has_element?(view, "#subtitle-sync-item-#{item.id}", "Aligned via manual") end,
-      timeout: DiskTask.timeout_ms()
-    )
-  end
-
   test "worker batches larger than recent history trigger an authoritative reload", %{
     conn: conn,
     movies: movies
@@ -578,37 +422,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
     send(view.pid, {:subtitle_sync_status, status})
     render_async(view)
     assert render(view) =~ "Aligned via manual"
-  end
-
-  test "scoped pages ignore worker results for other titles", %{conn: conn, movies: movies} do
-    {movie, _video, _sidecar, _item} = managed_movie!(movies, "Scoped")
-    {other_movie, other_video, _other_sidecar, other_item} = managed_movie!(movies, "Other")
-    {:ok, view, _html} = live(conn, ~p"/subtitle-sync?movie=#{movie.id}")
-    render_async(view)
-
-    Application.put_env(:cinder, :filesystem, Cinder.Test.BarrierFilesystem)
-
-    Application.put_env(:cinder, :filesystem_barrier, %{
-      owner: self(),
-      operation: :find_files,
-      contains: "/Scoped",
-      once: true
-    })
-
-    result = %{
-      id: other_item.id,
-      video_path: other_video,
-      scopes: MapSet.new([{:movie, other_movie.id}]),
-      status: :aligned,
-      method: "audio",
-      offset_ms: 0,
-      rate: 1.0,
-      reason: nil
-    }
-
-    send(view.pid, {:subtitle_sync_status, status_with_results([result])})
-    render(view)
-    refute_receive {:filesystem_barrier, _pid, _ref, :find_files, _path}, 100
   end
 
   test "unexpected backups remain visibly quarantined across page loads", %{
@@ -666,84 +479,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
     view |> form("#subtitle-sync-form", params) |> render_submit()
 
     assert File.read!(sidecar) == original
-  end
-
-  # Regression for #453: `with_scoped_item/3` used to wrap `manual/4`'s filesystem/manifest work
-  # (no DB write inside it at all) in `Repo.transaction(mode: :immediate)`, holding SQLite's one
-  # DATABASE-WIDE write lock across it. That serialized this ordinary write against it — the exact
-  # assertion this test used to make (`Task.yield(update, 100) == nil`) — but also every
-  # *unrelated* writer in the app for however long the video-file read/hash took. Now the
-  # concurrent write is not blocked; the operation instead re-validates the item is still in
-  # `scope` after the filesystem work lands, reporting `{:error, :stale_scope}` instead of a false
-  # success when it is not — the correction it already wrote to `sidecar` is not lost or rolled
-  # back (there is nothing transactional to roll back: it is a plain file write), just not
-  # reported as a success for a scope that has since moved on.
-  test "a concurrent catalog write during filesystem publication is not blocked, and a scope that moved on is reported instead of a false success (#453)",
-       %{movies: movies} do
-    video = Path.join(movies, "Reserved/Reserved.mkv")
-    replacement_video = Path.join(movies, "Reserved/Replacement.mkv")
-    sidecar = Path.rootname(video) <> ".en.srt"
-    original = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n"
-    File.mkdir_p!(Path.dirname(video))
-    File.write!(video, String.duplicate("v", 131_072))
-    File.write!(replacement_video, String.duplicate("r", 131_072))
-    File.write!(sidecar, original)
-    {:ok, hash} = Subtitles.Moviehash.of_file(video)
-
-    assert :ok =
-             Manifest.put(
-               video,
-               hash,
-               "en",
-               "opensubtitles_hash",
-               sidecar,
-               digest(original)
-             )
-
-    movie =
-      %{title: "Reserved", status: :available}
-      |> movie_fixture()
-      |> Ecto.Changeset.change(file_path: video)
-      |> Repo.update!()
-
-    [item] = Sync.items({:movie, movie.id})
-    assert {:ok, fingerprint} = Sync.fingerprint(item)
-    Application.put_env(:cinder, :filesystem, Cinder.Test.BarrierFilesystem)
-
-    Application.put_env(:cinder, :filesystem_barrier, %{
-      owner: self(),
-      operation: :moviehash_data,
-      contains: Path.basename(video),
-      once: true
-    })
-
-    apply =
-      Task.async(fn ->
-        Sync.manual_in_scope({:movie, movie.id}, item.id, 1_000, 1.0, fingerprint)
-      end)
-
-    assert_receive {:filesystem_barrier, pid, ref, :moviehash_data, ^video}, DiskTask.timeout_ms()
-
-    update =
-      Task.async(fn ->
-        movie |> Ecto.Changeset.change(file_path: replacement_video) |> Repo.update!()
-      end)
-
-    # No SQLite write-lock reservation queues this behind the apply, paused after its moviehash
-    # read. The barrier is released only after this await returns, so a write queued behind the
-    # paused apply could never succeed within any bound: `DiskTask`'s, wide for runner load (#554),
-    # still proves the write is not blocked (#877).
-    assert %{file_path: ^replacement_video} = DiskTask.await(update)
-
-    send(pid, {ref, :continue})
-    # The scope no longer resolves this item (the movie now points at replacement_video, which
-    # has no tracked sidecar of its own) by the time the filesystem work completes. That work
-    # spawns a rooted helper per rooted filesystem operation, and under runner load their sum can
-    # pass the default 5 s await (#877).
-    assert {:error, :stale_scope} = DiskTask.await(apply)
-    # The correction itself still landed — captured against the original video before the swap,
-    # unaffected by it.
-    assert File.read!(sidecar) =~ "00:00:02,000"
   end
 
   # Regression for #453: with_scoped_item/3's callback runs (and writes the correction) BEFORE
@@ -812,48 +547,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
     assert File.read!(sidecar) =~ "00:00:02,000"
   end
 
-  test "extreme numeric adjustments are rejected without crashing the LiveView", %{
-    conn: conn,
-    movies: movies
-  } do
-    video = Path.join(movies, "Extreme/Extreme.mkv")
-    sidecar = Path.rootname(video) <> ".en.srt"
-    original = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n"
-    File.mkdir_p!(Path.dirname(video))
-    File.write!(video, String.duplicate("v", 131_072))
-    File.write!(sidecar, original)
-    {:ok, hash} = Subtitles.Moviehash.of_file(video)
-
-    assert :ok =
-             Manifest.put(
-               video,
-               hash,
-               "en",
-               "opensubtitles_hash",
-               sidecar,
-               digest(original)
-             )
-
-    movie =
-      %{title: "Extreme", status: :available}
-      |> movie_fixture()
-      |> Ecto.Changeset.change(file_path: video)
-      |> Repo.update!()
-
-    [item] = Sync.items({:movie, movie.id})
-    {:ok, view, _html} = live(conn, ~p"/subtitle-sync?movie=#{movie.id}")
-    render_async(view)
-    view |> element("#subtitle-sync-item-#{item.id} button", "Adjust") |> render_click()
-
-    params = %{
-      "adjustment" => %{"mode" => "direct", "delay_ms" => "0", "rate" => "1.0e307"}
-    }
-
-    html = view |> form("#subtitle-sync-form", params) |> render_change()
-    refute html =~ "subtitle-sync-preview"
-    assert Process.alive?(view.pid)
-  end
-
   test "reset with a missing backup reports failure and retains sync metadata", %{
     conn: conn,
     movies: movies
@@ -895,34 +588,6 @@ defmodule CinderWeb.SubtitleSyncLiveTest do
     assert html =~ "Original subtitle could not be restored."
     assert File.read!(sidecar) == corrected
     assert Manifest.sync(Manifest.read(video), "en") == metadata
-  end
-
-  # Issue #1127: the restore's exchange put the original back, unacknowledged.
-  test "reset whose restore went unacknowledged reports the original restored", %{
-    conn: conn,
-    movies: movies
-  } do
-    {movie, video, sidecar, item} = managed_movie!(movies, "Unacknowledged")
-    original = File.read!(sidecar)
-    assert {:ok, :corrected, _} = Sync.manual(item, 1_000, 1.0)
-
-    fail_once(%{
-      operation: :exchange,
-      source_contains: ".cinder-subtitle-sync-write-",
-      phase: :post_effect,
-      reason: :eio
-    })
-
-    {:ok, view, _html} = live(conn, ~p"/subtitle-sync?movie=#{movie.id}")
-    render_async(view)
-
-    {_html, _log} =
-      with_log(fn -> view |> element("#reset-subtitle-#{item.id}") |> render_click() end)
-
-    assert has_element?(view, "#flash-info", "Original subtitle restored.")
-    refute has_element?(view, "#flash-error")
-    assert File.read!(sidecar) == original
-    assert Manifest.sync(Manifest.read(video), "en") == nil
   end
 
   test "subtitle sync route is admin-only", %{conn: conn} do

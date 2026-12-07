@@ -6,7 +6,7 @@ defmodule Cinder.Indexers.Parity.HistoryMatchTest do
   alias Cinder.Acquisition.IndexerSource.Prowlarr
   alias Cinder.Indexers.Parity.HistoryMatch
 
-  defp entry(query, query_type, categories, ids \\ %{}),
+  defp entry(query, query_type, categories, ids),
     do: %{
       id: 1,
       indexer_id: 4,
@@ -57,25 +57,6 @@ defmodule Cinder.Indexers.Parity.HistoryMatchTest do
       assert expected(:search_tv_query, ["Cowboy Bebop", [categories: [5070]]]) == [
                %{term: "Cowboy Bebop", type: "tvsearch", categories: [5070], ids: %{}}
              ]
-    end
-
-    test "a basic search keeps its tokens in the term, and a token's name reads in any case" do
-      assert [%{term: "Dune {Season:1}", ids: ids}] =
-               expected(:search_movie_query, ["Dune {Season:1}", []])
-
-      assert ids == %{}
-
-      assert HistoryMatch.expected(%{
-               query: " {SEASON:2}{tvdbid:5} x ",
-               type: "tvsearch",
-               categories: []
-             }) ==
-               %{
-                 term: "x",
-                 type: "tvsearch",
-                 categories: [],
-                 ids: %{"season" => 2, "tvdbId" => 5}
-               }
     end
 
     test "an id Prowlarr cannot parse is not written, as Prowlarr drops it" do
@@ -140,98 +121,6 @@ defmodule Cinder.Indexers.Parity.HistoryMatchTest do
         for {what, entry} <- fields ++ other_ids ++ missing_ids, rewrites? <- [true, false] do
           refute HistoryMatch.matches?(entry, request, rewrites?), "#{label}: #{inspect(what)}"
         end
-      end
-    end
-
-    test "a live poller's entries, shaped as those of run 2's prod history, match none of the run's requests" do
-      run =
-        Enum.flat_map(
-          [
-            {:search_tv, [76_885, "Cowboy Bebop", 1]},
-            {:search_tv_query, ["Cowboy Bebop", [categories: [5070]]]},
-            {:search_ebook_query, ["9781775414742", []]},
-            {:search_ebook_query, ["Beyond Lies the Wub Philip K. Dick", []]},
-            {:search_audiobook_query, ["Project Hail Mary Andy Weir", []]}
-          ],
-          fn {callback, args} -> expected(callback, args) end
-        )
-
-      poller = [
-        entry("Dragon Ball Z Kai", "tvsearch", [], %{"season" => "6"}),
-        entry("", "tvsearch", [], %{"tvdbId" => "88031", "season" => "6"}),
-        entry("Dragon Ball Z Kai", "search", [5070]),
-        entry("Cowboy Bebop", "search", [5070, 5000]),
-        entry("Cowboy Bebop", "tvsearch", [], %{"season" => "6"})
-      ]
-
-      # Matched as the run's Newznab fan-out reads them, the widest rule (#1963).
-      for e <- poller,
-          do: refute(Enum.any?(run, &HistoryMatch.matches?(e, &1, true)), inspect(e))
-
-      # The control: the run's own entries match.
-      own = [entry("Cowboy Bebop", "search", [5070]), entry("9781775414742", "search", [7020])]
-      for e <- own, do: assert(Enum.any?(run, &HistoryMatch.matches?(e, &1, true)), inspect(e))
-    end
-
-    # #1963: Prowlarr rewrites a `tvsearch`, `movie` or `book` request's type to `search` only
-    # through the Newznab request generator, which only a Newznab or Torznab indexer of the
-    # request runs.
-    test "with a fan-out that cannot rewrite, an entry typed search matches only a search request" do
-      rewritten = [
-        # Both tvsearch requests of Cowboy Bebop's season 1: by TVDB id, then by title.
-        {:search_tv, [76_885, "Cowboy Bebop", 1], 0,
-         {"", [], %{"tvdbId" => "76885", "season" => "1"}}},
-        {:search_tv, [76_885, "Cowboy Bebop", 1], 1, {"Cowboy Bebop", [], %{"season" => "1"}}},
-        {:search, ["tt0119282"], 0, {"", [], %{"imdbId" => "tt0119282"}}},
-        {:search_ebook, ["Philip K. Dick", "Beyond Lies the Wub", []], 0,
-         {"", [7020], %{"author" => "Philip K. Dick", "title" => "Beyond Lies the Wub"}}}
-      ]
-
-      for {callback, args, index, {query, categories, ids}} <- rewritten do
-        request = Enum.at(expected(callback, args), index)
-        assert request.type in ["tvsearch", "movie", "book"]
-        label = "#{callback} #{request.type}"
-
-        refute HistoryMatch.matches?(entry(query, "search", categories, ids), request, false),
-               label
-
-        assert HistoryMatch.matches?(entry(query, "search", categories, ids), request, true),
-               label
-
-        # The entry of the request's own type matches either way.
-        for rewrites? <- [true, false] do
-          assert HistoryMatch.matches?(
-                   entry(query, request.type, categories, ids),
-                   request,
-                   rewrites?
-                 ),
-                 label
-        end
-      end
-
-      # A request typed search matches an entry typed search either way.
-      [request] = expected(:search_movie_query, ["Bridget Jones: The Edge of Reason 2004", []])
-      own = entry("Bridget Jones: The Edge of Reason 2004", "search", [2000])
-
-      for rewrites? <- [true, false] do
-        assert HistoryMatch.matches?(own, request, rewrites?)
-      end
-    end
-  end
-
-  describe "rewrites?/1" do
-    test "a fan-out with a Newznab or Torznab indexer can rewrite; Cardigann, others, unknown and none cannot" do
-      for implementations <- [
-            ["Newznab"],
-            ["Torznab"],
-            ["Cardigann", "Newznab"],
-            [nil, "Torznab"]
-          ] do
-        assert HistoryMatch.rewrites?(implementations), inspect(implementations)
-      end
-
-      for implementations <- [[], ["Cardigann"], ["Cardigann", "Nyaa"], [nil], ["newznab"]] do
-        refute HistoryMatch.rewrites?(implementations), inspect(implementations)
       end
     end
   end

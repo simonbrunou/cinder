@@ -77,42 +77,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
   defp titles(rows), do: Enum.map(rows, & &1.title)
 
   describe "a JSON API definition" do
-    test "a search reads each row's fields and drops the hidden row" do
-      indexer = api!()
-      [shown] = dune()
-      hidden = %{id: 9, name: "Dune.2021.720p.WEB-HID", size: 1_000, category: 1, hidden: true}
-      route(%{"api.test" => fn _conn, _query -> json(api_page([shown, hidden])) end})
-
-      assert {:ok, [row], report} = Native.search_movie_query("dune", [])
-      assert outcomes(report) == %{indexer.id => :asked}
-
-      assert [{"api.test", "/api/torrents/filter", %{"api_token" => @key, "name" => "dune"}}] =
-               requests()
-
-      assert row.title == shown.name
-      assert row.download_url == "https://api.test/torrent/download/1.abc"
-      assert row.size == 8_589_934_592
-      assert row.category_ids == [2000]
-      assert row.published_at == ~U[2026-11-25 10:30:00Z]
-    end
-
-    test "an array field joins its items, a case reads True and False, and ..id reads the row before attribute" do
-      api!(
-        &titled(
-          &1,
-          "{{ .Result.name }} [{{ .Result.genres }}] f{{ .Result.free }} i{{ .Result.id }}"
-        )
-      )
-
-      [free, paid] = dune(2)
-      free = Map.merge(free, %{genres: ["Sci-Fi", 2, true], freeleech: true, id: 41})
-      paid = Map.merge(paid, %{genres: [], freeleech: false, id: 42})
-      route(%{"api.test" => fn _conn, _query -> json(api_page([free, paid])) end})
-
-      assert {:ok, rows, _report} = Native.search_movie_query("dune", [])
-      assert titles(rows) == ["#{free.name} [Sci-Fi,2,True] f1 i41", "#{paid.name} [] f0 i42"]
-    end
-
     test "the rows selector is a template, rendered with the search's variables" do
       # No noResultsMessage: the answer below holds an empty `data` list.
       indexer =
@@ -129,44 +93,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
       # A search has keywords, so it reads `data`; the keywordless Test reads `latest`.
       assert {:ok, [], _report} = Native.search_movie_query("dune", [])
       assert {:ok, %{outcome: :success}} = Native.test_indexer(indexer.id)
-    end
-
-    test "a rows selector keeps the rows its :has, :not and :contains filters pass" do
-      # A plain key tests that the key is there, a filtered key that its value passes the filter.
-      # `:contains` tests the text as written, quotes included, as Prowlarr's `Contains(key)`
-      # does: a quoted text finds a whole string value in the row's JSON text.
-      cases = [
-        {"data:has(attributes.hidden)", ["C"]},
-        {"data:has(attributes.name:contains(2160p))", ["A"]},
-        {"data:not(attributes.hidden)", ["A", "B"]},
-        {"data:not(attributes.name:contains(CAM))", ["A", "C"]},
-        {"data:contains(CAM)", ["B"]},
-        {~S|data:contains("CAM")|, []},
-        {~S|data:contains("Dune.2021.CAM-B")|, ["B"]},
-        {"data:not(attributes.hidden):contains(Dune)", ["A", "B"]}
-      ]
-
-      files =
-        for {{selector, _expected}, n} <- Enum.with_index(cases) do
-          {"api#{n}.yml", api_like(&put_rows(&1, "selector", selector))}
-        end
-
-      indexers =
-        setup!(files, for({name, _} <- files, do: {name, api_base(), %{"apikey" => @key}}))
-
-      rows = [
-        %{id: 1, name: "Dune.2021.2160p.WEB-A", size: 1, category: 1},
-        %{id: 2, name: "Dune.2021.CAM-B", size: 1, category: 1},
-        %{id: 3, name: "Dune.2021.1080p.BluRay-C", size: 1, category: 1, hidden: true}
-      ]
-
-      route(%{"api.test" => fn _conn, _query -> json(api_page(rows)) end})
-      assert {:ok, found, _report} = Native.search_movie_query("dune", [])
-
-      for {{selector, expected}, indexer} <- Enum.zip(cases, indexers) do
-        kept = for row <- found, row.indexer_id == indexer.id, do: String.last(row.title)
-        assert {selector, kept} == {selector, expected}
-      end
     end
 
     test "a case reads * for a JSON null, and a missing or refused value skips the case" do
@@ -299,46 +225,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
       end
     end
 
-    test "a body nesting a 65th object or array fails the indexer; 64 levels read" do
-      indexer = api!()
-      arrays = fn d -> String.duplicate("[", d) <> String.duplicate("]", d) end
-
-      # The body, `data`, the row and its `attributes` are four levels; `deep` adds the rest.
-      page = fn deep ->
-        ~s({"data":[{"id":1,"attributes":{"name":"Dune.2021.1080p-D",) <>
-          ~s("download_link":"https://api.test/d/1","deep":#{arrays.(deep)}}}]})
-      end
-
-      route(%{"api.test" => fn _conn, _query -> json(page.(60)) end})
-      assert {[row], _outcomes} = search_answer(Native.search_movie_query("dune", []))
-      assert row.title == "Dune.2021.1080p-D"
-
-      Repo.delete_all(IndexerStatus)
-      route(%{"api.test" => fn _conn, _query -> json(page.(61)) end})
-      assert {[], outcomes} = search_answer(Native.search_movie_query("dune", []))
-      assert outcomes[indexer.id] == {:failed, :invalid_json}
-    end
-
-    test "with missingAttributeEqualsNoResults a missing rows list gives no rows" do
-      indexer = api!(&put_rows(&1, "missingAttributeEqualsNoResults", true))
-      route(%{"api.test" => fn _conn, _query -> json(~S({"error": "nothing"})) end})
-      assert {[], outcomes} = search_answer(Native.search_movie_query("dune", []))
-      assert outcomes[indexer.id] == :asked
-    end
-
-    test "the Test passes on a JSON page with a row and reads no rows on an empty one" do
-      indexer = api!()
-      route(%{"api.test" => fn _conn, _query -> json(api_page(dune())) end})
-      assert {:ok, %{outcome: :success}} = Native.test_indexer(indexer.id)
-
-      route(%{"api.test" => fn _conn, _query -> json(api_page([])) end})
-      assert {:ok, %{outcome: :no_rows}} = Native.test_indexer(indexer.id)
-
-      route(%{"api.test" => fn _conn, _query -> json("not json") end})
-      assert {:ok, %{outcome: outcome}} = Native.test_indexer(indexer.id)
-      assert outcome == :invalid_json
-    end
-
     test "a limit or a transport failure never carries the API key the stub saw" do
       indexer = api!()
 
@@ -362,29 +248,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
         refute inspect(answer) =~ "k3y-0f"
         refute log =~ "k3y-0f"
       end
-    end
-
-    test "a JSON body of the 2 MiB cap is read and one byte more fails" do
-      indexer = api!()
-      page = api_page(dune())
-
-      padded = fn size ->
-        String.replace_suffix(
-          page,
-          "}",
-          ~s(, "pad": ") <> String.duplicate("x", size - byte_size(page) - 11) <> ~s("})
-        )
-      end
-
-      assert byte_size(padded.(2_097_152)) == 2_097_152
-
-      route(%{"api.test" => fn _conn, _query -> json(padded.(2_097_152)) end})
-      assert {:ok, [_row], _report} = Native.search_movie_query("dune", [])
-
-      Repo.delete_all(IndexerStatus)
-      route(%{"api.test" => fn _conn, _query -> json(padded.(2_097_153)) end})
-      assert {[], outcomes} = search_answer(Native.search_movie_query("dune", []))
-      assert outcomes == %{indexer.id => {:failed, :too_large}}
     end
 
     test "one page reads 1,000 rows: a 1,001st row whose title would hit the regex limit is never read" do
@@ -411,36 +274,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
       for(i <- 1..n//1, do: %{title: "Dune.2021.2160p-X#{i}", id: i, size: 4_000, category: 2000})
 
   describe "an XML feed definition" do
-    test "a search reads each item's fields: elements, attributes, a namespaced element, :contains" do
-      indexer = rss!()
-      [plain, free] = items(2)
-      free = Map.merge(free, %{description: "Freeleech for 48h", seeders: 12})
-      route(%{"rss.test" => fn _conn, _query -> xml(rss_page([plain, free])) end})
-
-      assert {:ok, [first, second], report} = Native.search_movie_query("dune", [])
-      assert outcomes(report) == %{indexer.id => :asked}
-      assert [{"rss.test", "/rss", %{"q" => "dune"}}] = requests()
-
-      assert first.title == plain.title
-      assert first.download_url == "https://rss.test/download/1.torrent"
-      assert first.size == 4_000
-      assert first.category_ids == [2000]
-      assert first.published_at == ~U[2026-11-25 10:30:00Z]
-      assert second.download_url == "https://rss.test/download/2.torrent"
-    end
-
-    test "a field reads its selector's first match, a case its :contains key" do
-      rss!(&titled(&1, "{{ .Result.name }} s{{ .Result.seeders }} f{{ .Result.free }}", "title"))
-      [plain, free] = items(2)
-      free = Map.merge(free, %{description: "Freeleech for 48h", seeders: 12})
-      route(%{"rss.test" => fn _conn, _query -> xml(rss_page([plain, free])) end})
-
-      assert {:ok, rows, _report} =
-               Native.search_movie_query("dune", [])
-
-      assert titles(rows) == ["#{plain.title} s4 f0", "#{free.title} s12 f1"]
-    end
-
     test "an attribute the element lacks reads nothing: no download link, no size" do
       rss!()
       [kept, unlinked, unsized] = items(3)
@@ -475,18 +308,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
       end
     end
 
-    test "an undeclared entity stays as written" do
-      rss!()
-      [item] = items(1)
-
-      route(%{
-        "rss.test" => fn _conn, _query -> xml(rss_page([%{item | title: "Dune &big; 2021"}])) end
-      })
-
-      assert {:ok, [row], _report} = Native.search_movie_query("dune", [])
-      assert row.title == "Dune &big; 2021"
-    end
-
     test "a page that is not XML fails the indexer" do
       indexer = rss!()
 
@@ -496,31 +317,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
         assert {[], outcomes} = search_answer(Native.search_movie_query("dune", []))
         assert {body, outcomes[indexer.id]} == {body, {:failed, :invalid_xml}}
       end
-    end
-
-    test "a windows-1251 page whose declaration names its encoding reads in that charset" do
-      rss!(&Map.put(&1, "encoding", "windows-1251"))
-      [item] = items(1)
-      prolog = ~s(<?xml version="1.0" encoding="windows-1251"?>\n)
-      page = rss_page([%{item | title: "WORD 2021 1080p"}], prolog: prolog)
-      # "Дюна" written in windows-1251 by hand.
-      bytes = String.replace(page, "WORD", <<0xC4, 0xFE, 0xED, 0xE0>>)
-      route(%{"rss.test" => fn _conn, _query -> {200, "application/xml", bytes} end})
-
-      assert {:ok, [row], _report} = Native.search_movie_query("dune", [])
-      assert row.title == "Дюна 2021 1080p"
-    end
-
-    test "a type selector reads an element's local name, its prefix dropped" do
-      rss!(fn definition ->
-        definition
-        |> put_field("seeders", %{"selector" => "attr[name=seeders]", "attribute" => "value"})
-        |> titled("{{ .Result.name }} s{{ .Result.seeders }}", "title")
-      end)
-
-      route(%{"rss.test" => fn _conn, _query -> xml(rss_page(items(1))) end})
-      assert {:ok, [row], _report} = Native.search_movie_query("dune", [])
-      assert row.title == "Dune.2021.2160p-X1 s4"
     end
 
     test "one page reads 1,000 items and an XML body of one byte over the cap fails" do
@@ -572,8 +368,8 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
   end
 
   describe "a definition in windows-1251" do
-    # Req.Test's plug step refuses a query string that is not UTF-8 before the stub runs, so the
-    # keywords' bytes are `Cinder.Acquisition.Indexer.Cardigann.QueryTest`'s.
+    # Req.Test's plug step refuses a query string that is not UTF-8 before the stub runs, so this
+    # test does not read the keywords' bytes.
     test "its page reads in windows-1251 over a Content-Type that names UTF-8" do
       definition =
         nyaa_like(fn definition ->

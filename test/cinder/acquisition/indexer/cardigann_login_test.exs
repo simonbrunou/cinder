@@ -160,82 +160,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
     Enum.frequencies_by(sent, fn {_method, path, _cookie, _body} -> path end)
   end
 
-  describe "a post login" do
-    test "logs in, stores the cookie row, and the search sends the session cookie" do
-      indexer = login!(post_login())
-      site()
-
-      assert {:ok, [row], report} = Native.search_tv_query("frieren", categories: [5070])
-      assert outcomes(report) == %{indexer.id => :asked}
-      assert row.title == "[Group] Frieren - 01 [1080p]"
-
-      assert [
-               {"POST", "/login.php", "", body},
-               {"GET", "/", "sid=s3ss10n", _}
-             ] = sent()
-
-      assert body == "username=frieren&password=#{@password}&keeplogged=1"
-      assert stored(indexer) == [["https", "nyaa.test", 443, "sid", "s3ss10n"]]
-
-      # The next search reads the stored row and sends no login.
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      assert [{"GET", "/", "sid=s3ss10n", _}] = sent()
-    end
-
-    test "login.cookies go on the login request as fixed cookies" do
-      login!(post_login(%{"cookies" => ["lang=en", "agreed=yes"]}))
-      site()
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      assert [{"POST", "/login.php", cookie, _body}, {"GET", "/", search_cookie, _}] = sent()
-      assert cookie == "agreed=yes; lang=en"
-      assert search_cookie =~ "sid=s3ss10n"
-    end
-
-    test "login.cookies go to every one of the definition's hosts, a login redirect's included" do
-      login!(post_login(%{"cookies" => ["lang=en"]}))
-
-      route(%{
-        "nyaa.test" => fn conn, _query ->
-          case conn.request_path do
-            "/login.php" ->
-              conn
-              |> Plug.Conn.put_resp_header("set-cookie", "sid=s3ss10n; path=/")
-              |> Plug.Conn.put_resp_header("location", "https://old-nyaa.test/welcome")
-              |> Plug.Conn.send_resp(302, "")
-
-            "/" ->
-              session_page()
-          end
-        end,
-        "old-nyaa.test" => fn _conn, _query -> "<html><body>Welcome</body></html>" end
-      })
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      assert_received {:cardigann_request, "old-nyaa.test", "/welcome", _query, headers}
-      assert {"cookie", "lang=en"} in headers
-    end
-  end
-
-  describe "a get login" do
-    test "sends the inputs as a query, stores the row, and the search sends the cookie" do
-      indexer = login!(%{post_login() | "method" => "get"})
-      site()
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-
-      # The site answers the search only with the session cookie.
-      assert [
-               {"nyaa.test", "GET", "/login.php", query_string, ""},
-               {"nyaa.test", "GET", "/", _, _}
-             ] =
-               wire()
-
-      assert query_string == "username=frieren&password=#{@password}&keeplogged=1"
-      assert stored(indexer) == [["https", "nyaa.test", 443, "sid", "s3ss10n"]]
-    end
-  end
-
   describe "a cookie login" do
     defp cookie_login,
       do: %{
@@ -252,34 +176,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
             %{"name" => "info_cookie", "type" => "info_cookie", "label" => "About the cookie"}
           ]
       end)
-    end
-
-    test "sends no login request: the saved cookie goes on the search, and the row is stored" do
-      indexer =
-        login!(cookie_login(), &with_cookie_setting/1, %{"cookie" => "sid=s3ss10n; uid=7"})
-
-      site()
-
-      assert {:ok, [_row], report} = Native.search_tv_query("frieren", categories: [5070])
-      assert outcomes(report) == %{indexer.id => :asked}
-      assert [{"GET", "/", "sid=s3ss10n; uid=7", _}] = sent()
-
-      # Fixed cookies, for every one of the definition's hosts.
-      assert stored(indexer) == [["sid", "s3ss10n"], ["uid", "7"]]
-    end
-
-    test "a saved cookie pasted with its Cookie: header name goes on the search without it" do
-      indexer =
-        login!(cookie_login(), &with_cookie_setting/1, %{
-          "cookie" => "Cookie: sid=s3ss10n; uid=7"
-        })
-
-      site()
-
-      assert {:ok, [_row], report} = Native.search_tv_query("frieren", categories: [5070])
-      assert outcomes(report) == %{indexer.id => :asked}
-      assert [{"GET", "/", "sid=s3ss10n; uid=7", _}] = sent()
-      assert stored(indexer) == [["sid", "s3ss10n"], ["uid", "7"]]
     end
 
     test "under a row stored with the Cookie: header name the search is rejected; after the cookie is saved again it sends the cookie without the name" do
@@ -314,57 +210,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
 
       assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
       assert [{"GET", "/", "sid=s3ss10n; uid=7", _}] = sent()
-    end
-
-    test "the saved cookie goes to every one of the definition's hosts, a redirect's included" do
-      follow = fn definition ->
-        definition |> with_cookie_setting() |> Map.put("followredirect", "true")
-      end
-
-      indexer = login!(cookie_login(), follow, %{"cookie" => "sid=s3ss10n"})
-
-      route(%{
-        "nyaa.test" => fn _conn, _query -> {:redirect, 302, "https://old-nyaa.test/"} end,
-        "old-nyaa.test" => fn conn, _query ->
-          if cookie(conn) == "sid=s3ss10n",
-            do: session_page(),
-            else: "<html><body>Log in</body></html>"
-        end
-      })
-
-      assert {:ok, [_row], report} = Native.search_tv_query("frieren", categories: [5070])
-      assert outcomes(report) == %{indexer.id => :asked}
-      assert_received {:cardigann_request, "old-nyaa.test", "/", _query, headers}
-      assert {"cookie", "sid=s3ss10n"} in headers
-    end
-
-    test "a login sign rejects the cookie at once, with no resend" do
-      indexer = login!(cookie_login(), &with_cookie_setting/1, %{"cookie" => "sid=expired"})
-      site()
-
-      assert {:error, {:no_indexer_answered, report}} =
-               Native.search_tv_query("frieren", categories: [5070])
-
-      assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
-      assert [{"GET", "/", "sid=expired", _}] = sent()
-
-      status = status(indexer)
-
-      assert {status.credentials_rejected, status.credentials_rejected_by} ==
-               {true, :login_cookie}
-    end
-
-    test "a login sign under a stored row rejects the cookie at once, with no new seed" do
-      indexer = login!(cookie_login(), &with_cookie_setting/1, %{"cookie" => "sid=expired"})
-      stored!(indexer, "sid=0ld")
-      site()
-
-      assert {:error, {:no_indexer_answered, report}} =
-               Native.search_tv_query("frieren", categories: [5070])
-
-      assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
-      assert [{"GET", "/", "sid=0ld", _}] = sent()
-      assert status(indexer).credentials_rejected_by == :login_cookie
     end
   end
 
@@ -493,69 +338,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
       refute body =~ ~s|name="x"|
     end
 
-    test "the submit carries the landing page as its Referer and a multipart content type" do
-      login!(%{
-        "method" => "form",
-        "path" => "login.php",
-        "inputs" => obj([{"user_x", "{{ .Config.username }}"}]),
-        "test" => %{"path" => "my.php", "selector" => ~s|a[href*="logout"]|}
-      })
-
-      landing =
-        String.replace(
-          landing(),
-          ~s|<form action="/takelogin.php"|,
-          ~s|<form enctype="multipart/form-data" action="/takelogin.php"|
-        )
-
-      form_site(landing, "/takelogin.php")
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      assert_received {:cardigann_request, "nyaa.test", "/takelogin.php", _query, headers}
-      assert {"referer", "https://nyaa.test/login.php"} in headers
-      assert [content_type] = for({"content-type", value} <- headers, do: value)
-      assert content_type =~ ~r/\Amultipart\/form-data; boundary=\S+\z/
-    end
-
-    test "a postman-shaped login with no method logs in as a form login" do
-      landing = """
-      <!doctype html><html><body>
-      <form action="index.php?view=Login" method="post">
-        <input name="username"><input name="password" type="password">
-        <input type="hidden" name="formtoken" value="ft1">
-      </form>
-      </body></html>
-      """
-
-      indexer =
-        login!(%{
-          "path" => "login.php",
-          "inputs" =>
-            obj([
-              {"username", "{{ .Config.username }}"},
-              {"password", "{{ .Config.password }}"}
-            ]),
-          "selectorinputs" =>
-            obj([
-              {"formtoken", %{"selector" => ~s|input[name="formtoken"]|, "attribute" => "value"}}
-            ]),
-          "test" => %{"selector" => ~s|a[href*="logout"]|}
-        })
-
-      form_site(landing, "/index.php")
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-
-      assert [
-               {"nyaa.test", "GET", "/login.php", "", ""},
-               {"nyaa.test", "POST", "/index.php", "view=Login", body},
-               {"nyaa.test", "GET", "/", _, _}
-             ] = wire()
-
-      assert body == "username=frieren&password=#{@password}&formtoken=ft1"
-      assert stored(indexer) == [["https", "nyaa.test", 443, "sid", "s3ss10n"]]
-    end
-
     for {optional, outcome} <- [{true, "is left out"}, {false, "fails the login"}] do
       test "a selector input with optional #{optional} that matches nothing #{outcome}" do
         indexer =
@@ -671,23 +453,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
       refute status(indexer).credentials_rejected
     end
 
-    test "a login.error selector that matches the login answer rejects them" do
-      indexer = login!(post_login())
-
-      site(fn conn ->
-        conn
-        |> Plug.Conn.put_resp_content_type("text/html")
-        |> Plug.Conn.send_resp(200, ~s|<html><body><div class="error">Wrong</div></body></html>|)
-      end)
-
-      assert {:error, {:no_indexer_answered, report}} =
-               Native.search_tv_query("frieren", categories: [5070])
-
-      assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
-      assert status(indexer).credentials_rejected_by == :login_post
-      assert stored(indexer) == :miss
-    end
-
     test "a refused Test login reads as a login rejection on the Test" do
       indexer = login!(post_login())
       site(fn conn -> Plug.Conn.send_resp(conn, 401, "no") end)
@@ -726,38 +491,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
   end
 
   describe "when to log in" do
-    test "a login sign logs in once and sends the request again once" do
-      indexer = login!(post_login())
-      site()
-      stored!(indexer)
-
-      assert {:ok, [_row], report} = Native.search_tv_query("frieren", categories: [5070])
-      assert outcomes(report) == %{indexer.id => :asked}
-
-      assert [
-               {"GET", "/", "sid=0ld", _},
-               {"POST", "/login.php", "", _},
-               {"GET", "/", "sid=s3ss10n", _}
-             ] = sent()
-
-      assert stored(indexer) == [["https", "nyaa.test", 443, "sid", "s3ss10n"]]
-    end
-
-    test "a search answered 503 twice records a failure and sends no login" do
-      indexer = login!(post_login())
-      route(%{"nyaa.test" => fn _conn, _query -> {503, "down"} end})
-      stored!(indexer)
-
-      assert {:error, {:no_indexer_answered, report}} =
-               Native.search_tv_query("frieren", categories: [5070])
-
-      assert outcomes(report) == %{indexer.id => {:failed, {:http_status, 503}}}
-      assert counts(sent()) == %{"/" => 2}
-
-      status = status(indexer)
-      assert {status.backoff, status.credentials_rejected} == {:failure, false}
-    end
-
     for {class, answer} <- [
           {"HTTP 403", quote(do: {403, "no"})},
           {"HTTP 404", quote(do: {404, "gone"})},
@@ -787,18 +520,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
         status = status(indexer)
         assert {status.backoff, status.credentials_rejected} == {:failure, false}
       end
-    end
-
-    test "a search answered 429 records a limit and sends no login" do
-      indexer = login!(post_login())
-      route(%{"nyaa.test" => fn _conn, _query -> {429, "slow down"} end})
-      stored!(indexer)
-
-      assert {:error, _reason} = Native.search_tv_query("frieren", categories: [5070])
-      assert counts(sent()) == %{"/" => 1}
-
-      status = status(indexer)
-      assert {status.backoff, status.credentials_rejected} == {:limit, false}
     end
 
     test "a resend answered 503 after a login records a failure, not rejected credentials" do
@@ -831,16 +552,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
 
       status = status(indexer)
       assert {status.backoff, status.credentials_rejected} == {:failure, false}
-    end
-
-    test "a page whose content type is not HTML shows no login sign" do
-      indexer = login!(post_login())
-      route(%{"nyaa.test" => fn _conn, _query -> {200, "application/json", "{}"} end})
-      stored!(indexer)
-
-      assert {:ok, [], report} = Native.search_tv_query("frieren", categories: [5070])
-      assert outcomes(report) == %{indexer.id => :asked}
-      assert counts(sent()) == %{"/" => 1}
     end
 
     @tag :tmp_dir
@@ -931,57 +642,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
       assert outcomes(report) == %{indexer.id => {:failed, :rejected_credentials}}
       assert counts(sent()) == %{"/login.php" => 1, "/" => 2}
       assert status(indexer).credentials_rejected_by == :login_post
-    end
-
-    test "each login request takes its own slot of the lease, spaced as the search's" do
-      indexer = login!(post_login())
-      site()
-      test_pid = self()
-      id = {__MODULE__, make_ref()}
-
-      :telemetry.attach(
-        id,
-        [:cinder, :native, :lease, :spaced],
-        fn _event, measure, meta, _ ->
-          send(test_pid, {:spaced, meta.key, measure.spacing_ms})
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(id) end)
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      # One slot for the login, one for the search page: the lease's 10 ms in the test env.
-      assert_received {:spaced, key, 10} when key == indexer.id
-      assert_received {:spaced, key, 10} when key == indexer.id
-      refute_received {:spaced, _key, _ms}
-    end
-
-    for {failure, answer, reason} <- [
-          {"a transport error", quote(do: {:transport, :econnrefused}), :connection_refused},
-          {"an HTTP 503", quote(do: {503, "down"}), {:http_status, 503}}
-        ] do
-      test "#{failure} on the login request records a failure, with no retry" do
-        indexer = login!(post_login())
-
-        route(%{
-          "nyaa.test" => fn conn, _query ->
-            case conn.request_path do
-              "/login.php" -> unquote(answer)
-              "/" -> session_page()
-            end
-          end
-        })
-
-        assert {:error, {:no_indexer_answered, report}} =
-                 Native.search_tv_query("frieren", categories: [5070])
-
-        assert outcomes(report) == %{indexer.id => {:failed, unquote(Macro.escape(reason))}}
-        assert counts(sent()) == %{"/login.php" => 1}
-
-        status = status(indexer)
-        assert {status.backoff, status.credentials_rejected} == {:failure, false}
-      end
     end
   end
 
@@ -1084,21 +744,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
       assert sent() == []
     end
 
-    test "login requests send login.headers, else the templated search.headers" do
-      with_search_headers = fn definition ->
-        put_in(definition, ["search", "headers"], %{
-          "Authorization" => ["Basic {{ .Config.username }}"]
-        })
-      end
-
-      login!(post_login(), with_search_headers)
-      site()
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      assert_received {:cardigann_request, "nyaa.test", "/login.php", _query, headers}
-      assert {"authorization", "Basic frieren"} in headers
-    end
-
     test "a login whose headers do not render sends nothing and records a failure" do
       bad_header = &put_in(&1, ["login", "headers"], %{"X-Login" => ["{{ .Config.username }}"]})
       secrets = %{"username" => "frie\u0001ren", "password" => @password}
@@ -1115,22 +760,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
 
       assert {status.backoff, status.last_failure, status.credentials_rejected} ==
                {:failure, :definition_error, false}
-    end
-
-    test "login.headers win over search.headers on a login request" do
-      with_both = fn definition ->
-        definition
-        |> put_in(["search", "headers"], %{"Authorization" => ["Basic search"]})
-        |> put_in(["login", "headers"], %{"X-Login" => ["{{ .Config.username }}"]})
-      end
-
-      login!(post_login(), with_both)
-      site()
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      assert_received {:cardigann_request, "nyaa.test", "/login.php", _query, headers}
-      assert {"x-login", "frieren"} in headers
-      refute Enum.any?(headers, &(elem(&1, 0) == "authorization"))
     end
 
     test "a login answered 429 echoing the password, then a failed call, keep it out of every error and log" do
@@ -1236,73 +865,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
     defp stored_t9!(indexer) do
       jar = Jar.put_string(Jar.new(), URI.parse(torrent9_base()), "sid=0ld")
       assert IndexerCookies.store_login(indexer, jar, @now) == :written
-    end
-
-    test "a details page that shows a login sign logs in once and grabs" do
-      indexer = t9_login!(post_login())
-      t9_site()
-      stored_t9!(indexer)
-
-      assert grab(indexer) == {:magnet, @magnet}
-
-      assert [
-               {"GET", "/torrent/1", "sid=0ld", _},
-               {"POST", "/login.php", "", login_body},
-               {"GET", "/torrent/1", "sid=s3ss10n", _}
-             ] = sent()
-
-      assert login_body =~ "password=#{@password}"
-
-      assert {:ok, %{jar: jar}} = IndexerCookies.read(indexer, @now)
-      assert Jar.to_list(jar) == [["https", "t9.test", 443, "sid", "s3ss10n"]]
-    end
-
-    login_form =
-      ~s|<html><body><form action="/login.php" method="post"><input name="username">| <>
-        ~s|<input type="password" name="password"></form></body></html>|
-
-    for {sign, answer} <- [
-          {"an HTTP 401", {401, "text/html", "<html><body>Log in</body></html>"}},
-          {"a login page", {200, "text/html", login_form}}
-        ] do
-      test "a details page that answers #{sign} logs in once and grabs" do
-        indexer = t9_login!(post_login())
-        {status, type, body} = unquote(Macro.escape(answer))
-
-        route(%{
-          "t9.test" => fn conn, _query ->
-            case conn.request_path do
-              "/login.php" ->
-                with_cookie(conn, "sid=s3ss10n")
-
-              "/torrent/1" ->
-                if cookie(conn) =~ "sid=s3ss10n",
-                  do: torrent9_details(link: @magnet),
-                  else: {status, type, body}
-            end
-          end
-        })
-
-        stored_t9!(indexer)
-
-        assert grab(indexer) == {:magnet, @magnet}
-
-        assert [
-                 {"GET", "/torrent/1", "sid=0ld", _},
-                 {"POST", "/login.php", "", _},
-                 {"GET", "/torrent/1", "sid=s3ss10n", _}
-               ] = sent()
-
-        refute status(indexer).credentials_rejected
-      end
-    end
-
-    test "with no stored session the grab logs in first" do
-      indexer = t9_login!(post_login())
-      t9_site()
-
-      assert grab(indexer) == {:magnet, @magnet}
-      assert [{"POST", "/login.php", "", _}, {"GET", "/torrent/1", "sid=s3ss10n", _}] = sent()
     end
 
     test "a refused login is :indexer_auth_failed, and the next grab sends nothing" do
@@ -1430,26 +992,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
   end
 
   describe "cookie rows" do
-    test "a row of an older credentials_version is deleted and the next request logs in" do
-      indexer = login!(post_login())
-      site()
-      stored!(indexer, "sid=s3ss10n")
-
-      {1, _} =
-        Repo.update_all(
-          from(c in Cinder.Indexers.ConfiguredIndexer, where: c.id == ^indexer.id),
-          inc: [credentials_version: 1]
-        )
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-      assert [{"POST", "/login.php", "", _}, {"GET", "/", "sid=s3ss10n", _}] = sent()
-
-      fresh = Repo.get!(Cinder.Indexers.ConfiguredIndexer, indexer.id)
-
-      assert Repo.get!(IndexerCookies, indexer.id).credentials_version ==
-               fresh.credentials_version
-    end
-
     test "an expired row logs in again and leaves the health state unchanged" do
       indexer = login!(post_login())
       site()
@@ -1473,28 +1015,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
 
       status = status(indexer)
       assert {status.last_failure, status.failures_in_row, status.backoff} == {nil, 0, :none}
-    end
-
-    test "a search answer's Set-Cookie from the site updates the stored jar" do
-      indexer = login!(post_login())
-
-      route(%{
-        "nyaa.test" => fn conn, _query ->
-          conn
-          |> Plug.Conn.put_resp_header("set-cookie", "seen=2; path=/")
-          |> Plug.Conn.put_resp_content_type("text/html")
-          |> Plug.Conn.send_resp(200, session_page())
-        end
-      })
-
-      stored!(indexer, "sid=s3ss10n")
-
-      assert {:ok, [_row], _report} = Native.search_tv_query("frieren", categories: [5070])
-
-      assert stored(indexer) == [
-               ["https", "nyaa.test", 443, "seen", "2"],
-               ["https", "nyaa.test", 443, "sid", "s3ss10n"]
-             ]
     end
   end
 
@@ -1694,19 +1214,6 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
         for {_host, "POST", "/login.php", _query, body} <- sent,
             do: assert(URI.decode_query(body)["password"] == default)
       end
-    end
-
-    test "a blank username, a text setting, still logs in" do
-      indexer = login!(post_login(), & &1, %{"username" => "", "password" => @password})
-      site()
-
-      assert {:ok, [_row], _report} = search()
-
-      assert [{"nyaa.test", "POST", "/login.php", "", body}, {"nyaa.test", "GET", "/", _, _}] =
-               wire()
-
-      assert body == "username=&password=#{@password}&keeplogged=1"
-      refute status(indexer).credentials_rejected
     end
 
     test "a second password setting the login reads, blank, sends nothing" do

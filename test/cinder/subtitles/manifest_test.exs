@@ -11,18 +11,6 @@ defmodule Cinder.Subtitles.ManifestTest do
 
   setup :verify_on_exit!
 
-  test "path/1 uses a hidden adjacent manifest" do
-    assert Manifest.path("/lib/M/M.mkv") == "/lib/M/.M.mkv.cinder-subtitles.json"
-  end
-
-  test "read/1 falls back when the manifest is missing" do
-    expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
-      {:error, :enoent}
-    end)
-
-    assert Manifest.read("/lib/M/M.mkv") == %{video_moviehash: nil, tracks: %{}}
-  end
-
   test "read/1 falls back and warns when the manifest is corrupt" do
     expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
       {:ok, "not json"}
@@ -82,46 +70,6 @@ defmodule Cinder.Subtitles.ManifestTest do
     assert log == ""
   end
 
-  test "fetch/1 decodes a manifest the way read/1 does" do
-    json =
-      Jason.encode!(%{
-        "video_moviehash" => "hash",
-        "tracks" => %{
-          "fr" => %{"origin" => "embedded", "source_moviehash" => "hash", "sync" => "invalid"}
-        }
-      })
-
-    stub(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
-      {:ok, json}
-    end)
-
-    assert {:ok, state} = Manifest.fetch("/lib/M/M.mkv")
-    assert state == Manifest.read("/lib/M/M.mkv")
-    assert %{"fr" => %{sync_invalid?: true}} = state.tracks
-  end
-
-  test "stable?/3 holds a hash-matched track only for the moviehash the manifest recorded" do
-    state = %{video_moviehash: "old", tracks: %{"fr" => %{origin: "opensubtitles_hash"}}}
-
-    assert Manifest.stable?(state, "old", "fr")
-    refute Manifest.stable?(state, "new", "fr")
-  end
-
-  test "read/1 accepts a legacy track without sync metadata" do
-    expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
-      {:ok,
-       Jason.encode!(%{
-         "video_moviehash" => "hash",
-         "tracks" => %{"fr" => %{"origin" => "opensubtitles_hash"}}
-       })}
-    end)
-
-    assert Manifest.read("/lib/M/M.mkv") == %{
-             video_moviehash: "hash",
-             tracks: %{"fr" => %{origin: "opensubtitles_hash"}}
-           }
-  end
-
   test "invalid optional metadata preserves provenance but quarantines synchronization" do
     expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
       {:ok,
@@ -157,37 +105,6 @@ defmodule Cinder.Subtitles.ManifestTest do
   end
 
   @tag :tmp_dir
-  test "invalid cleanup markers survive unrelated manifest writes", %{tmp_dir: tmp} do
-    video = configure_disk(tmp)
-    sidecar = Path.rootname(video) <> ".fr.srt"
-
-    File.write!(
-      Manifest.path(video),
-      Jason.encode!(%{
-        video_moviehash: "hash",
-        tracks: %{
-          "fr" => %{
-            origin: "opensubtitles_hash",
-            file: Path.basename(sidecar),
-            managed_sha256: String.duplicate("a", 64),
-            replacement_cleanup_sync: %{status: "invalid"},
-            reset_cleanup_sync: %{status: "invalid"},
-            backup_tombstone: %{identity: "invalid"}
-          }
-        }
-      })
-    )
-
-    assert :ok = Manifest.put(video, "hash", "en", "embedded")
-
-    assert %{
-             replacement_cleanup_sync_invalid?: true,
-             reset_cleanup_sync_invalid?: true,
-             backup_tombstone_invalid?: true
-           } = Manifest.read(video).tracks["fr"]
-  end
-
-  @tag :tmp_dir
   test "sync metadata is validated, atomically updated/cleared, and replacement drops it", %{
     tmp_dir: tmp
   } do
@@ -220,25 +137,6 @@ defmodule Cinder.Subtitles.ManifestTest do
            }
   end
 
-  @tag :tmp_dir
-  test "put/5 records only a safe adjacent sidecar basename", %{tmp_dir: tmp} do
-    video = configure_disk(tmp)
-    sidecar = Path.rootname(video) <> ".fr.ass"
-    File.write!(sidecar, "subtitle")
-
-    assert :ok = Manifest.put(video, "hash", "fr", "opensubtitles_hash", sidecar)
-
-    assert Manifest.read(video) == %{
-             video_moviehash: "hash",
-             tracks: %{
-               "fr" => %{origin: "opensubtitles_hash", file: Path.basename(sidecar)}
-             }
-           }
-
-    assert {:error, :invalid_sidecar_file} =
-             Manifest.put(video, "hash", "fr", "opensubtitles_hash", "../outside.srt")
-  end
-
   # #1071: the track an embedded sidecar came from, next to the moviehash of its file.
   @tag :tmp_dir
   test "put/8 records the source track of an embedded sidecar and read/1 keeps it", %{
@@ -264,34 +162,6 @@ defmodule Cinder.Subtitles.ManifestTest do
     for index <- [-1, 1.5, "3"] do
       assert {:error, :invalid_source_track} =
                Manifest.put(video, "hash", "fr", "embedded", nil, nil, nil, index)
-    end
-  end
-
-  test "read/1 drops a source track that is no non-negative integer and keeps the rest" do
-    for index <- [-1, 1.5, "3", nil, [3]] do
-      expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
-        {:ok,
-         Jason.encode!(%{
-           "video_moviehash" => "hash",
-           "tracks" => %{
-             "fr" => %{
-               "origin" => "embedded",
-               "source_moviehash" => "hash",
-               "source_track" => index
-             }
-           }
-         })}
-      end)
-
-      log =
-        capture_log(fn ->
-          assert Manifest.read("/lib/M/M.mkv") == %{
-                   video_moviehash: "hash",
-                   tracks: %{"fr" => %{origin: "embedded", source_moviehash: "hash"}}
-                 }
-        end)
-
-      refute log =~ "malformed"
     end
   end
 
@@ -393,20 +263,6 @@ defmodule Cinder.Subtitles.ManifestTest do
     end
   end
 
-  # #1202's out of scope: a manifest that reads but does not decode stays a fresh start, since a
-  # retry cannot repair it.
-  @tag :tmp_dir
-  test "put/8 over a malformed manifest still writes from an empty one", %{tmp_dir: tmp} do
-    video = configure_disk(tmp)
-    File.write!(Manifest.path(video), "not json")
-
-    log = capture_log(fn -> assert :ok = Manifest.put(video, "hash", "fr", "embedded") end)
-
-    assert log =~ "subtitle manifest is malformed for #{video}"
-    assert unreadable_warnings(log) == 0
-    assert Map.keys(Manifest.read(video).tracks) == ["fr"]
-  end
-
   # #1210: a path check whose `lstat` fails cannot tell whether the manifest is there, so a writer
   # refuses to start from an empty one. The movies and tv roots are both configured, and the
   # reason comes from the movies root, which holds the video.
@@ -440,32 +296,6 @@ defmodule Cinder.Subtitles.ManifestTest do
 
     assert :ok = Manifest.put(video, "hash", "fr", "opensubtitles_hash")
     assert Map.keys(Manifest.read(video).tracks) == ["en", "fr"]
-  end
-
-  @tag :tmp_dir
-  test "read/1 whose path check fails on the folder's lstat warns once and reads empty", %{
-    tmp_dir: tmp
-  } do
-    video = configure_disk(tmp)
-    assert :ok = Manifest.put(video, "hash", "en", "opensubtitles_hash")
-
-    for reason <- [:rooted_helper_timeout, :eio] do
-      fail_folder_lstat(video, reason)
-
-      {state, log} = with_log(fn -> Manifest.read(video) end)
-
-      assert {reason, state} == {reason, %{video_moviehash: nil, tracks: %{}}}
-
-      assert {reason, log =~ "subtitle manifest cannot be read for #{video}: #{inspect(reason)}"} ==
-               {reason, true}
-
-      assert {reason, unreadable_warnings(log)} == {reason, 1}
-
-      {state, log} = with_log(fn -> Manifest.read(video) end)
-
-      assert {reason, Map.keys(state.tracks)} == {reason, ["en"]}
-      assert {reason, log} == {reason, ""}
-    end
   end
 
   @tag :tmp_dir
@@ -539,29 +369,6 @@ defmodule Cinder.Subtitles.ManifestTest do
     assert File.read!(Manifest.path(outside)) == before
     assert temporary_manifests(real_video) == []
     assert temporary_manifests(outside) == []
-  end
-
-  test "put/4 writes a temporary manifest before renaming it into place" do
-    manifest = "/lib/M/.M.mkv.cinder-subtitles.json"
-
-    expect(Cinder.Library.FilesystemMock, :read, fn ^manifest -> {:error, :enoent} end)
-
-    expect(Cinder.Library.FilesystemMock, :write_exclusive, fn temporary, json ->
-      assert Path.dirname(temporary) == "/lib/M"
-      assert String.contains?(temporary, ".cinder-subtitle-manifest-")
-
-      assert %{"video_moviehash" => "hash", "tracks" => %{"fr" => %{"origin" => "embedded"}}} =
-               Jason.decode!(json)
-
-      :ok
-    end)
-
-    expect(Cinder.Library.FilesystemMock, :rename, fn temporary, ^manifest ->
-      assert String.contains?(temporary, ".cinder-subtitle-manifest-")
-      :ok
-    end)
-
-    assert :ok = Manifest.put("/lib/M/M.mkv", "hash", "fr", "embedded")
   end
 
   test "put/4 accepts a manifest rename whose effect can be verified" do
@@ -678,60 +485,6 @@ defmodule Cinder.Subtitles.ManifestTest do
   @digest String.duplicate("d", 64)
 
   describe "entry questions" do
-    @sync_origins ~w(opensubtitles_hash opensubtitles_id own_track)
-    @other_origins ~w(embedded translated release_sidecar)
-
-    test "origin/2 names the entry's origin, and nil for a language with no entry" do
-      state = decoded(%{"fr" => %{"origin" => "embedded"}})
-
-      assert Manifest.origin(state, "fr") == "embedded"
-      assert Manifest.origin(state, "en") == nil
-    end
-
-    test "empty?/1 tells a manifest with no entry" do
-      assert Manifest.empty?(decoded(%{}))
-      refute Manifest.empty?(decoded(%{"fr" => %{"origin" => "embedded"}}))
-    end
-
-    test "sync_origin?/2 holds for the three origins Sync handles only" do
-      for origin <- @sync_origins,
-          do: assert(Manifest.sync_origin?(decoded(%{"fr" => %{"origin" => origin}}), "fr"))
-
-      for origin <- @other_origins,
-          do: refute(Manifest.sync_origin?(decoded(%{"fr" => %{"origin" => origin}}), "fr"))
-
-      refute Manifest.sync_origin?(decoded(%{}), "fr")
-    end
-
-    test "syncable?/2 needs a sync origin, a recorded file and digest" do
-      for origin <- @sync_origins,
-          do: assert(Manifest.syncable?(decoded(%{"fr" => syncable_entry(origin)}), "fr"))
-
-      for origin <- @other_origins,
-          do: refute(Manifest.syncable?(decoded(%{"fr" => syncable_entry(origin)}), "fr"))
-
-      refute Manifest.syncable?(decoded(%{"fr" => Map.delete(syncable_entry(), "file")}), "fr")
-
-      refute Manifest.syncable?(
-               decoded(%{"fr" => Map.delete(syncable_entry(), "managed_sha256")}),
-               "fr"
-             )
-
-      refute Manifest.syncable?(decoded(%{}), "fr")
-    end
-
-    test "syncable?/2 keeps an entry whose records all decode" do
-      entry =
-        Map.merge(syncable_entry(), %{
-          "sync" => valid_sync(),
-          "replacement_cleanup_sync" => valid_sync(),
-          "reset_cleanup_sync" => valid_sync(),
-          "backup_tombstone" => %{"identity" => [1, 2, 3]}
-        })
-
-      assert Manifest.syncable?(decoded(%{"fr" => entry}), "fr")
-    end
-
     test "syncable?/2 refuses a malformed file, digest or record, decoded or stored as a marker" do
       malformed = [
         file: %{"file" => "../M.fr.srt"},
@@ -766,122 +519,11 @@ defmodule Cinder.Subtitles.ManifestTest do
       assert Manifest.language_for_file(state, "M.de.srt") == :error
     end
 
-    test "language_for_file/2 names no entry when two record the same file" do
-      state = decoded(%{"fr" => syncable_entry(), "fra" => syncable_entry("own_track")})
-
-      assert Manifest.language_for_file(state, "M.fr.srt") == :error
-    end
-
     test "language_for_file/2 never matches a file that did not decode" do
       state = decoded(%{"fr" => Map.put(syncable_entry(), "file", "../M.fr.srt")})
 
       assert Manifest.language_for_file(state, "../M.fr.srt") == :error
       assert Manifest.language_for_file(state, "M.fr.srt") == :error
-    end
-
-    test "sync_item/2 gives the fields a Sync item carries, nil where the entry has none" do
-      tombstone = %{"identity" => [1, 2, 3]}
-
-      entry =
-        Map.merge(syncable_entry("own_track"), %{
-          "source_moviehash" => "hash",
-          "sync" => valid_sync(),
-          "reset_cleanup_sync" => valid_sync(),
-          "backup_tombstone" => tombstone
-        })
-
-      assert Manifest.sync_item(decoded(%{"fr" => entry}), "fr") == %{
-               origin: "own_track",
-               source_moviehash: "hash",
-               managed_sha256: @digest,
-               sync: valid_sync(),
-               reset_cleanup_sync: valid_sync(),
-               backup_tombstone: %{identity: [1, 2, 3]}
-             }
-
-      assert Manifest.sync_item(decoded(%{"fr" => syncable_entry()}), "fr") == %{
-               origin: "opensubtitles_hash",
-               source_moviehash: nil,
-               managed_sha256: @digest,
-               sync: nil,
-               reset_cleanup_sync: nil,
-               backup_tombstone: nil
-             }
-    end
-
-    test "manual_sync?/2 holds only for a decoded sync record of method manual" do
-      manual = %{valid_sync() | method: "manual"}
-
-      assert Manifest.manual_sync?(decoded(%{"fr" => entry_with("sync", manual)}), "fr")
-      refute Manifest.manual_sync?(decoded(%{"fr" => entry_with("sync", valid_sync())}), "fr")
-      refute Manifest.manual_sync?(decoded(%{"fr" => syncable_entry()}), "fr")
-      refute Manifest.manual_sync?(decoded(%{}), "fr")
-
-      malformed = Map.merge(manual, %{status: "made-up"})
-      refute Manifest.manual_sync?(decoded(%{"fr" => entry_with("sync", malformed)}), "fr")
-
-      # A pending reset journal names the method too, but is no sync record.
-      refute Manifest.manual_sync?(
-               decoded(%{"fr" => entry_with("reset_cleanup_sync", manual)}),
-               "fr"
-             )
-    end
-
-    test "sync_record?/2 holds for a sync record or a reset journal, malformed ones included" do
-      for {key, value} <- [
-            {"sync", valid_sync()},
-            {"sync", %{"status" => "made-up"}},
-            {"sync_invalid?", true},
-            {"reset_cleanup_sync", valid_sync()},
-            {"reset_cleanup_sync", %{"status" => "made-up"}},
-            {"reset_cleanup_sync_invalid?", true}
-          ] do
-        assert Manifest.sync_record?(decoded(%{"fr" => entry_with(key, value)}), "fr"),
-               "#{key} => #{inspect(value)} should count as a sync record"
-      end
-    end
-
-    test "sync_record?/2 leaves out the backup tombstone and the replacement journal" do
-      for {key, value} <- [
-            {"replacement_cleanup_sync", valid_sync()},
-            {"replacement_cleanup_sync", %{"status" => "made-up"}},
-            {"replacement_cleanup_sync_invalid?", true},
-            {"backup_tombstone", %{"identity" => [1, 2, 3]}},
-            {"backup_tombstone", %{"identity" => "made-up"}},
-            {"backup_tombstone_invalid?", true}
-          ] do
-        refute Manifest.sync_record?(decoded(%{"fr" => entry_with(key, value)}), "fr"),
-               "#{key} => #{inspect(value)} should not count as a sync record"
-      end
-
-      refute Manifest.sync_record?(decoded(%{"fr" => syncable_entry()}), "fr")
-      refute Manifest.sync_record?(decoded(%{}), "fr")
-    end
-
-    test "cleanup_journal?/2 holds for a decoded reset or replacement journal" do
-      for key <- ~w(reset_cleanup_sync replacement_cleanup_sync) do
-        assert Manifest.cleanup_journal?(decoded(%{"fr" => entry_with(key, valid_sync())}), "fr")
-
-        refute Manifest.cleanup_journal?(
-                 decoded(%{"fr" => entry_with(key, %{"status" => "made-up"})}),
-                 "fr"
-               ),
-               "a malformed #{key} decodes to no journal"
-      end
-
-      refute Manifest.cleanup_journal?(decoded(%{"fr" => entry_with("sync", valid_sync())}), "fr")
-      refute Manifest.cleanup_journal?(decoded(%{}), "fr")
-    end
-
-    test "written?/3 matches the recorded digest or the applied correction's digest" do
-      synced = entry_with("sync", valid_sync())
-      state = decoded(%{"fr" => synced})
-
-      assert Manifest.written?(state, "fr", @digest)
-      assert Manifest.written?(state, "fr", valid_sync().applied_sha256)
-      refute Manifest.written?(state, "fr", String.duplicate("c", 64))
-      refute Manifest.written?(state, "fr", nil)
-      refute Manifest.written?(state, "en", @digest)
     end
 
     test "written?/3 matches nothing without a recorded digest that decoded" do

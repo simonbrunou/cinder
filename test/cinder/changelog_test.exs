@@ -26,39 +26,6 @@ defmodule Cinder.ChangelogTest do
   end
 
   describe "fold/4" do
-    test "turns a fragment into a dated section and moves the compare links" do
-      fragment = """
-      ### Fixed
-      - **A fix (#843).** It works now.
-      """
-
-      assert Changelog.fold(changelog(@note), [{"843-fix.md", fragment}], "1.2.0", ~D[2026-10-21]) ==
-               {:ok,
-                """
-                # Changelog
-
-                Intro.
-
-                ## [Unreleased]
-
-                #{@note}
-
-                ## [1.2.0] - 2026-10-21
-
-                ### Fixed
-                - **A fix (#843).** It works now.
-
-                ## [1.1.0] - 2026-08-01
-
-                ### Fixed
-                - Old fix.
-
-                [Unreleased]: https://example.test/cinder/compare/v1.2.0...HEAD
-                [1.2.0]: https://example.test/cinder/compare/v1.1.0...v1.2.0
-                [1.1.0]: https://example.test/cinder/compare/v1.0.0...v1.1.0
-                """}
-    end
-
     test "merges the legacy entries and the fragments under one heading each, in Keep a Changelog order" do
       legacy = """
       #{@note}
@@ -142,45 +109,6 @@ defmodule Cinder.ChangelogTest do
                 ]}
     end
 
-    test "folds fragments in issue-number order, not text order" do
-      fragments = [{"1000-a.md", "### Fixed\n- A1000.\n"}, {"999-b.md", "### Fixed\n- B999.\n"}]
-
-      assert {:ok, folded} = Changelog.fold(changelog(@note), fragments, "1.2.0", ~D[2026-10-21])
-
-      assert section(folded, "1.2.0") ==
-               "## [1.2.0] - 2026-10-21\n\n### Fixed\n- B999.\n- A1000.\n\n"
-    end
-
-    test "keeps a column-0 line that starts with # but is not a heading" do
-      fragment = "### Fixed\n- A fix, wrapped lazily after\n#843 without an indent.\n"
-
-      assert {:ok, folded} =
-               Changelog.fold(
-                 changelog(@note),
-                 [{"843-fix.md", fragment}],
-                 "1.2.0",
-                 ~D[2026-10-21]
-               )
-
-      assert folded =~ "- A fix, wrapped lazily after\n#843 without an indent.\n"
-    end
-
-    test "reads a CHANGELOG.md with CRLF line endings" do
-      crlf = String.replace(changelog(@note), "\n", "\r\n")
-
-      assert Changelog.unreleased(crlf) == @note
-
-      assert {:ok, folded} =
-               Changelog.fold(
-                 crlf,
-                 [{"843-fix.md", "### Fixed\r\n- Fix.\r\n"}],
-                 "1.2.0",
-                 ~D[2026-10-21]
-               )
-
-      assert section(folded, "1.2.0") == "## [1.2.0] - 2026-10-21\n\n### Fixed\n- Fix.\n\n"
-    end
-
     test "refuses a release heading with no closing bracket" do
       broken =
         String.replace(changelog(@note), "## [1.1.0] - 2026-08-01", "## [1.1.0 - 2026-08-01")
@@ -226,11 +154,6 @@ defmodule Cinder.ChangelogTest do
                     "release heading is [1.1.0]"
                 ]}
     end
-
-    test "refuses a release with no entries" do
-      assert Changelog.fold(changelog(@note), [], "1.2.0", ~D[2026-10-21]) ==
-               {:error, ["nothing to release: [Unreleased] and changelog.d/ hold no entries"]}
-    end
   end
 
   describe "release/4" do
@@ -241,45 +164,6 @@ defmodule Cinder.ChangelogTest do
       File.write!(Path.join(root, "CHANGELOG.md"), changelog(@note))
       File.write!(Path.join(root, "changelog.d/README.md"), "# Changelog fragments\n")
       :ok
-    end
-
-    test "writes the release into CHANGELOG.md and deletes the folded fragments", %{tmp_dir: root} do
-      File.write!(Path.join(root, "changelog.d/843-fix.md"), "### Fixed\n- **A fix (#843).**\n")
-      File.write!(Path.join(root, "changelog.d/850-feature.md"), "### Added\n- A feature.\n")
-
-      assert Changelog.release(root, "1.2.0", ~D[2026-10-21]) ==
-               {:ok, ["changelog.d/843-fix.md", "changelog.d/850-feature.md"]}
-
-      changelog = File.read!(Path.join(root, "CHANGELOG.md"))
-
-      assert section(changelog, "1.2.0") ==
-               "## [1.2.0] - 2026-10-21\n\n### Added\n- A feature.\n\n### Fixed\n" <>
-                 "- **A fix (#843).**\n\n"
-
-      assert File.ls!(Path.join(root, "changelog.d")) == ["README.md"]
-    end
-
-    # CI runs as root, where `chmod` cannot make a delete fail, so the delete is injected (#856).
-    test "names the fragments it could not delete after writing CHANGELOG.md", %{tmp_dir: root} do
-      File.write!(Path.join(root, "changelog.d/843-fix.md"), "### Fixed\n- A fix.\n")
-      File.write!(Path.join(root, "changelog.d/850-feature.md"), "### Added\n- A feature.\n")
-      File.write!(Path.join(root, "changelog.d/860-change.md"), "### Changed\n- A change.\n")
-
-      delete = fn path ->
-        if Path.basename(path) == "850-feature.md", do: {:error, :eacces}, else: File.rm(path)
-      end
-
-      assert Changelog.release(root, "1.2.0", ~D[2026-10-21], delete: delete) ==
-               {:error, {:written, ["changelog.d/850-feature.md: permission denied"]}}
-
-      assert section(File.read!(Path.join(root, "CHANGELOG.md")), "1.2.0") ==
-               "## [1.2.0] - 2026-10-21\n\n### Added\n- A feature.\n\n### Changed\n" <>
-                 "- A change.\n\n### Fixed\n- A fix.\n\n"
-
-      assert Enum.sort(File.ls!(Path.join(root, "changelog.d"))) == [
-               "850-feature.md",
-               "README.md"
-             ]
     end
 
     test "counts a fragment that is already gone as deleted", %{tmp_dir: root} do

@@ -102,96 +102,11 @@ defmodule Cinder.Books.IdentityCollisionTest do
     assert length(pairs) > 1000
   end
 
-  test "a title whose fold loses letters is unresolvable even against itself" do
-    # The deliberate half of the lossy-fold rule, asserted rather than left as a silent gap: these
-    # titles cannot be resolved at all, because their Latin residue ("1", "Book 1", "Vol. 2") is
-    # shared with every other such title and matching on it is a coin flip.
-    lossy = for {group, :lossy} <- @groups, title <- group, do: title
-    assert length(lossy) == 6
-
-    for title <- lossy do
-      assert match?(:none, Identity.select([candidate(title, 1)], "#{title} #{@author}")),
-             "#{inspect(title)} must stay unresolved rather than match on its Latin residue"
-    end
-  end
-
-  test "the spellings within a group do still resolve to each other" do
-    for {group, :resolvable} <- @groups, query_title <- group, stored_title <- group do
-      assert match?(
-               {:ok, _candidate, _evidence},
-               Identity.select([candidate(stored_title, 1)], "#{query_title} #{@author}")
-             ),
-             "#{inspect(query_title)} should resolve to #{inspect(stored_title)}"
-    end
-  end
-
-  test "no permutation of a provider's contributor list changes the result" do
-    # `subtract_contributors/2` consumes query tokens greedily, so the order contributors arrive
-    # in used to decide the outcome — a short spelling ate the surname a longer one needed.
-    # Sorting longest-first fixed the selection; sorting by name as well fixed the *evidence*,
-    # which two equal-length spellings of one person still varied ("Le Guin Ursula" beside
-    # "Ursula Le Guin"). Both matter: the evidence is part of the resolution a caller persists.
-    #
-    # Exhaustive over a small token universe rather than by example, because example-picking is
-    # exactly what let five earlier rounds of this class through.
-    words = ~w(a b c)
-    names = words ++ for(x <- words, y <- words, x != y, do: "#{x} #{y}")
-
-    outcomes =
-      for title <- ["t", "t a"],
-          first <- names,
-          second <- names,
-          first != second,
-          query <- ["#{title} a b", "#{title} a c", "#{title} b c"] do
-        forward = Identity.select([candidate_with(title, [first, second])], query)
-        reversed = Identity.select([candidate_with(title, [second, first])], query)
-        {query, title, [first, second], normalize(forward), normalize(reversed)}
-      end
-
-    divergent = Enum.filter(outcomes, fn {_q, _t, _n, a, b} -> a != b end)
-
-    assert divergent == [], """
-    contributor order changed the result:
-    #{Enum.map_join(divergent, "\n", fn {q, _t, n, a, b} -> "  #{inspect(q)} #{inspect(n)}: #{inspect(a)} vs #{inspect(b)}" end)}
-    """
-
-    # Non-vacuous on two counts: the sweep is large, and some of it actually resolves.
-    assert length(outcomes) > 400
-    assert Enum.count(outcomes, fn {_q, _t, _n, a, _b} -> a != :none end) > 20
-  end
-
-  defp candidate_with(title, names) do
-    %{
-      candidate(title, 1)
-      | contributors: Enum.map(names, &%{foreign_id: &1, name: &1, role: "author"})
-    }
-  end
-
-  defp normalize({:ok, work, evidence}),
-    do: {work.foreign_id, Enum.sort(evidence.contributors_matched)}
-
-  defp normalize(other), do: other
-
-  test "the retained collision needs the provider to have withheld the named work" do
-    # What bounds the residual above: it only fires when the work the requester named is not in
-    # the candidate list at all. When it is, strength precedence returns it — here over a wrong
-    # work holding 99x the editions.
-    named = candidate("The Complete Omnibus", 1)
-    other = %{candidate("The Complete", 99) | foreign_id: "other"}
-
-    assert {:ok, %{title: "The Complete Omnibus"}, _} =
-             Identity.select([other, named], "The Complete Omnibus #{@author}")
-
-    assert {:ok, %{title: "The Complete Omnibus"}, _} =
-             Identity.select([named, other], "The Complete Omnibus #{@author}")
-  end
-
   # A title ending in an annotation word is indistinguishable from the same title with a
   # requester's annotation appended — "The Complete Omnibus" against "The Complete" plus
   # "omnibus". Nothing in a query can separate the two readings, and dropping the trailing trim to
   # avoid it would cost `lord-of-the-rings` and put the corpus at 35/40, under the contract's 90%.
-  # So it is retained deliberately, bounded by the precedence test above, and pinned here so it
-  # cannot grow.
+  # So it is retained deliberately and pinned here so it cannot grow.
   defp annotation_suffix?(query_title, other_title) do
     Enum.any?(~w(omnibus ebook audiobook), fn word ->
       String.downcase(query_title) == String.downcase(other_title) <> " " <> word

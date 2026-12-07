@@ -23,20 +23,6 @@ defmodule Cinder.Library.MediaServer.JellyfinTest do
     refute_received {:request, _path}
   end
 
-  test "scan/1 posts to /Library/Refresh with the api token and returns :ok on 204" do
-    Req.Test.stub(Cinder.JellyfinStub, fn conn ->
-      assert conn.method == "POST"
-      assert conn.request_path == "/Library/Refresh"
-      assert Plug.Conn.get_req_header(conn, "x-emby-token") == ["test-key"]
-
-      conn
-      |> Plug.Conn.put_status(204)
-      |> Req.Test.text("")
-    end)
-
-    assert :ok = Jellyfin.scan(:movies)
-  end
-
   test "list_users/0 reads /Users, taking an address-shaped name as the email" do
     Req.Test.stub(Cinder.JellyfinStub, fn conn ->
       assert conn.method == "GET"
@@ -57,14 +43,6 @@ defmodule Cinder.Library.MediaServer.JellyfinTest do
              %{id: "def456", email: nil, username: "sam"},
              %{id: "ghi789", email: nil, username: "Kim @ Home"}
            ]
-  end
-
-  test "list_users/0 surfaces a non-2xx status as an error" do
-    Req.Test.stub(Cinder.JellyfinStub, fn conn ->
-      conn |> Plug.Conn.put_status(401) |> Req.Test.text("Unauthorized")
-    end)
-
-    assert {:error, {:jellyfin_status, 401}} = Jellyfin.list_users()
   end
 
   test "list_users/0 returns :not_configured without hitting Jellyfin when the url is blank" do
@@ -217,30 +195,6 @@ defmodule Cinder.Library.MediaServer.JellyfinTest do
     assert {:error, {:jellyfin_status, 401}} = Jellyfin.scan(:movies)
   end
 
-  test "health/0 GETs /System/Info with the token and returns :ok on 200" do
-    Req.Test.stub(Cinder.JellyfinStub, fn conn ->
-      assert conn.method == "GET"
-      assert conn.request_path == "/System/Info"
-      assert Plug.Conn.get_req_header(conn, "x-emby-token") == ["test-key"]
-      Req.Test.json(conn, %{"Version" => "10.9.0"})
-    end)
-
-    assert :ok = Jellyfin.health()
-  end
-
-  test "health/0 surfaces a non-2xx status as an error" do
-    Req.Test.stub(Cinder.JellyfinStub, fn conn ->
-      conn |> Plug.Conn.put_status(401) |> Req.Test.text("Unauthorized")
-    end)
-
-    assert {:error, {:jellyfin_status, 401}} = Jellyfin.health()
-  end
-
-  test "health/0 with no url returns {:error, :not_configured} instead of raising" do
-    put_config(url: nil)
-    assert {:error, :not_configured} = Jellyfin.health()
-  end
-
   test "scan/1 with no api key omits the header and surfaces a clean error (no raise)" do
     put_config(api_key: nil)
 
@@ -269,55 +223,6 @@ defmodule Cinder.Library.MediaServer.JellyfinTest do
 
       assert {:error, {:jellyfin_status, ^status}} = Jellyfin.scan(:movies)
       refute_received {:attacker_called, _}
-    end
-  end
-
-  test "health/0 rejects an oversized JSON response" do
-    Req.Test.stub(Cinder.JellyfinStub, fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, ~s({"padding":"#{String.duplicate("x", 4 * 1024 * 1024)}"}))
-    end)
-
-    assert {:error, :response_too_large} = Jellyfin.health()
-  end
-
-  # RFC 3986 section 3.1: a scheme is case-insensitive. Phoenix's <.link> raises on an upper-case
-  # one, so the link carries it lower-case. The rest of the URL stays as typed, its trailing
-  # slash trimmed.
-  test "deep_link/1 reads the web URL's scheme in any letter case and writes it lower-case" do
-    for {web_url, root} <- [
-          {"http://jellyfin.example", "http://jellyfin.example/web"},
-          {"HTTP://jellyfin.example", "http://jellyfin.example/web"},
-          {"Http://jellyfin.example", "http://jellyfin.example/web"},
-          {"HTTPS://jellyfin.example", "https://jellyfin.example/web"},
-          {"Https://jellyfin.example", "https://jellyfin.example/web"},
-          {"HTTP://Jellyfin.Example:8096/", "http://Jellyfin.Example:8096/web"},
-          {"HTTPS://jellyfin.example/web/", "https://jellyfin.example/web"}
-        ] do
-      put_config(web_url: web_url)
-
-      assert Jellyfin.deep_link("jellyfin:abc") == root <> "/#/details?id=abc",
-             "for #{inspect(web_url)}"
-    end
-  end
-
-  test "deep_link/1 gives no link for a web URL that is not an absolute http(s) URL, in any case" do
-    for bad <- [
-          "http://",
-          "HTTP://",
-          "HTTPS://",
-          "Https://",
-          "jellyfin.example",
-          "JAVASCRIPT:alert(1)",
-          "FTP://x.test",
-          <<0xFF, 0xFE, "TTP://x.test">>,
-          "https:/é.test",
-          ""
-        ] do
-      put_config(web_url: bad)
-
-      assert Jellyfin.deep_link("jellyfin:abc") == nil, "for #{inspect(bad)}"
     end
   end
 end

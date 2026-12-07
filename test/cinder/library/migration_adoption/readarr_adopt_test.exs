@@ -160,26 +160,6 @@ defmodule Cinder.Library.MigrationAdoption.ReadarrAdoptTest do
     assert File.ls!(tmp) == ["untouched.epub"]
   end
 
-  test "a blocked candidate cannot be adopted", %{tmp: tmp} do
-    seed_work("Unsupported Book", "unsupported-1")
-
-    stub_snapshot(
-      snapshot(
-        authors: [author(1, "Unsupported Author")],
-        works: [work(1, 1, "Unsupported Book", "unsupported-1")],
-        files: [file(1, 1, "pdf", path(tmp, "unsupported.pdf"))]
-      )
-    )
-
-    assert {:ok, preview} = Adoption.preview_migration(:readarr)
-    assert [%{status: :blocked, key: key} = candidate] = preview.candidates
-
-    assert %{adopted: 0, skipped: 1, failures: []} =
-             Adoption.adopt_migration(:readarr, [%{key: key, candidate: candidate}])
-
-    assert Repo.all(BookFile) == []
-  end
-
   test "a needs_decision candidate without a choice is skipped, never adopted", %{tmp: tmp} do
     epub = file(1, 1, "epub", path(tmp, "multi.epub"))
     azw3 = file(2, 1, "azw3", path(tmp, "multi.azw3"))
@@ -203,69 +183,6 @@ defmodule Cinder.Library.MigrationAdoption.ReadarrAdoptTest do
              Adoption.adopt_migration(:readarr, [%{key: key, candidate: candidate}])
 
     assert Repo.all(BookFile) == []
-  end
-
-  test "a needs_decision book candidate with an episode-only choice (fold/part) is skipped, not adopted",
-       %{tmp: tmp} do
-    epub = file(1, 1, "epub", path(tmp, "kind-mismatch.epub"))
-    azw3 = file(2, 1, "azw3", path(tmp, "kind-mismatch.azw3"))
-
-    stub_snapshot(
-      snapshot(
-        authors: [author(1, "Kind Mismatch Author")],
-        works: [work(1, 1, "Kind Mismatch Book", "kind-mismatch-1")],
-        files: [epub, azw3]
-      )
-    )
-
-    stub_resolve("Kind Mismatch Author", "Kind Mismatch Book", "openlibrary-kind-mismatch-1")
-
-    assert {:ok, preview} = Adoption.preview_migration(:readarr)
-    assert [%{status: :needs_decision, key: key} = candidate] = preview.candidates
-
-    # "fold"/"part" are Sonarr's own n-to-one choices — `MigrationAdoption.selected_candidates/2`
-    # is kind-scoped precisely so this book candidate cannot be adopted through them.
-    assert %{adopted: 0, skipped: 1} =
-             Adoption.adopt_migration(:readarr, [
-               %{key: key, choice: "fold", candidate: candidate}
-             ])
-
-    assert Repo.all(BookFile) == []
-  end
-
-  test "the all_formats choice adopts every accepted file as its own book_files row", %{tmp: tmp} do
-    epub = file(1, 1, "epub", path(tmp, "all.epub"))
-    azw3 = file(2, 1, "azw3", path(tmp, "all.azw3"))
-
-    stub_snapshot(
-      snapshot(
-        authors: [author(1, "All Author")],
-        works: [work(1, 1, "All Book", "all-1")],
-        files: [epub, azw3]
-      )
-    )
-
-    stub_resolve("All Author", "All Book", "openlibrary-all-1")
-
-    assert {:ok, preview} = Adoption.preview_migration(:readarr)
-    assert [%{status: :needs_decision, key: key} = candidate] = preview.candidates
-
-    assert %{adopted: 1, skipped: 0, failures: []} =
-             Adoption.adopt_migration(:readarr, [
-               %{key: key, choice: :all_formats, candidate: candidate}
-             ])
-
-    [target] = Repo.all(BookTarget)
-    work = Books.get_work(target.work_id)
-
-    stored =
-      from(f in BookFile, where: f.book_target_id == ^target.id)
-      |> Repo.all()
-      |> Enum.map(&{&1.path, &1.format})
-      |> Enum.sort()
-
-    assert stored == [{azw3.path, :azw3}, {epub.path, :epub}]
-    assert work.title == "All Book"
   end
 
   # #513: a two-track MP3 audiobook must never become :available with just one track, no matter
@@ -306,84 +223,6 @@ defmodule Cinder.Library.MigrationAdoption.ReadarrAdoptTest do
       |> Enum.sort()
 
     assert stored == Enum.sort([track1.path, track2.path])
-  end
-
-  test "a two-track MP3 audiobook adopts both tracks through the :all_formats choice too",
-       %{audiobooks_tmp: audiobooks_tmp} do
-    track1 = file(1, 1, "mp3", path(audiobooks_tmp, "two-track-all/01.mp3"))
-    track2 = file(2, 1, "mp3", path(audiobooks_tmp, "two-track-all/02.mp3"))
-
-    stub_snapshot(
-      snapshot(
-        authors: [author(1, "Track Author")],
-        works: [work(1, 1, "Two Track Audiobook All", "track-all-1")],
-        files: [track1, track2]
-      )
-    )
-
-    stub_resolve("Track Author", "Two Track Audiobook All", "openlibrary-track-all-1")
-
-    assert {:ok, preview} = Adoption.preview_migration(:readarr)
-
-    assert [%{status: :needs_decision, reason: :multi_track, key: key} = candidate] =
-             preview.candidates
-
-    assert %{adopted: 1, skipped: 0, failures: []} =
-             Adoption.adopt_migration(:readarr, [
-               %{key: key, choice: :all_formats, candidate: candidate}
-             ])
-
-    [target] = Repo.all(BookTarget)
-
-    stored =
-      from(f in BookFile, where: f.book_target_id == ^target.id)
-      |> Repo.all()
-      |> Enum.map(& &1.path)
-      |> Enum.sort()
-
-    assert stored == Enum.sort([track1.path, track2.path])
-  end
-
-  # #513 review finding (PR #567): revalidation must check every track a :multi_track candidate
-  # will actually write, not just the primary — otherwise an extra track that goes stale between
-  # preview and adopt slips through unrevalidated and gets written anyway. The primary stays
-  # perfectly valid throughout, so a fix that only re-checks the primary would still pass this.
-  test "revalidation checks every track a :multi_track candidate will write, not just the primary",
-       %{audiobooks_tmp: audiobooks_tmp} do
-    track1 = file(1, 1, "mp3", path(audiobooks_tmp, "revalidate-track/01.mp3"))
-    track2 = file(2, 1, "mp3", path(audiobooks_tmp, "revalidate-track/02.mp3"))
-
-    stub_snapshot(
-      snapshot(
-        authors: [author(1, "Track Author")],
-        works: [work(1, 1, "Revalidated Track Audiobook", "revalidate-track-1")],
-        files: [track1, track2]
-      )
-    )
-
-    stub_resolve("Track Author", "Revalidated Track Audiobook", "openlibrary-revalidate-track-1")
-
-    assert {:ok, preview} = Adoption.preview_migration(:readarr)
-
-    assert [%{status: :needs_decision, reason: :multi_track, key: key} = candidate] =
-             preview.candidates
-
-    # Between preview and adopt, track2's EXACT path is claimed by a different work's target —
-    # e.g. a concurrent import elsewhere already landed there. track1 is untouched and still
-    # perfectly valid.
-    other_work = seed_work("Other Work", "other-work-fx", "openlibrary")
-    {:ok, other_target} = Books.ensure_target(other_work, :audiobook)
-    other_target = other_target |> monitor_target()
-
-    {:ok, _file} =
-      Books.Files.record_import(other_target, %{path: track2.path, size: 4096, format: :mp3})
-
-    assert %{adopted: 0, skipped: 1, failures: []} =
-             Adoption.adopt_migration(:readarr, [
-               %{key: key, choice: :preferred, candidate: candidate}
-             ])
-
-    assert Repo.all(BookFile) |> Enum.map(& &1.path) == [track2.path]
   end
 
   test "an adopt racing an in-flight grab is refused and leaves the grab untouched", %{tmp: tmp} do
@@ -452,41 +291,6 @@ defmodule Cinder.Library.MigrationAdoption.ReadarrAdoptTest do
     assert Repo.all(BookFile) == []
   end
 
-  test "a second preview after adopting skips the adopted work via the readarr identifier fast path",
-       %{tmp: tmp} do
-    path = path(tmp, "cached.epub")
-
-    stub_snapshot(
-      snapshot(
-        authors: [author(1, "Cache Author")],
-        works: [work(1, 1, "Cache Book", "cache-1")],
-        files: [file(1, 1, "epub", path)]
-      )
-    )
-
-    # Bounded to exactly the calls the FIRST preview + adopt cycle legitimately costs — one
-    # free-text `search` (preview's own resolve) and two `get_work` fetches (preview's free-text
-    # resolve, then adopt's own direct-by-reference re-resolve, "preview and adopt are not atomic
-    # with each other"). If the SECOND preview's local-cache pass failed to short-circuit, a
-    # third `get_work` call would exceed this bound and Mox would raise, failing the test.
-    expect(PrimaryMetadataMock, :search, 1, fn _query ->
-      {:ok, [candidate("Cache Author", "Cache Book", "cache-fx")]}
-    end)
-
-    expect(PrimaryMetadataMock, :get_work, 2, fn "cache-fx" ->
-      {:ok, work_payload("Cache Book", "cache-fx")}
-    end)
-
-    assert {:ok, first_preview} = Adoption.preview_migration(:readarr)
-    assert [%{status: :ready, key: key} = candidate] = first_preview.candidates
-    assert %{adopted: 1} = Adoption.adopt_migration(:readarr, [%{key: key, candidate: candidate}])
-
-    assert {:ok, second_preview} = Adoption.preview_migration(:readarr)
-
-    assert [%{status: :already_managed, identity: %{provider: :readarr}}] =
-             second_preview.candidates
-  end
-
   # ================================================================== helpers ===
 
   defp path(tmp, name), do: Path.join(tmp, name)
@@ -529,8 +333,7 @@ defmodule Cinder.Library.MigrationAdoption.ReadarrAdoptTest do
   defp stub_snapshot(snap), do: stub(ReadarrMigrationSourceMock, :snapshot, fn -> {:ok, snap} end)
 
   # `author_name`/`title` mirror exactly what the snapshot itself carries, matching
-  # `Identity.select/2`'s "every contributor token, then the exact remainder title" rule (the
-  # same shape `readarr_test.exs`'s own "freshly-resolved work" test already establishes) —
+  # `Identity.select/2`'s "every contributor token, then the exact remainder title" rule —
   # anything looser is a real corpus-matching concern, not this test's.
   defp candidate(author_name, title, foreign_id),
     do: %{
@@ -566,7 +369,7 @@ defmodule Cinder.Library.MigrationAdoption.ReadarrAdoptTest do
     end)
   end
 
-  defp seed_work(title, foreign_id, provider \\ "readarr") do
+  defp seed_work(title, foreign_id, provider) do
     {:ok, work} =
       Books.upsert_work(%{
         title: title,

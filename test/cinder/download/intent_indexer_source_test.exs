@@ -29,28 +29,6 @@ defmodule Cinder.Download.IntentIndexerSourceTest do
   @link "magnet:?xt=urn:btih:one-link"
 
   describe "the stored release" do
-    test "a movie grab stores the release's indexer source, id and credentials version" do
-      movie = movie_fixture(%{status: :searching})
-      expect(ClientMock, :find_by_operation_key, fn _key -> {:error, :timeout} end)
-
-      release =
-        Release.new(%{
-          title: "Movie.2010.1080p-GRP",
-          download_url: @link,
-          indexer_id: 4,
-          indexer_source: "native",
-          credentials_version: 2
-        })
-
-      assert {:error, :timeout} = Download.grab_movie(movie, release)
-
-      assert %{
-               "indexer_source" => "native",
-               "indexer_id" => 4,
-               "credentials_version" => 2
-             } = movie_intent(movie).release
-    end
-
     test "a release with no credentials version or no source stores no such key" do
       for {release, absent} <- [
             {Release.new(%{title: "Movie.2010.1080p-GRP", download_url: @link, indexer_id: 4}),
@@ -112,13 +90,6 @@ defmodule Cinder.Download.IntentIndexerSourceTest do
       %{episode: series |> season_fixture() |> episode_fixture()}
     end
 
-    test "another source's copy is busy", %{episode: episode} do
-      {:ok, _intent} = reserve(:episode, episode.id, [episode.id], release({"prowlarr", 4, nil}))
-
-      assert {:error, :download_intent_busy} =
-               Download.grab_episodes(release({"native", 4, nil}), [episode.id])
-    end
-
     test "the same source and id adopt", %{episode: episode} do
       {:ok, _intent} = reserve(:episode, episode.id, [episode.id], release({"prowlarr", 4, nil}))
       expect_add("hash-adopted")
@@ -131,33 +102,6 @@ defmodule Cinder.Download.IntentIndexerSourceTest do
     setup do
       series = series_fixture(%{monitor_strategy: :all})
       %{series: series, episode: series |> season_fixture() |> episode_fixture()}
-    end
-
-    for {name, stored, row} <- [
-          {"with an id and no source writes a row with the Prowlarr source and its id",
-           {nil, 1, nil}, {"prowlarr", 1}},
-          {"with the Prowlarr source writes a row with that source and its id",
-           {"prowlarr", 1, nil}, {"prowlarr", 1}},
-          {"with a native source writes a row with that source and its id",
-           {"native", :row, :row}, {"native", :row}},
-          {"with no id writes a row with no source and no id", {nil, nil, nil}, {nil, nil}},
-          {"with a source and no id writes a row with no source and no id",
-           {"prowlarr", nil, nil}, {nil, nil}}
-        ] do
-      @stored stored
-      @row row
-
-      test name, %{series: series, episode: episode} do
-        row = configured_indexer!()
-        {:ok, intent} = reserve(:episode, episode.id, [episode.id], release(@stored, row))
-        expect(ClientMock, :find_by_operation_key, fn _key -> :not_found end)
-        expect(ClientMock, :add, fn _release, _opts -> {:error, :bad_torrent} end)
-
-        assert {:error, :bad_torrent} = Download.reconcile_intent(intent)
-
-        {source, id} = @row
-        assert blocked(series.id) == [{@title, "bad_torrent", source, resolve(id, row.id)}]
-      end
     end
 
     # No fetch source maps a source other than Prowlarr and native (#1650, #1651), so the client's

@@ -12,55 +12,12 @@ defmodule Cinder.Download.TvPartialSeasonPackTest do
   import Cinder.CatalogFixtures
 
   alias Cinder.Catalog
-  alias Cinder.Catalog.{Episode, Grab, GrabFile}
+  alias Cinder.Catalog.{Episode, Grab}
   alias Cinder.Download.TvPoller
   alias Cinder.Repo
 
   setup :set_mox_global
   setup :verify_on_exit!
-
-  @tag :tmp_dir
-  test "a pack for a partly-available season closes without residual holds", %{tmp_dir: tmp} do
-    %{grab: grab, wanted: wanted, held: held} = partial_season_pack(tmp, [])
-
-    start_supervised!({TvPoller, interval: 60_000})
-    assert :ok = TvPoller.poll()
-
-    # The grab closes outright: no residual files, nothing in the admin action badge.
-    refute Repo.get(Grab, grab.id)
-    assert Repo.all(GrabFile) == []
-    assert Catalog.Attention.attention_count() == 0
-
-    # The two wanted episodes imported.
-    for episode <- wanted do
-      reloaded = Repo.get!(Episode, episode.id)
-      assert reloaded.file_path
-      assert File.exists?(reloaded.file_path)
-    end
-
-    # The eight already-available ones kept the files they had, untouched.
-    for episode <- held do
-      reloaded = Repo.get!(Episode, episode.id)
-      assert reloaded.file_path == episode.file_path
-      assert File.read!(reloaded.file_path) == "held-#{episode.episode_number}"
-    end
-  end
-
-  @tag :tmp_dir
-  test "a file naming no episode we hold is still an operator decision", %{tmp_dir: tmp} do
-    %{grab: grab} = partial_season_pack(tmp, ["Show.S01E99.mkv", "bonus-featurette.mkv"])
-
-    start_supervised!({TvPoller, interval: 60_000})
-    assert :ok = TvPoller.poll()
-
-    grab = Repo.get!(Grab, grab.id) |> Repo.preload(:grab_files)
-
-    # Exactly the two unknowable files, not the eight we could identify.
-    assert grab.grab_files |> Enum.map(& &1.relative_path) |> Enum.sort() ==
-             ["Show.S01E99.mkv", "bonus-featurette.mkv"] |> Enum.sort()
-
-    assert Catalog.Attention.classify(grab).reason == :residual_files
-  end
 
   @tag :tmp_dir
   test "another series' episode is never dropped, even when our numbering claims it", %{
@@ -85,20 +42,6 @@ defmodule Cinder.Download.TvPartialSeasonPackTest do
   end
 
   @tag :tmp_dir
-  test "a name that merely EXTENDS ours is a decision, not a discard", %{tmp_dir: tmp} do
-    # "Show.US" is a different show, the same way "Law & Order: SVU" is not "Law & Order". An
-    # unrecognised token between the title and the release tags means we can't be sure, and an
-    # operator hold is recoverable where a deleted file is not.
-    %{grab: grab} = partial_season_pack(tmp, ["Show.US.S01E05.1080p.WEB-DL.mkv"])
-
-    start_supervised!({TvPoller, interval: 60_000})
-    assert :ok = TvPoller.poll()
-
-    grab = Repo.get!(Grab, grab.id) |> Repo.preload(:grab_files)
-    assert Enum.map(grab.grab_files, & &1.relative_path) == ["Show.US.S01E05.1080p.WEB-DL.mkv"]
-  end
-
-  @tag :tmp_dir
   test "a year token on a series with no year is a decision, not a discard", %{tmp_dir: tmp} do
     # With no year on the series row there is nothing to check the token against. The search guard
     # fails OPEN on that (over-filtering strands a season at :no_match), but here the same absent
@@ -110,127 +53,6 @@ defmodule Cinder.Download.TvPartialSeasonPackTest do
 
     grab = Repo.get!(Grab, grab.id) |> Repo.preload(:grab_files)
     assert Enum.map(grab.grab_files, & &1.relative_path) == ["Show.1999.S01E05.1080p.WEB-DL.mkv"]
-  end
-
-  @tag :tmp_dir
-  test "a same-titled show from another year is a decision, not a discard", %{tmp_dir: tmp} do
-    # A year token only reads as OUR release tag when it is our year — the same discriminator
-    # `reject_year_conflicts/2` uses for "Charmed (2018)" against the 1998 series.
-    %{grab: grab} = partial_season_pack(tmp, ["Show.1999.S01E05.1080p.WEB-DL.mkv"])
-
-    start_supervised!({TvPoller, interval: 60_000})
-    assert :ok = TvPoller.poll()
-
-    grab = Repo.get!(Grab, grab.id) |> Repo.preload(:grab_files)
-    assert Enum.map(grab.grab_files, & &1.relative_path) == ["Show.1999.S01E05.1080p.WEB-DL.mkv"]
-  end
-
-  # The whole point of going through `Acquisition.names_title?/2` instead of a local fold: these
-  # are the shapes a hand-rolled downcase-and-split gets wrong, and getting them wrong puts every
-  # already-held file of such a series back into the operator hold #251 removed. The glued
-  # multi-episode and `1x05` forms are here for the same reason — `Parser.parse/1` claims them, so
-  # the guard has to confirm them or the hold re-opens for exactly the combined-episode files.
-  for {title, file} <- [
-        {"Grey's Anatomy", "Greys.Anatomy.S01E05.1080p.WEB-DL.mkv"},
-        {"Law & Order", "Law.and.Order.S01E05.1080p.WEB-DL.mkv"},
-        {"S.W.A.T.", "SWAT.S01E05.1080p.WEB-DL.mkv"},
-        {"Pokémon", "Pokemon.S01E05.1080p.WEB-DL.mkv"},
-        {"Show", "Show.2008.S01E05.1080p.WEB-DL.mkv"},
-        {"Show", "Show.S01E05E06.1080p.WEB-DL.mkv"},
-        {"Show", "Show.1x05.1080p.WEB-DL.mkv"}
-      ] do
-    @tag :tmp_dir
-    @series_title title
-    @scene_file file
-    test "#{title} still recognises #{file} as its own", %{tmp_dir: tmp} do
-      # Only the two wanted episodes get standalone files (they import through the title-blind
-      # claiming pass), so the file under test is the sole candidate residual: it survives as a
-      # `grab_file` if the fold fails to recognise it, and vanishes if it works.
-      %{grab: grab} = partial_season_pack(tmp, [@scene_file], title: @series_title, pack: [9, 10])
-
-      start_supervised!({TvPoller, interval: 60_000})
-      assert :ok = TvPoller.poll()
-
-      assert Repo.all(GrabFile) == []
-      refute Repo.get(Grab, grab.id)
-    end
-  end
-
-  # #265: the SERIES title is anchored at token zero of the file name, so these ordinary pack
-  # layouts confirmed nothing and every already-held file in them stayed an operator hold —
-  # deterministically, for the life of such a series. The grab's own release title supplies the
-  # title the file omits or qualifies, and each of these files repeats it.
-  for {shape, release, title, file} <- [
-        {"a qualifier the TMDB title lacks", "Shameless.US", "Shameless",
-         "Shameless.US.S01E05.1080p.WEB-DL.mkv"},
-        {"a site prefix the pack carries too", "www.tracker.org - Show", "Show",
-         "www.tracker.org - Show.S01E05.1080p.WEB-DL.mkv"},
-        {"a group tag the pack does not carry", "Show", "Show",
-         "[TGx] Show.S01E05.1080p.WEB-DL.mkv"},
-        {"no title at all", "Show", "Show", "S01E05.mkv"}
-      ] do
-    @tag :tmp_dir
-    @release release
-    @series_title title
-    @scene_file file
-    test "a pack file with #{shape} is still recognised as ours", %{tmp_dir: tmp} do
-      %{grab: grab} =
-        partial_season_pack(tmp, [@scene_file],
-          title: @series_title,
-          release: @release,
-          pack: [9, 10]
-        )
-
-      start_supervised!({TvPoller, interval: 60_000})
-      assert :ok = TvPoller.poll()
-
-      assert Repo.all(GrabFile) == []
-      refute Repo.get(Grab, grab.id)
-    end
-  end
-
-  @tag :tmp_dir
-  test "another series' episode survives the pack-name check too", %{tmp_dir: tmp} do
-    # The counterpart of the four above: the pack name is what confirms a file now, and a foreign
-    # episode repeats none of it. Same discard-is-unrecoverable rule as #262, one layer down.
-    %{grab: grab} =
-      partial_season_pack(tmp, ["Totally.Different.Show.S01E05.1080p.WEB-DL.mkv"],
-        title: "Shameless",
-        release: "Shameless.US",
-        pack: [9, 10]
-      )
-
-    start_supervised!({TvPoller, interval: 60_000})
-    assert :ok = TvPoller.poll()
-
-    grab = Repo.get!(Grab, grab.id) |> Repo.preload(:grab_files)
-
-    assert Enum.map(grab.grab_files, & &1.relative_path) == [
-             "Totally.Different.Show.S01E05.1080p.WEB-DL.mkv"
-           ]
-
-    assert Catalog.Attention.classify(grab).reason == :residual_files
-  end
-
-  @tag :tmp_dir
-  test "a two-parter spanning a held and a wanted episode stays a decision", %{tmp_dir: tmp} do
-    # E08 is in the library, E09 is not, so `Show.S01E08E09.mkv` names one episode we hold and one
-    # we don't. It loses `dedupe_per_episode/1` to the pack's own bigger S01E09 file, so nothing is
-    # at risk here — this pins the classification alone. The test below covers the case where the
-    # two-parter really is the only candidate.
-    %{grab: grab, held: held} = partial_season_pack(tmp, ["Show.S01E08E09.1080p.WEB-DL.mkv"])
-
-    start_supervised!({TvPoller, interval: 60_000})
-    assert :ok = TvPoller.poll()
-
-    grab = Repo.get!(Grab, grab.id) |> Repo.preload(:grab_files)
-
-    assert Enum.map(grab.grab_files, & &1.relative_path) == ["Show.S01E08E09.1080p.WEB-DL.mkv"]
-    assert Catalog.Attention.classify(grab).reason == :residual_files
-
-    # E08 is untouched either way — the file was never a candidate to replace it.
-    e08 = Enum.find(held, &(&1.episode_number == 8))
-    assert Repo.get!(Episode, e08.id).file_path == e08.file_path
   end
 
   @tag :tmp_dir

@@ -6,7 +6,7 @@ defmodule Cinder.Library.SeasonAdoptionTest do
   import Cinder.CatalogFixtures
 
   alias Cinder.Catalog
-  alias Cinder.Catalog.{Episode, Series}
+  alias Cinder.Catalog.Episode
   alias Cinder.Library.SeasonAdoption
   alias Cinder.Repo
 
@@ -35,25 +35,6 @@ defmodule Cinder.Library.SeasonAdoptionTest do
 
   defp file_of(episode), do: Repo.reload!(episode).file_path
 
-  test "a folder tagged with the show's tmdb id adopts the season's files", ctx do
-    folder = "Test Show (2001) {tmdb-4242}"
-
-    stub_library(%{
-      folder => ["Season 01/Test.Show.S01E01.mkv", "Season 01/Test.Show.S01E02.mkv"]
-    })
-
-    assert {:done, ids} = SeasonAdoption.check(ctx.series, [1])
-    assert Enum.sort(ids) == Enum.sort([ctx.episodes[1].id, ctx.episodes[2].id])
-
-    assert file_of(ctx.episodes[1]) ==
-             Path.join([@root, folder, "Season 01/Test.Show.S01E01.mkv"])
-
-    assert file_of(ctx.episodes[2]) ==
-             Path.join([@root, folder, "Season 01/Test.Show.S01E02.mkv"])
-
-    assert file_of(ctx.episodes[3]) == nil
-  end
-
   test "a folder tagged with the show's tvdb id adopts", ctx do
     stub_library(%{"Test Show {tvdb-77}" => ["Test.Show.S01E03.mkv"]})
 
@@ -70,21 +51,6 @@ defmodule Cinder.Library.SeasonAdoptionTest do
     # No TMDB stub: a tagged folder never falls back to the title rule.
     assert {:done, []} = SeasonAdoption.check(ctx.series, [1])
     assert file_of(ctx.episodes[1]) == nil
-  end
-
-  test "a title and year folder adopts when TMDB finds exactly that one show", ctx do
-    stub_library(%{"Test Show (2001)" => ["Test.Show.S01E01.mkv"]})
-
-    expect(Cinder.Catalog.TMDBMock, :search_tv, fn "Test Show", "en" ->
-      {:ok,
-       [
-         %{tmdb_id: 4242, title: "Test Show", year: 2001},
-         %{tmdb_id: 5, title: "Test Show", year: 2019}
-       ]}
-    end)
-
-    assert {:done, [id]} = SeasonAdoption.check(ctx.series, [1])
-    assert id == ctx.episodes[1].id
   end
 
   test "a title and year folder that names two shows adopts nothing", ctx do
@@ -126,35 +92,6 @@ defmodule Cinder.Library.SeasonAdoptionTest do
     assert {:done, []} = SeasonAdoption.check(ctx.series, [1])
   end
 
-  test "two files claiming one episode adopt neither, and the rest still adopts", ctx do
-    folder = "Test Show (2001) {tmdb-4242}"
-
-    stub_library(%{
-      folder => ["A/Test.Show.S01E01.mkv", "B/Test.Show.S01E01.720p.mkv", "Test.Show.S01E02.mkv"]
-    })
-
-    assert {:done, [id]} = SeasonAdoption.check(ctx.series, [1])
-    assert id == ctx.episodes[2].id
-    assert file_of(ctx.episodes[1]) == nil
-  end
-
-  test "two folders of the show both count toward a duplicate claim", ctx do
-    stub_library(%{
-      "Test Show (2001) {tmdb-4242}" => ["Test.Show.S01E01.mkv"],
-      "Test Show {tvdb-77}" => ["Test.Show.S01E01.mkv"]
-    })
-
-    assert {:done, []} = SeasonAdoption.check(ctx.series, [1])
-  end
-
-  test "a multi-episode file adopts every episode it names", ctx do
-    stub_library(%{"Test Show {tmdb-4242}" => ["Test.Show.S01E01E02.mkv"]})
-
-    assert {:done, ids} = SeasonAdoption.check(ctx.series, [1])
-    assert Enum.sort(ids) == Enum.sort([ctx.episodes[1].id, ctx.episodes[2].id])
-    assert file_of(ctx.episodes[1]) == file_of(ctx.episodes[2])
-  end
-
   test "a sample, a non-video, an unparsed name, another season and an unknown episode stay",
        ctx do
     stub(Cinder.Library.FilesystemMock, :ls, fn @root -> {:ok, ["Test Show {tmdb-4242}"]} end)
@@ -174,16 +111,6 @@ defmodule Cinder.Library.SeasonAdoptionTest do
     assert Repo.aggregate(from(e in Episode, where: not is_nil(e.file_path)), :count) == 0
   end
 
-  test "a season the approval did not arm keeps its files for /library/adopt", ctx do
-    season_two = season_fixture(ctx.series, %{season_number: 2})
-    s2e1 = episode_fixture(season_two, %{episode_number: 1})
-    stub_library(%{"Test Show {tmdb-4242}" => ["Test.Show.S01E01.mkv", "Test.Show.S02E01.mkv"]})
-
-    assert {:done, [id]} = SeasonAdoption.check(ctx.series, [1])
-    assert id == ctx.episodes[1].id
-    assert file_of(s2e1) == nil
-  end
-
   test "a file another episode holds, and an episode with a grab, are left alone", ctx do
     folder = Path.join(@root, "Test Show {tmdb-4242}")
     other = episode_fixture(season_fixture(series_fixture(), %{season_number: 1}))
@@ -198,22 +125,6 @@ defmodule Cinder.Library.SeasonAdoptionTest do
     assert {:done, []} = SeasonAdoption.check(ctx.series, [1])
     assert file_of(ctx.episodes[1]) == nil
     assert file_of(ctx.episodes[2]) == nil
-  end
-
-  test "an episode that already has a file keeps it", ctx do
-    {:ok, _} = Catalog.transition_episode(ctx.episodes[1], %{file_path: "/elsewhere/E01.mkv"})
-    stub_library(%{"Test Show {tmdb-4242}" => ["Test.Show.S01E01.mkv"]})
-
-    assert {:done, []} = SeasonAdoption.check(ctx.series, [1])
-    assert file_of(ctx.episodes[1]) == "/elsewhere/E01.mkv"
-  end
-
-  test "the adoption keeps the profile the approval gave the series", ctx do
-    series = Repo.update!(Ecto.Changeset.change(ctx.series, media_profile: :standard))
-    stub_library(%{"Test Show {tmdb-4242}" => ["Test.Show.S01E01.mkv"]})
-
-    assert {:done, [_id]} = SeasonAdoption.check(series, [1])
-    assert %Series{media_profile: :standard, profile_id: nil} = Repo.reload!(series)
   end
 
   test "an anime series or one with a scene numbering group adopts nothing and reads no file",

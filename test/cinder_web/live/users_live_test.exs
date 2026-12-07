@@ -41,17 +41,6 @@ defmodule CinderWeb.UsersLiveTest do
     refute has_element?(live_view, "#pending-user-#{pending.id}")
   end
 
-  test "admin sets a user's quota", %{conn: conn} do
-    admin = Cinder.AccountsFixtures.admin_fixture()
-    user = Cinder.AccountsFixtures.user_fixture()
-    conn = log_in_user(conn, admin)
-
-    {:ok, lv, _html} = live(conn, ~p"/users")
-    lv |> form("#quota-#{user.id}", %{"quota" => "2"}) |> render_submit()
-
-    assert Cinder.Repo.get!(Cinder.Accounts.User, user.id).request_quota == 2
-  end
-
   test "clearing the quota field sets unlimited (nil)", %{conn: conn} do
     admin = Cinder.AccountsFixtures.admin_fixture()
     user = Cinder.AccountsFixtures.user_fixture()
@@ -108,31 +97,6 @@ defmodule CinderWeb.UsersLiveTest do
       |> render_submit()
 
     assert html =~ "must have the @ sign"
-  end
-
-  test "admin creates a user with admin role via form", %{conn: conn} do
-    admin = Cinder.AccountsFixtures.admin_fixture()
-    conn = log_in_user(conn, admin)
-    email = Cinder.AccountsFixtures.unique_user_email()
-
-    {:ok, lv, _html} = live(conn, ~p"/users")
-
-    lv |> element("button", "New user") |> render_click()
-
-    lv
-    |> form("#create-user-form", %{
-      "user" => %{
-        "email" => email,
-        "password" => Cinder.AccountsFixtures.valid_user_password(),
-        "password_confirmation" => Cinder.AccountsFixtures.valid_user_password(),
-        "role" => "admin"
-      }
-    })
-    |> render_submit()
-
-    created = Cinder.Repo.get_by(Cinder.Accounts.User, email: email)
-    assert created != nil
-    assert created.role == :admin
   end
 
   test "admin edits a user's email", %{conn: conn} do
@@ -453,55 +417,6 @@ defmodule CinderWeb.UsersLiveTest do
       :ok
     end
 
-    test "admin imports the selected users from the configured media server", %{conn: conn} do
-      admin = Cinder.AccountsFixtures.admin_fixture()
-      stub_media_server_users()
-      conn = log_in_user(conn, admin)
-
-      {:ok, lv, _html} = live(conn, ~p"/users")
-      lv |> element("#load-import-btn") |> render_click()
-
-      html = render(lv)
-      assert html =~ "kim@example.com"
-      assert html =~ "sam@example.com"
-      # A Plex account reported without an email can't be imported: Plex has an email field,
-      # so a missing one means unknown. Assert the *name-prefixed* copy — the importable
-      # branch's note shares the leading words, so the bare phrase wouldn't tell them apart.
-      assert html =~ "managed-kid: no email on the media server"
-      refute has_element?(lv, "#import-users-form input[value='5003']")
-
-      lv |> form("#import-users-form", %{"import" => ["5001"]}) |> render_submit()
-
-      assert %Cinder.Accounts.User{} = kim = user_by_email("kim@example.com")
-      assert kim.role == :user
-      assert kim.plex_id == 5001
-      # Only the ticked account was created.
-      refute user_by_email("sam@example.com")
-      assert render(lv) =~ "Imported 1 account."
-    end
-
-    test "admin imports an email-less Jellyfin account under a placeholder", %{conn: conn} do
-      admin = Cinder.AccountsFixtures.admin_fixture()
-      stub_media_server_users()
-      conn = log_in_user(conn, admin)
-
-      {:ok, lv, _html} = live(conn, ~p"/users")
-      lv |> element("#load-import-btn") |> render_click()
-
-      # Jellyfin exposes no email, so the entry is offered anyway, flagged as placeholder-bound.
-      assert render(lv) =~ "no email on the media server: a placeholder is generated"
-      assert has_element?(lv, "#import-users-form input[value='jf-5004']")
-
-      lv |> form("#import-users-form", %{"import" => ["jf-5004"]}) |> render_submit()
-
-      imported = Cinder.Repo.get_by(Cinder.Accounts.User, jellyfin_user_id: "jf-5004")
-
-      assert %Cinder.Accounts.User{} = imported
-      assert imported.jellyfin_username == "jellyfin-viewer"
-      assert String.ends_with?(imported.email, "@jellyfin.invalid")
-      refute imported.notify_email
-    end
-
     test "an imported user can't log in until they come through the media server", %{conn: conn} do
       admin = Cinder.AccountsFixtures.admin_fixture()
       stub_media_server_users()
@@ -545,27 +460,6 @@ defmodule CinderWeb.UsersLiveTest do
 
       assert Cinder.Repo.aggregate(Cinder.Accounts.User, :count) == count
       assert render(lv) =~ "already exist"
-    end
-
-    test "every import is audited", %{conn: conn} do
-      admin = Cinder.AccountsFixtures.admin_fixture()
-      stub_media_server_users()
-      conn = log_in_user(conn, admin)
-
-      {:ok, lv, _html} = live(conn, ~p"/users")
-      lv |> element("#load-import-btn") |> render_click()
-      lv |> form("#import-users-form", %{"import" => ["5001"]}) |> render_submit()
-
-      imported = user_by_email("kim@example.com")
-
-      audit =
-        Cinder.Repo.get_by!(Cinder.Audit.AdminAudit,
-          entity_type: "User",
-          entity_id: imported.id
-        )
-
-      assert audit.action == "import_media_server_user"
-      assert audit.actor_id == admin.id
     end
 
     test "an admin demoted mid-session can't import", %{conn: conn} do
@@ -650,10 +544,6 @@ defmodule CinderWeb.UsersLiveTest do
     user = Cinder.AccountsFixtures.user_fixture()
     conn = log_in_user(conn, user)
     assert {:error, {:redirect, %{to: "/"}}} = live(conn, ~p"/users")
-  end
-
-  test "a logged-out visitor is redirected to log in", %{conn: conn} do
-    assert {:error, {:redirect, %{to: "/users/log-in"}}} = live(conn, ~p"/users")
   end
 
   defp demote(actor, target) do

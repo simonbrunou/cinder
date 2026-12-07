@@ -35,9 +35,8 @@ control run past the limit exits 2.
 Under a killed mutant it then prints the failures from the run's failure record, not from its
 output, where a line a passing test prints can look like a failure header. Before each run the
 script empties a file in a folder of its own and names it in the CINDER_MUTATION_FAILURES env var.
-It makes that folder in MUTATION_CHECK_TMPDIR, /var/tmp when unset or empty, and not in the dev
-shell's temp folder, the /tmp tmpfs every session shares
-(test/code_health/script_temp_dir_test.exs).
+It makes that folder in MUTATION_CHECK_TMPDIR, or in /var/tmp when that is unset or empty. The
+default keeps it out of the dev shell's temp folder, the /tmp tmpfs every session shares.
 The `Cinder.MutationFailures` formatter, which test/test_helper.exs lists, appends to it the
 block ExUnit formats for each failed test or `setup_all`. For each block the script prints its
 numbered header (`failed: 1) test ...`). Under it, for each failure ExUnit reports there, it

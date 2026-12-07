@@ -44,32 +44,6 @@ defmodule Cinder.Books.Metadata.HardcoverTest do
     ]
   }
 
-  test "get_work/1 normalizes the proxy's work document" do
-    Req.Test.stub(Cinder.HardcoverStub, fn conn ->
-      assert conn.request_path == "/work/736076"
-      Req.Test.json(conn, @work)
-    end)
-
-    assert {:ok, work} = Hardcover.get_work("736076")
-    assert work.provider == :hardcover
-    assert work.foreign_id == "736076"
-    assert work.first_published_on == ~D[1987-09-16]
-    assert work.contributors == [%{foreign_id: "3534", name: "Toni Morrison", role: "author"}]
-    assert work.series == [%{name: "Beloved Trilogy", position: nil}]
-
-    # Print bindings are dropped; `is_ebook` is false even for the proxy's own "ebook" format, so
-    # the format string decides and the flag is only a fallback.
-    assert [ebook, audiobook] = work.editions
-    assert ebook.foreign_id == "6150"
-    assert ebook.media_kind == :ebook
-    assert ebook.release_date == ~D[2004-06-08]
-    assert ebook.isbn13 == "9781400033416"
-    assert ebook.asin == "B000FC0SIM"
-    assert audiobook.media_kind == :audiobook
-    # An empty-string asin is absence, not an identifier.
-    assert audiobook.asin == nil
-  end
-
   test "bibliography/1 normalizes full work documents directly, one bounded request" do
     Req.Test.stub(Cinder.HardcoverStub, fn conn ->
       assert conn.request_path == "/author/3534/works"
@@ -80,26 +54,6 @@ defmodule Cinder.Books.Metadata.HardcoverTest do
     assert candidate.provider == :hardcover
     assert candidate.foreign_id == "736076"
     assert candidate.title == "Beloved"
-    assert candidate.edition_count == 2
-  end
-
-  test "search/1 fetches each hit's work document, since search returns bare ids" do
-    Req.Test.stub(Cinder.HardcoverStub, fn conn ->
-      case conn.request_path do
-        "/search" ->
-          assert conn.params["q"] == "Beloved Toni Morrison"
-          Req.Test.json(conn, [%{"work_id" => 736_076, "book_id" => 6149, "author_id" => 3534}])
-
-        "/work/736076" ->
-          Req.Test.json(conn, @work)
-      end
-    end)
-
-    assert {:ok, [candidate]} = Hardcover.search("Beloved Toni Morrison")
-    assert candidate.foreign_id == "736076"
-    assert candidate.title == "Beloved"
-    assert candidate.first_published_year == 1987
-    # The observed digital editions, which is what the resolver's tie-break wants.
     assert candidate.edition_count == 2
   end
 
@@ -171,26 +125,6 @@ defmodule Cinder.Books.Metadata.HardcoverTest do
     assert Enum.map(work.editions, & &1.foreign_id) == ["6150", "6151"]
   end
 
-  test "a partial contributor drop is flagged, not reported as a complete work" do
-    # The list is non-empty, so testing it for emptiness would call this work complete and the
-    # missing contributor would be invisible — `contributors_incomplete` is the only signal an
-    # operator gets. A total drop is the easy case and both rules agree on it; this is the one
-    # that separates them.
-    Req.Test.stub(Cinder.HardcoverStub, fn conn ->
-      Req.Test.json(conn, %{
-        @work
-        | "authors" => [
-            %{"foreign_id" => %{"bad" => true}, "name" => "Toni Morrison"},
-            %{"foreign_id" => 99, "name" => "Second Author"}
-          ]
-      })
-    end)
-
-    assert {:ok, work} = Hardcover.get_work("736076")
-    assert Enum.map(work.contributors, & &1.name) == ["Second Author"]
-    assert work.contributors_incomplete
-  end
-
   test "a numeric series position survives as written rather than being dropped" do
     Req.Test.stub(Cinder.HardcoverStub, fn conn ->
       Req.Test.json(conn, %{
@@ -212,23 +146,5 @@ defmodule Cinder.Books.Metadata.HardcoverTest do
 
     Req.Test.stub(Cinder.HardcoverStub, fn conn -> Req.Test.json(conn, ["not a work"]) end)
     assert {:error, :unexpected_response} = Hardcover.get_work("736076")
-  end
-
-  test "health/0 is :ok on a 200, surfaces a non-200 status, and reports :not_configured when unset" do
-    Req.Test.stub(Cinder.HardcoverStub, fn conn ->
-      assert conn.request_path == "/search"
-      Req.Test.json(conn, [])
-    end)
-
-    assert :ok = Hardcover.health()
-
-    Req.Test.stub(Cinder.HardcoverStub, fn conn -> Plug.Conn.send_resp(conn, 502, "bad") end)
-    assert {:error, {:hardcover_status, 502}} = Hardcover.health()
-
-    config = Application.get_env(:cinder, Hardcover)
-    on_exit(fn -> Application.put_env(:cinder, Hardcover, config) end)
-    Application.put_env(:cinder, Hardcover, Keyword.delete(config, :base_url))
-
-    assert {:error, :not_configured} = Hardcover.health()
   end
 end

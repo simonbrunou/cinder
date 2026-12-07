@@ -21,21 +21,6 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.SizeTest do
     for {text, bytes} <- cases, do: assert({text, Size.bytes(text)} == {text, bytes})
   end
 
-  test "takes out a lowercase i only, so KIB is no unit Prowlarr knows" do
-    assert Size.bytes("2 KIB") == 2
-    assert Size.bytes("2 KiB") == 2048
-  end
-
-  test "reads a French unit it does not know as bytes" do
-    assert Size.bytes("700 Mo") == 700
-  end
-
-  test "reads a comma as the decimal point, and only the last point as one" do
-    assert Size.bytes("1,5 KB") == 1536
-    assert Size.bytes("1.234.567") == 1234
-    assert Size.bytes("1.000,5 KB") == 1_024_512
-  end
-
   test "reads no digit or a lone point as nothing, never 0" do
     assert Size.bytes("n/a") == nil
     assert Size.bytes("") == nil

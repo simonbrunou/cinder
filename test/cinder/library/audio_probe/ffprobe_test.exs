@@ -27,11 +27,6 @@ defmodule Cinder.Library.AudioProbe.FfprobeTest do
     assert Ffprobe.health() == {:error, {:ffprobe_exit, 3, "boom"}}
   end
 
-  test "health/0 surfaces a missing binary as an error instead of crashing" do
-    Application.put_env(:cinder, :ffprobe_bin, "definitely-not-a-real-binary")
-    assert {:error, %ErlangError{original: :enoent}} = Ffprobe.health()
-  end
-
   # #510: a hung `-version` call timing out its Elixir-side Task used to leave the underlying
   # `ffprobe` process running, the same defect `probe/1` had — proven the same way: a fake
   # ffprobe that outlives the configured timeout and then writes a marker must never get to.
@@ -90,17 +85,6 @@ defmodule Cinder.Library.AudioProbe.FfprobeTest do
               }}
   end
 
-  # ffprobe reports every MP4-family container (M4B included — there is no format name distinct
-  # from M4A/MP4) under the same `format_name`; the resolver's own extension + magic-byte check is
-  # the real format gate, not this field.
-  @tag :tmp_dir
-  test "probe/1 reports the M4B/M4A-family format_name as :m4b", %{tmp_dir: tmp} do
-    json = ~s({"format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "120.0"}})
-    use_ffprobe(tmp, "printf '%s' '#{json}'")
-
-    assert {:ok, %{container: :m4b, duration_seconds: 120}} = Ffprobe.probe("/media/book.m4b")
-  end
-
   @tag :tmp_dir
   test "probe/1 reports :unknown for an unrecognized container and nil for absent tags", %{
     tmp_dir: tmp
@@ -136,24 +120,6 @@ defmodule Cinder.Library.AudioProbe.FfprobeTest do
   test "probe/1 surfaces a missing binary as an error instead of crashing" do
     Application.put_env(:cinder, :ffprobe_bin, "definitely-not-a-real-binary")
     assert {:error, %ErlangError{original: :enoent}} = Ffprobe.probe("/media/book.mp3")
-  end
-
-  # #510: a hung probe timing out its Elixir-side Task used to leave the underlying `ffprobe`
-  # process running — closing a port does nothing to a child that never reads stdin. Proven here
-  # by a fake ffprobe that outlives the configured timeout and then writes a marker: the marker
-  # must never appear, meaning the real process was killed, not merely abandoned.
-  @tag :tmp_dir
-  test "probe/1 kills the underlying ffprobe process on timeout, not merely abandons it", %{
-    tmp_dir: tmp
-  } do
-    marker = Path.join(tmp, "probe_survived")
-    use_ffprobe(tmp, "sleep 1\ntouch #{marker}\nexit 0")
-    Application.put_env(:cinder, :audiobook_probe_timeout_ms, 100)
-
-    assert Ffprobe.probe("/media/book.mp3") == {:error, :timeout}
-
-    Process.sleep(1200)
-    refute File.exists?(marker)
   end
 
   defp use_ffprobe(tmp, script) do

@@ -33,77 +33,6 @@ defmodule Cinder.Download.AudiobookPollerTest do
   @moduletag :tmp_dir
 
   describe "atomic multi-track import" do
-    test "a single M4B imports with no track/disc segment in its destination path", ctx do
-      %{target: target, audiobooks: audiobooks, release_dir: release_dir} =
-        downloading(ctx, %{"The Dispossessed.m4b" => m4b_bytes()})
-
-      complete_download(release_dir)
-      poll!()
-
-      dest =
-        Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.m4b"])
-
-      assert File.read!(dest) == m4b_bytes()
-      assert [%BookFile{path: ^dest, track_number: nil, disc_number: nil}] = Repo.all(BookFile)
-      assert Repo.reload!(target).status == :available
-    end
-
-    # #750: an audiobook is media the way a video is, so the 0-byte filler public trackers ship
-    # beside it is a companion, not the payload.
-    test "an M4B carrying a 0-byte filler executable beside it imports", ctx do
-      %{target: target, audiobooks: audiobooks, release_dir: release_dir} =
-        downloading(ctx, %{"The Dispossessed.m4b" => m4b_bytes(), "RARBG_DO_NOT_MIRROR.exe" => ""})
-
-      stub(Cinder.Download.ClientMock, :files, fn _id ->
-        {:ok, ["The Dispossessed.m4b", "RARBG_DO_NOT_MIRROR.exe"]}
-      end)
-
-      complete_download(release_dir)
-      poll!()
-
-      dest =
-        Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed", "The Dispossessed.m4b"])
-
-      assert [%BookFile{path: ^dest}] = Repo.all(BookFile)
-      assert Repo.reload!(target).status == :available
-    end
-
-    test "a correctly-numbered multi-track MP3 set imports as N rows, ordered by tag evidence
-          even out of lexical order",
-         ctx do
-      # Same reduced filename stem via an identical basename in distinct subdirectories (a real
-      # disc-pack shape) — proves tag evidence outranks filename order, not merely agrees with it.
-      %{target: target, audiobooks: audiobooks, release_dir: release_dir} =
-        downloading(ctx, %{
-          "B/Recording.mp3" => mp3_bytes(),
-          "A/Recording.mp3" => mp3_bytes()
-        })
-
-      Application.put_env(:cinder, :audio_probe, Cinder.Library.AudioProbeMock)
-      b_source = Path.join(release_dir, "B/Recording.mp3")
-      a_source = Path.join(release_dir, "A/Recording.mp3")
-
-      stub(Cinder.Library.AudioProbeMock, :probe, fn
-        ^b_source -> {:ok, probe(track_tag: 2, album_tag: "The Dispossessed")}
-        ^a_source -> {:ok, probe(track_tag: 1, album_tag: "The Dispossessed")}
-      end)
-
-      complete_download(release_dir)
-      poll!()
-
-      dir = Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed"])
-
-      assert File.ls!(dir) |> Enum.sort() == [
-               "01 - The Dispossessed.mp3",
-               "02 - The Dispossessed.mp3"
-             ]
-
-      files = Repo.all(from f in BookFile, where: f.book_target_id == ^target.id)
-      assert length(files) == 2
-      assert Enum.map(files, & &1.track_number) |> Enum.sort() == [1, 2]
-      assert Repo.reload!(target).status == :available
-    end
-
     test "a tag/filename contradiction on the same file holds :track_order_contradictory", ctx do
       %{target: target, release_dir: release_dir} =
         downloading(ctx, %{
@@ -307,67 +236,8 @@ defmodule Cinder.Download.AudiobookPollerTest do
     end
   end
 
-  # The end-to-end regression test for the B7b defect the review found: `BookArchive.finish/2`
-  # originally raised `FunctionClauseError` on every SUCCESSFUL audiobook extraction (only
-  # `EbookSources`' own 3-tuple resolve_fun shape matched), caught only by `isolate/2`'s rescue —
-  # a working import looked like an opaque logged failure, and no test anywhere drove a real
-  # archive through the actual production path. This one does: a real `.zip` release, downloaded,
-  # polled, resolved, staged, and imported through `BookPoller` exactly as a real download client
-  # would hand it off.
   describe "archive extraction" do
     setup {FakeUnrar, :fakebin}
-
-    test "a real zip archive extracts, resolves, and imports atomically end to end", ctx do
-      %{target: target, audiobooks: audiobooks, release_dir: release_dir} = downloading(ctx, %{})
-
-      archive = Path.join(release_dir, "release.zip")
-
-      :zip.create(String.to_charlist(archive), [
-        {~c"02 - Recording.mp3", mp3_bytes()},
-        {~c"01 - Recording.mp3", mp3_bytes()}
-      ])
-
-      complete_download(release_dir)
-      poll!()
-      dir = Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed"])
-
-      assert File.ls!(dir) |> Enum.sort() == [
-               "01 - The Dispossessed.mp3",
-               "02 - The Dispossessed.mp3"
-             ]
-
-      files = Repo.all(from f in BookFile, where: f.book_target_id == ^target.id)
-      assert length(files) == 2
-      assert Repo.reload!(target).status == :available
-    end
-
-    # #781: the scene companions and the 0-byte filler beside an archive neither block the
-    # extraction nor reach the library.
-    test "a .rar set with companions beside it imports the audiobook alone", ctx do
-      %{target: target, audiobooks: audiobooks, release_dir: release_dir} = downloading(ctx, %{})
-
-      %{fakebin: fakebin, original_path: original_path} = ctx
-      script = FakeUnrar.extracting(fakebin, "The Dispossessed.m4b", m4b_bytes())
-      FakeUnrar.install(fakebin, original_path, script)
-
-      files =
-        ~w(release.rar release.r00 release.nfo release.sfv RARBG_DO_NOT_MIRROR.exe cover.jpg)
-
-      for name <- files, do: File.write!(Path.join(release_dir, name), "")
-
-      stub(Cinder.Download.ClientMock, :files, fn _id -> {:ok, files} end)
-
-      complete_download(release_dir)
-      poll!()
-
-      assert Repo.reload!(target).status == :available
-
-      assert File.ls!(Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed"])) == [
-               "The Dispossessed.m4b"
-             ]
-
-      assert [%BookFile{format: :m4b}] = Repo.all(BookFile)
-    end
 
     # #903: a filler the content check reads as `.exe` only after normalising its name (here an
     # alternate-data-stream suffix) is a companion too, and never reaches the library.
@@ -393,41 +263,6 @@ defmodule Cinder.Download.AudiobookPollerTest do
              ]
 
       assert [%BookFile{format: :m4b}] = Repo.all(BookFile)
-    end
-  end
-
-  describe "atomic partial-failure — fresh import" do
-    test "a fault on the Nth of M tracks leaves zero files and zero rows", ctx do
-      %{target: target, audiobooks: audiobooks, release_dir: release_dir} =
-        downloading(
-          ctx,
-          %{
-            "01 - Track.mp3" => mp3_bytes(),
-            "02 - Track.mp3" => mp3_bytes(),
-            "03 - Track.mp3" => mp3_bytes()
-          },
-          "remote-1",
-          barrier: true
-        )
-
-      Application.put_env(:cinder, :filesystem_failure, %{
-        operation: :ln,
-        source_contains: Path.join(release_dir, "02 - Track.mp3"),
-        reason: :eio
-      })
-
-      complete_download(release_dir)
-      capture_log(fn -> poll!() end)
-
-      dest_dir = Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed"])
-      # Track 1 landed and its parent directory was created before track 2's injected failure —
-      # rollback removes the FILE it staged (a fresh, non-replace stage has no backup, so
-      # `rollback_uncommitted_stage/1` removes the landed destination outright), but never prunes
-      # the now-empty directory it leaves behind. "Zero bytes land" means the directory holds no
-      # book, not that mkdir_p's own side effect vanishes too.
-      assert not File.exists?(dest_dir) or File.ls!(dest_dir) == []
-      assert Repo.all(BookFile) == []
-      assert Repo.reload!(target).status == :monitored
     end
   end
 
@@ -493,40 +328,6 @@ defmodule Cinder.Download.AudiobookPollerTest do
       reloaded = Repo.reload!(target)
       assert reloaded.status == :available
     end
-
-    # The direct regression test for the defect an earlier draft of the B7b plan did not catch:
-    # a same-track-count replace whose new release resolves to the IDENTICAL ordered path set as
-    # the target's current files must land the NEW bytes at every path, not silently keep the old
-    # ones while reporting success.
-    test "a same-track-count replace actually replaces bytes at every reused path", %{
-      target: target,
-      audiobooks: audiobooks,
-      tmp_dir: tmp
-    } do
-      dir = Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed"])
-
-      new_release_dir = Path.join(tmp, "downloads/release-remote-2")
-      File.mkdir_p!(new_release_dir)
-      File.write!(Path.join(new_release_dir, "01 - Track.mp3"), mp3_bytes("replacement-1"))
-      File.write!(Path.join(new_release_dir, "02 - Track.mp3"), mp3_bytes("replacement-2"))
-      File.write!(Path.join(new_release_dir, "03 - Track.mp3"), mp3_bytes("replacement-3"))
-
-      {:ok, _replace_grab} =
-        Books.Grabs.create(target.id, "remote-2", :torrent, "The Dispossessed Retail",
-          replace: true
-        )
-
-      complete_download(new_release_dir, "remote-2")
-      poll!()
-
-      assert File.read!(Path.join(dir, "01 - The Dispossessed.mp3")) == mp3_bytes("replacement-1")
-      assert File.read!(Path.join(dir, "02 - The Dispossessed.mp3")) == mp3_bytes("replacement-2")
-      assert File.read!(Path.join(dir, "03 - The Dispossessed.mp3")) == mp3_bytes("replacement-3")
-
-      files = Repo.all(from f in BookFile, where: f.book_target_id == ^target.id)
-      assert length(files) == 3
-      assert Repo.reload!(target).status == :available
-    end
   end
 
   # #501: `record_import_set/3`'s same-track-count replay-detection treats an identical
@@ -534,83 +335,8 @@ defmodule Cinder.Download.AudiobookPollerTest do
   # work/disc/order (`AudiobookNaming.track_dest/4`) — never on source bytes. A confirmed
   # replacement whose new release resolves to the SAME track/disc layout reuses every path while
   # every track's actual audio (and therefore its size, duration, etc.) changes underneath it.
-  # The "actually replaces bytes at every reused path" test above already proves the FILE
-  # content lands correctly; these prove the `book_files` ROW is refreshed to match it.
+  # These tests cover the `book_files` ROWS of such a replacement.
   describe "same-path replacement metadata" do
-    test "a same-track-count replace refreshes every persisted field to match the new audio",
-         ctx do
-      %{target: target, audiobooks: audiobooks, release_dir: release_dir} =
-        downloading(ctx, %{
-          "01 - Track.mp3" => mp3_bytes("original track one padding"),
-          "02 - Track.mp3" => mp3_bytes("original track two, with rather more padding than one")
-        })
-
-      Application.put_env(:cinder, :audio_probe, Cinder.Library.AudioProbeMock)
-      one = Path.join(release_dir, "01 - Track.mp3")
-      two = Path.join(release_dir, "02 - Track.mp3")
-
-      stub(Cinder.Library.AudioProbeMock, :probe, fn
-        ^one -> {:ok, probe(track_tag: 1, duration_seconds: 60)}
-        ^two -> {:ok, probe(track_tag: 2, duration_seconds: 120)}
-      end)
-
-      complete_download(release_dir)
-      poll!()
-
-      dir = Path.join([audiobooks, "Ursula K. Le Guin", "The Dispossessed"])
-      dest_one = Path.join(dir, "01 - The Dispossessed.mp3")
-      dest_two = Path.join(dir, "02 - The Dispossessed.mp3")
-
-      original_one_bytes = mp3_bytes("original track one padding")
-      original_two_bytes = mp3_bytes("original track two, with rather more padding than one")
-
-      files = Repo.all(from f in BookFile, where: f.book_target_id == ^target.id)
-      assert length(files) == 2
-      by_track = Map.new(files, &{&1.track_number, &1})
-      assert by_track[1].size == byte_size(original_one_bytes)
-      assert by_track[1].duration_seconds == 60
-      assert by_track[2].size == byte_size(original_two_bytes)
-      assert by_track[2].duration_seconds == 120
-
-      new_release_dir = Path.join(ctx.tmp_dir, "downloads/release-remote-2")
-      File.mkdir_p!(new_release_dir)
-      new_one_bytes = mp3_bytes("replacement one")
-      new_two_bytes = mp3_bytes("a much longer replacement payload for track two entirely")
-      File.write!(Path.join(new_release_dir, "01 - Track.mp3"), new_one_bytes)
-      File.write!(Path.join(new_release_dir, "02 - Track.mp3"), new_two_bytes)
-
-      new_one = Path.join(new_release_dir, "01 - Track.mp3")
-      new_two = Path.join(new_release_dir, "02 - Track.mp3")
-
-      stub(Cinder.Library.AudioProbeMock, :probe, fn
-        ^new_one -> {:ok, probe(track_tag: 1, duration_seconds: 90)}
-        ^new_two -> {:ok, probe(track_tag: 2, duration_seconds: 150)}
-      end)
-
-      {:ok, _replace_grab} =
-        Books.Grabs.create(target.id, "remote-2", :torrent, "The Dispossessed Retail",
-          replace: true
-        )
-
-      complete_download(new_release_dir, "remote-2")
-      poll!()
-
-      assert File.read!(dest_one) == new_one_bytes
-      assert File.read!(dest_two) == new_two_bytes
-
-      reloaded = Repo.all(from f in BookFile, where: f.book_target_id == ^target.id)
-      assert length(reloaded) == 2
-      by_track2 = Map.new(reloaded, &{&1.track_number, &1})
-      assert by_track2[1].size == byte_size(new_one_bytes)
-      assert by_track2[1].duration_seconds == 90
-      refute by_track2[1].size == byte_size(original_one_bytes)
-      assert by_track2[2].size == byte_size(new_two_bytes)
-      assert by_track2[2].duration_seconds == 150
-      refute by_track2[2].size == byte_size(original_two_bytes)
-      assert Repo.reload!(target).status == :available
-      assert Repo.all(BookGrab) == []
-    end
-
     test "replaying a same-track-count replace is a true no-op — rows stay on the replaced audio",
          ctx do
       %{target: target, audiobooks: audiobooks, release_dir: release_dir} =

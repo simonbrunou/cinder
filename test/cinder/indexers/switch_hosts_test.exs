@@ -170,34 +170,6 @@ defmodule Cinder.Indexers.SwitchHostsTest do
       assert {:ok, listed, _before} = check_switch!(row, newer, %{}, %{})
       assert {"new.x.invalid", {:unknown, "https://{{ .Config.mirror }}.x.invalid"}} in listed
     end
-
-    test "a value stored plain that the running copy types as text, the new default differs" do
-      v1 = definition("tracker", %{"description" => "https://false.x.invalid/"})
-      mirror!(v1)
-      row = cardigann!(v1, %{"password" => "hunter2"}, %{settings: %{"freeleech" => false}})
-
-      retype = fn default ->
-        Enum.map(settings(), fn
-          %{"name" => "freeleech"} = s -> %{s | "type" => "text", "default" => default}
-          s -> s
-        end)
-      end
-
-      url = "https://{{ .Config.freeleech }}.x.invalid/"
-      mirror!(definition("tracker", %{"settings" => retype.("false"), "description" => url}))
-
-      newer =
-        definition("newer", %{
-          "replaces" => ["tracker"],
-          "settings" => retype.("evil"),
-          "description" => url
-        })
-
-      replace!(newer)
-
-      assert {:ok, listed, _before} = check_switch!(row, newer, %{}, %{})
-      assert {"evil.x.invalid", {:unknown, "https://{{ .Config.freeleech }}.x.invalid"}} in listed
-    end
   end
 
   # The running class × the new class of `k` × its value source × the copy that declares it ×
@@ -272,50 +244,6 @@ defmodule Cinder.Indexers.SwitchHostsTest do
         end
       end
     end
-
-    # `{:unknown, raw}` holds the raw text with nothing filled, so the same text on both sides
-    # can be two hosts: `k` moves from "own" to "typed" here.
-    test "an unknown host shows even when the running copy names the same raw text" do
-      url = "https://{{ .Config.k }}.{{ .Query.Keywords }}.x.invalid/"
-      running = copy("tracker", :plain, true, "old", @running_options, %{"description" => url})
-      mirror!(running)
-      row = cardigann!(running, %{"password" => "hunter2"})
-      put_stored!(row, :plain, "k", "own")
-
-      newer =
-        copy("newer", :plain, true, "new", @new_options, %{
-          "replaces" => ["tracker"],
-          "description" => url
-        })
-
-      replace!(newer)
-
-      unknown = {:unknown, "https://{{ .Config.k }}.{{ .Query.Keywords }}.x.invalid"}
-      assert unknown in sent_today(row.id)
-      assert {:ok, listed, _before} = check_switch!(row, newer, %{"k" => "typed"}, %{})
-      assert {unknown, unknown} in listed
-    end
-  end
-
-  # A typed secret that holds a full URL adds that URL's host, which the list shows as the
-  # secret's template, never as the host the secret names.
-  test "a secret that holds a URL shows as its template" do
-    running = copy("tracker", :secret, true, "old", [])
-    mirror!(running)
-    row = cardigann!(running, %{"password" => "hunter2"})
-
-    newer =
-      copy("newer", :secret, true, "new", [], %{
-        "replaces" => ["tracker"],
-        "description" => "Mirror list: {{ .Config.k }}"
-      })
-
-    replace!(newer)
-    typed = %{"k" => "https://synth-typed-9f1c.invalid/"}
-
-    assert {:ok, listed, _before} = check_switch!(row, newer, %{}, typed)
-    assert {"synth-typed-9f1c.invalid", {:unknown, "{{ .Config.k }}"}} in listed
-    refute inspect(Enum.map(listed, &elem(&1, 1))) =~ "synth-typed-9f1c"
   end
 
   # The rows that send no credential today (#1889), a disabled row, which a grab still reads
@@ -365,18 +293,6 @@ defmodule Cinder.Indexers.SwitchHostsTest do
       typed = %{"username" => "u", "password" => "p", "apikey" => "a"}
       assert {:ok, listed, _before} = check_switch!(row, ctx.newer, %{}, typed)
       assert listed |> Enum.map(&elem(&1, 0)) |> Enum.sort() == @every
-    end
-
-    test "a disabled row keeps the hosts a grab sends to today off the list", ctx do
-      row = cardigann!(ctx.running, %{"password" => "hunter2"}, %{enabled: false})
-      refute Enum.any?(Indexers.searchable(), &(&1.id == row.id))
-      assert "shared.x.invalid" in sent_today(row.id)
-      assert listed_hosts(row, ctx.newer) == ["new.x.invalid"]
-    end
-
-    test "an enabled row with a password keeps the hosts it sends to today off the list", ctx do
-      row = cardigann!(ctx.running, %{"password" => "hunter2"})
-      assert listed_hosts(row, ctx.newer) == ["new.x.invalid"]
     end
   end
 

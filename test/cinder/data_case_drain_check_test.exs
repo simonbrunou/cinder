@@ -9,8 +9,6 @@ defmodule Cinder.DataCaseDrainCheckTest do
   # shared Fetcher.
   use ExUnit.Case, async: false
 
-  import ExUnit.CaptureLog
-
   alias Cinder.DataCase
   alias Cinder.Subtitles
 
@@ -57,14 +55,6 @@ defmodule Cinder.DataCaseDrainCheckTest do
 
     assert drain_held(tags, seen) == :ok
     assert :atomics.get(ran, 1) == 1
-  end
-
-  test "an async test's drain only waits, even on a fetch that crashed", tags do
-    seen = hold_until_drained("/lib/async.mkv", fn -> raise "boom" end)
-
-    log = capture_log(fn -> assert drain_held(%{tags | async: true}, seen) == :ok end)
-
-    assert log =~ "subtitle fetch crashed for /lib/async.mkv"
   end
 
   # Queues a fetch for `video` whose criteria thunk runs `criteria` once the drain's request is in

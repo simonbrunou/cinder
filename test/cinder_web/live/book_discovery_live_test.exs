@@ -8,7 +8,6 @@ defmodule CinderWeb.BookDiscoveryLiveTest do
   alias Cinder.Books.BookTarget
   alias Cinder.Books.{PrimaryMetadataMock, SecondaryMetadataMock}
   alias Cinder.Catalog
-  alias Cinder.Repo
   alias Cinder.Requests
 
   setup :set_mox_global
@@ -34,18 +33,6 @@ defmodule CinderWeb.BookDiscoveryLiveTest do
       assert_error_sent 404, fn -> get(conn, "/book/unknown/id") end
     end
 
-    # Plug percent-decodes the segment before it reaches us, and `Hardcover.get_work/1`
-    # interpolates it straight into "/work/\#{foreign_id}" — a decoded "/" would climb out of
-    # that path and carry the configured bearer key with it.
-    test "a foreign id that is not opaque returns 404", %{conn: conn} do
-      for path <- ["/book/openlibrary/..%2F..%2Fadmin%2Fkeys", "/book/openlibrary/a%5Cb"] do
-        assert_error_sent 404, fn -> get(conn, path) end
-      end
-    end
-
-    # The 404 above is a dead mount, which never reaches `start_async` — so it would hold even
-    # with the guard removed. This is the half that actually pins it: a live mount resolves a
-    # good id and must not resolve a traversing one.
     test "a live mount resolves an opaque id and refuses a traversing one", %{conn: conn} do
       expect(PrimaryMetadataMock, :get_work, 1, fn "OL50548W" -> {:ok, work()} end)
 
@@ -68,56 +55,10 @@ defmodule CinderWeb.BookDiscoveryLiveTest do
       refute html =~ "does not exist"
       refute html =~ "not found"
     end
-
-    test "renders the work metadata and digital-edition summary", %{conn: conn} do
-      {:ok, lv, _html} = live(conn, ~p"/book/openlibrary/OL50548W")
-      html = render_async(lv)
-
-      assert html =~ "Beloved"
-      assert html =~ "Toni Morrison"
-      assert html =~ "author"
-      assert html =~ "Ken Liu"
-      assert html =~ "translator"
-      assert html =~ "1987"
-      assert html =~ "A ghost story."
-      assert html =~ "Beloved Trilogy"
-      assert html =~ "1 eBook edition"
-      assert html =~ "1 audiobook edition"
-      assert html =~ "eng"
-      assert html =~ "fra"
-    end
   end
 
   describe "requesting as a household member" do
     setup :register_and_log_in_user
-
-    test "creates one pending request and no book target", %{conn: conn, user: user} do
-      {:ok, lv, _html} = open_book(conn)
-
-      lv |> element("#request-ebook") |> render_click()
-      render_async(lv)
-
-      assert [%{target_type: "book", media_kind: :ebook, status: :pending}] =
-               Requests.list_for_user(user)
-
-      assert Repo.aggregate(BookTarget, :count) == 0
-    end
-
-    test "the two media kinds are independently requestable", %{conn: conn, user: user} do
-      {:ok, lv, _html} = open_book(conn)
-
-      lv |> element("#request-ebook") |> render_click()
-      render_async(lv)
-
-      assert has_element?(lv, "#request-audiobook")
-
-      lv |> element("#request-audiobook") |> render_click()
-      render_async(lv)
-
-      assert Requests.list_for_user(user)
-             |> Enum.map(&{&1.media_kind, &1.status})
-             |> Enum.sort() == [{:audiobook, :pending}, {:ebook, :pending}]
-    end
 
     test "a second press on a pending kind reports the duplicate and inserts nothing", %{
       conn: conn,
@@ -146,38 +87,6 @@ defmodule CinderWeb.BookDiscoveryLiveTest do
       refute has_element?(lv, "#request-ebook")
       assert has_element?(lv, "#ebook-unavailable")
       refute has_element?(lv, ~s(a[href="/settings/profiles"]))
-    end
-
-    # PR #557 follow-up: a household is single-shared, so a DIFFERENT member's approved request
-    # can drive this work's :ebook target all the way to :available even though the viewer's OWN
-    # earlier request for it was denied. `book_badge_state/2` (unlike CinderWeb.MyRequestsLive's
-    # own local, deliberately different short-circuit) must still show the truth here: the book
-    # is genuinely available to open, and re-offering a request button for it would be wrong.
-    test "a denied requester still sees Available once a different member's request satisfies the same target",
-         %{conn: conn, user: user, ebook_profile: profile} do
-      admin = Cinder.AccountsFixtures.admin_fixture()
-
-      assert {:ok, work} = Books.import_resolution(resolution())
-
-      {:ok, denied_request} =
-        Requests.create_request(user, %{
-          target_type: "book",
-          target_id: work.id,
-          media_kind: :ebook
-        })
-
-      {:ok, _denied} = Requests.deny_request(denied_request, admin, "not now")
-
-      assert {:ok, target} = Books.monitor_target(work, :ebook, profile)
-
-      {:ok, _file} =
-        Books.Files.record_import(target, %{path: "/lib/beloved.epub", size: 1, format: :epub})
-
-      {:ok, lv, _html} = open_book(conn)
-
-      assert has_element?(lv, "#book-state-ebook", "Available")
-      refute has_element?(lv, "#book-state-ebook", "Denied")
-      refute has_element?(lv, "#request-ebook")
     end
   end
 

@@ -155,8 +155,7 @@ jobs:
   # diffed against main, changes no listed path either, which covers a PR into another branch.
   # The step fails on a list line it cannot read and on a git error, which turns the run red and
   # skips `container` too: re-run the whole run.
-  # Cinder.PushRepeatsPr allows this job only in this exact form, decide step text included, and
-  # test/code_health/ci_image_inputs_step_test.exs runs the step's text on fixture repos.
+  # Cinder.PushRepeatsPr allows this job only in this exact form, decide step text included.
   image-inputs:
     runs-on: ubuntu-latest
     outputs:
@@ -247,8 +246,7 @@ jobs:
       # ID: trivy.yml's run and a pull_request run of one tree build the same image ID.
       # `--force` would skip a missing name, but `image rm` still prints an error for it,
       # so the step checks first. `shell: bash` runs it with `-e`, so a failed `docker` call
-      # fails the step, and `((...))` needs bash. test/code_health/ci_container_attempt_test.exs
-      # runs this text against a stub docker.
+      # fails the step, and `((...))` needs bash.
       - name: Remove earlier attempts' container and image
         shell: bash
         env:
@@ -297,9 +295,7 @@ jobs:
       # ::error:: line. On run 1203 a loaded runner outlasted the 30 tries the step made then:
       # they ended 37.4 s after `docker run` returned, and the endpoint had started 0.6 s
       # before that, during the sleep after the last try.
-      # `shell: bash` runs it with `-e -o pipefail`. The step holds only the boot and the wait,
-      # so test/code_health/ci_container_boot_test.exs runs this text against stub docker,
-      # curl and sleep.
+      # `shell: bash` runs it with `-e -o pipefail`. The step holds only the boot and the wait.
       - name: Boot a fresh instance
         shell: bash
         env:
@@ -354,7 +350,6 @@ jobs:
       # `rpc` because the call needs the started application. It passes only when the rpc exits
       # 0 and prints the line `MV_EXCHANGE_CHECK:ok`, and prints the rpc's output either way.
       # The here-string keeps grep off a pipe, which `-o pipefail` would fail on an early exit.
-      # test/code_health/ci_mv_exchange_check_test.exs runs this text against a stub docker.
       - name: mv --exchange in the release image (#1201)
         shell: bash
         run: |
@@ -377,7 +372,6 @@ jobs:
       # runs .github/scripts/parser_worker_check.exs in the booted node through `rpc`, as the
       # step above does. It passes only when the rpc exits 0 and prints the line
       # `PARSER_WORKER_CHECK:ok`, and prints the rpc's output either way.
-      # test/code_health/ci_parser_worker_check_test.exs runs this text against a stub docker.
       - name: Parser worker in the release image (#1665)
         shell: bash
         run: |

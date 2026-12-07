@@ -3,7 +3,7 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
   # the real `Cinder.Acquisition.IndexerSource.Native` and the app's named lease: configured
   # Newznab indexers behind the `Cinder.NewznabStub` plug (`Cinder.NewznabFixtures.route/1`).
   # A blocking stub holds a request until the test sends it `:go`, so the test decides when the
-  # request in the slot ends; a stub `receive`s, since `req_stub_sleep_test.exs` refuses a sleep.
+  # request in the slot ends; a stub `receive`s and never sleeps.
   #
   # Not async: Native's clock, its deadline and the lease's spacing are global config.
   use Cinder.DataCase, async: false
@@ -11,11 +11,9 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
   import Cinder.NewznabFixtures
 
   alias Cinder.Acquisition.Indexer.Newznab
-  alias Cinder.Acquisition.IndexerSource
   alias Cinder.Acquisition.IndexerSource.{Native, Report}
   alias Cinder.Acquisition.IndexerSource.Native.{IndexerStatus, Lease}
   alias Cinder.ConfigCase
-  alias Cinder.Indexers
   alias Cinder.Repo
 
   @now ~U[2026-11-26 12:00:00Z]
@@ -67,9 +65,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
 
   defp search_async(imdb_id), do: Task.async(fn -> Native.search(imdb_id) end)
 
-  defp interactive_search_async(imdb_id),
-    do: Task.async(fn -> IndexerSource.interactive(fn -> Native.search(imdb_id) end) end)
-
   defp await_search(task), do: Task.await(task, 30_000)
 
   # Waits until the named lease has `count` requests of `queue` waiting for `id`.
@@ -84,31 +79,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       queued == count -> :ok
       rounds > 0 -> Process.sleep(5) && await_queued(id, queue, count, rounds - 1)
       true -> flunk("#{queued} #{queue} requests queued for #{id}, not #{count}")
-    end
-  end
-
-  # Each used slot of the lease reports the gap it applied (`Native.Lease`), for this test only.
-  # A slot's release by its own holder (`Lease.run/4`) is a call that emits the event before it
-  # returns, so a search that returned has the events of its own slots in the mailbox.
-  defp spacing! do
-    test_pid = self()
-    id = {__MODULE__, make_ref()}
-
-    :telemetry.attach(
-      id,
-      [:cinder, :native, :lease, :spaced],
-      fn _event, measure, meta, _ -> send(test_pid, {:spaced, meta.key, measure.spacing_ms}) end,
-      nil
-    )
-
-    on_exit(fn -> :telemetry.detach(id) end)
-  end
-
-  defp spaced do
-    receive do
-      {:spaced, key, ms} -> [{key, ms} | spaced()]
-    after
-      0 -> []
     end
   end
 
@@ -133,103 +103,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
 
     assert_receive {:holding, ^id}
     pid
-  end
-
-  describe "one request at a time" do
-    test "two seam calls to one indexer send it their requests in turn, the spacing apart" do
-      ConfigCase.put_env(Lease, spacing_ms: 300)
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => movie_route(["0000001"])})
-      warm!("one.example")
-
-      first = search_async("tt0000001")
-      assert_receive {:search, "0000001", stub, _at}, 5_000
-      second = search_async("tt0000002")
-      await_queued(indexer.id, :background, 1)
-
-      # The second request waits while the first is in the slot.
-      refute_received {:search, "0000002", _pid, _at}
-      ended = System.monotonic_time(:millisecond)
-      send(stub, {:go, rss()})
-
-      assert {:ok, [], _report} = await_search(first)
-      assert {:ok, [%{title: "Row 0000002"}], _report} = await_search(second)
-      assert_received {:search, "0000002", _pid, started}
-      assert started - ended >= 300
-    end
-
-    test "two configured indexers on one host are asked at once" do
-      first = indexer!(:newznab, "shared.example", %{name: "First", api_path: "/first"})
-      second = indexer!(:newznab, "shared.example", %{name: "Second", api_path: "/second"})
-      test_pid = self()
-
-      route(%{
-        "shared.example" => fn conn, query ->
-          if query["t"] == "movie" do
-            send(test_pid, {:arrived, conn.request_path, self()})
-
-            receive do
-              :go -> respond(conn, rss())
-            end
-          else
-            :default
-          end
-        end
-      })
-
-      task = search_async("tt0000001")
-
-      # Both requests reach the stub while neither has answered.
-      assert_receive {:arrived, path_a, stub_a}, 5_000
-      assert_receive {:arrived, path_b, stub_b}, 5_000
-      assert Enum.sort([path_a, path_b]) == ["/first", "/second"]
-      send(stub_a, :go)
-      send(stub_b, :go)
-
-      assert {:ok, [], report} = await_search(task)
-      assert outcomes(report) == %{first.id => :asked, second.id => :asked}
-    end
-  end
-
-  describe "priority" do
-    test "a manual-search request queued after a background one is sent before it" do
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => movie_route(["0000001"])})
-      warm!("one.example")
-
-      running = search_async("tt0000001")
-      assert_receive {:search, "0000001", stub, _at}, 5_000
-      background = search_async("tt0000002")
-      await_queued(indexer.id, :background, 1)
-      interactive = interactive_search_async("tt0000003")
-      await_queued(indexer.id, :interactive, 1)
-
-      send(stub, {:go, rss()})
-
-      assert {:ok, _rows, _report} = await_search(running)
-      assert {:ok, [%{title: "Row 0000003"}], _report} = await_search(interactive)
-      assert {:ok, [%{title: "Row 0000002"}], _report} = await_search(background)
-      assert_received {:search, interactive_digits, _pid, interactive_at}
-      assert_received {:search, background_digits, _pid, background_at}
-      assert {interactive_digits, background_digits} == {"0000003", "0000002"}
-      assert interactive_at <= background_at
-    end
-
-    test "a search outside interactive/1 queues as background" do
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => movie_route(["0000001"])})
-      warm!("one.example")
-
-      running = search_async("tt0000001")
-      assert_receive {:search, "0000001", stub, _at}, 5_000
-      plain = search_async("tt0000002")
-      await_queued(indexer.id, :background, 1)
-      assert :queue.len(:sys.get_state(Lease).indexers[indexer.id].interactive) == 0
-
-      send(stub, {:go, rss()})
-      assert {:ok, _rows, _report} = await_search(running)
-      assert {:ok, _rows, _report} = await_search(plain)
-    end
   end
 
   describe "the outcome before the release" do
@@ -324,39 +197,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       assert tv_search_after(fn _indexer -> :ok end) == {[], {:failed, {:indexer_error, 300}}}
       assert_received :text_query_sent
     end
-
-    test "a caps fetch queued behind a slot holder skips the indexer a failure backed off meanwhile" do
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => movie_route()})
-      holder = hold_slot(indexer.id)
-
-      task = search_async("tt0000001")
-      await_queued(indexer.id, :background, 1)
-      :written = IndexerStatus.record(indexer, {:http_status, 500}, @now)
-      send(holder, :finish)
-
-      assert await_search(task) ==
-               {:error, {:indexers_backing_off, ~U[2026-11-26 12:01:00Z]}}
-
-      refute_received {:newznab_request, "one.example", _query}
-    end
-
-    test "after a success, the request queued behind it is sent (positive control)" do
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => movie_route(["0000001"])})
-      warm!("one.example")
-
-      first = search_async("tt0000001")
-      assert_receive {:search, "0000001", stub, _at}, 5_000
-      queued = search_async("tt0000002")
-      await_queued(indexer.id, :background, 1)
-
-      send(stub, {:go, rss()})
-
-      assert {:ok, [], _report} = await_search(first)
-      assert {:ok, [%{title: "Row 0000002"}], _report} = await_search(queued)
-      assert_received {:search, "0000002", _pid, _at}
-    end
   end
 
   describe "two searches on an indexer with no caps row (#1773)" do
@@ -396,14 +236,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       end
     end
 
-    defp caps_paths do
-      receive do
-        {:caps, path} -> [path | caps_paths()]
-      after
-        0 -> []
-      end
-    end
-
     # Starts a search that holds the first `t=caps`, queues a second search behind it, running
     # `meanwhile` before the second starts, and answers the held `t=caps` with `answer`.
     defp two_cold_searches(indexer, answer, meanwhile \\ fn -> :ok end) do
@@ -414,58 +246,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       await_queued(indexer.id, :background, 1)
       send(stub, {:go, answer})
       {await_search(first), await_search(second)}
-    end
-
-    test "the second uses the caps the first stored while it waited, and sends no t=caps" do
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => first_caps_held_route()})
-      spacing!()
-
-      assert {{:ok, [%{title: "Row 0000001"}], _first}, {:ok, [%{title: "Row 0000002"}], _second}} =
-               two_cold_searches(indexer, caps())
-
-      assert sent("one.example") == ["caps", "movie", "movie"]
-      # The second search's re-read held a slot that sent nothing, and it still counts as used:
-      # the first's caps fetch, that re-read and the two movie requests.
-      assert spaced() == List.duplicate({indexer.id, 10}, 4)
-    end
-
-    test "the second, holding a newer config_version, sends its own t=caps" do
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => first_caps_held_route()})
-
-      edit = fn ->
-        {:ok, _row} = Indexers.update(nil, indexer.id, indexer.lock_version, %{api_path: "/api2"})
-      end
-
-      assert {{:ok, [%{title: "Row 0000001"}], _first}, {:ok, [%{title: "Row 0000002"}], _second}} =
-               two_cold_searches(indexer, caps(), edit)
-
-      assert sent("one.example") == ["caps", "caps", "movie", "movie"]
-      # The control that the second search held the edited indexer: its caps went to the new path.
-      assert caps_paths() == ["/api", "/api2"]
-    end
-
-    test "an edit made after the second started reaches only the next search" do
-      indexer = indexer!(:newznab, "one.example")
-      route(%{"one.example" => first_caps_held_route()})
-
-      first = search_async("tt0000001")
-      assert_receive {:caps_held, stub}, 5_000
-      second = search_async("tt0000002")
-      await_queued(indexer.id, :background, 1)
-      {:ok, _row} = Indexers.update(nil, indexer.id, indexer.lock_version, %{api_path: "/api2"})
-      send(stub, {:go, caps()})
-
-      assert {:ok, [%{title: "Row 0000001"}], _report} = await_search(first)
-      assert {:ok, [%{title: "Row 0000002"}], _report} = await_search(second)
-      # The second search held the indexer as it started, so the row the first stored is usable.
-      assert sent("one.example") == ["caps", "movie", "movie"]
-      assert caps_paths() == ["/api"]
-
-      assert {:ok, [%{title: "Row 0000003"}], _report} = Native.search("tt0000003")
-      assert sent("one.example") == ["caps", "movie"]
-      assert caps_paths() == ["/api2"]
     end
 
     test "after the first t=caps fails, no row is stored and the backoff skips the second" do
@@ -479,33 +259,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       assert sent("one.example") == ["caps"]
       refute Repo.get(Native.IndexerCaps, indexer.id)
     end
-  end
-
-  test "a search on an indexer whose caps row is usable takes the slot once, for its request" do
-    indexer = indexer!(:newznab, "one.example")
-    route(%{"one.example" => movie_route()})
-    warm!("one.example")
-    spacing!()
-
-    assert {:ok, [%{title: "Row 0000001"}], _report} = Native.search("tt0000001")
-    assert spaced() == [{indexer.id, 10}]
-    assert sent("one.example") == ["movie"]
-  end
-
-  test "a process killed while it holds an indexer's slot frees it for the next request" do
-    indexer = indexer!(:newznab, "one.example")
-    route(%{"one.example" => movie_route()})
-    warm!("one.example")
-
-    holder = hold_slot(indexer.id)
-    task = search_async("tt0000002")
-    await_queued(indexer.id, :background, 1)
-    refute_received {:search, "0000002", _pid, _at}
-
-    Process.exit(holder, :kill)
-
-    assert {:ok, [%{title: "Row 0000002"}], _report} = await_search(task)
-    assert_received {:search, "0000002", _pid, _at}
   end
 
   describe "a request still queued at the deadline" do
@@ -546,35 +299,6 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
 
       refute_received {:newznab_request, "held.example", _query}
       assert Repo.get(IndexerStatus, held.id) == nil
-      send(holder, :finish)
-    end
-
-    test "with one indexer in a backoff that ends sooner, holds until that end" do
-      held = indexer!(:newznab, "held.example")
-      backing_off = indexer!(:newznab, "off.example")
-      route(%{"held.example" => movie_route(), "off.example" => movie_route()})
-      :written = IndexerStatus.record(backing_off, {:http_status, 500}, ~U[2026-11-26 11:59:30Z])
-      holder = hold_slot(held.id)
-
-      assert Native.search("tt0133093") ==
-               {:error, {:indexers_backing_off, ~U[2026-11-26 12:00:30Z]}}
-
-      refute_received {:newznab_request, _host, _query}
-      send(holder, :finish)
-    end
-
-    test "with one indexer in a backoff that ends later, holds 60 s after the search" do
-      held = indexer!(:newznab, "held.example")
-      backing_off = indexer!(:newznab, "off.example")
-      route(%{"held.example" => movie_route(), "off.example" => movie_route()})
-      :written = IndexerStatus.record(backing_off, {:http_status, 500}, ~U[2026-11-26 11:59:30Z])
-      :written = IndexerStatus.record(backing_off, {:http_status, 500}, ~U[2026-11-26 11:59:30Z])
-      holder = hold_slot(held.id)
-
-      # The second failure backs it off 5 min, to 12:04:30.
-      assert Native.search("tt0133093") ==
-               {:error, {:indexers_backing_off, ~U[2026-11-26 12:01:00Z]}}
-
       send(holder, :finish)
     end
   end

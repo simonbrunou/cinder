@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Cinder PreToolUse hook on Bash, wired in the tracked .claude/settings.json.
-# test/code_health/claude_session_hook_test.exs runs it.
 #
 # A partitioned `mix test` waits up to 60 minutes for the host-wide lock, then runs, and a
 # background Bash call stops at its `timeout` (docs/agents/testing.md, "timeout: 7200000"). On

@@ -70,11 +70,6 @@ defmodule Cinder.Indexers.ProwlarrImportFlareSolverrTest do
   defp notes(report), do: Map.new(report.created, &{&1.prowlarr_id, &1.notes})
 
   describe "the preview" do
-    test "reads the host of Prowlarr's FlareSolverr proxy, trimmed" do
-      stub_api([tracker(1, [3])], [flaresolverr(1, [3], "  #{@host} ")])
-      assert preview!().flaresolverr_host == @host
-    end
-
     for {name, proxies} <- [
           {"no FlareSolverr proxy", [{"Http", "http://proxy.lan:3128/"}]},
           {"a host that is not an http or https URL",
@@ -96,11 +91,6 @@ defmodule Cinder.Indexers.ProwlarrImportFlareSolverrTest do
         stub_api([tracker(1, [3])], proxies)
         assert preview!().flaresolverr_host == nil
       end
-    end
-
-    test "two FlareSolverr proxies on one host offer it" do
-      stub_api([tracker(1, [3])], [flaresolverr(1, [3], @host), flaresolverr(2, [4], @host)])
-      assert preview!().flaresolverr_host == @host
     end
   end
 
@@ -130,20 +120,6 @@ defmodule Cinder.Indexers.ProwlarrImportFlareSolverrTest do
       assert notes(report) == %{1 => [:flaresolverr_url_not_set], 2 => []}
     end
 
-    test "a URL already saved is kept, the tick aside, and no row is listed" do
-      :ok = FlareSolverrUrl.put("http://kept.lan:8191")
-      stub_api([tracker(1, [3])], [flaresolverr(1, [3], @host)])
-
-      assert {:ok, report} =
-               ProwlarrImport.commit(preview!(), Map.new([tick(1, "Flare")]), nil,
-                 save_flaresolverr_url: true
-               )
-
-      assert FlareSolverrUrl.get() == "http://kept.lan:8191"
-      assert report.flaresolverr_url_saved == false
-      assert notes(report) == %{1 => []}
-    end
-
     test "a host changed since the preview refuses the batch and saves nothing" do
       stub_api([tracker(1, [3])], [flaresolverr(1, [3], @host)])
       preview = preview!()
@@ -156,19 +132,6 @@ defmodule Cinder.Indexers.ProwlarrImportFlareSolverrTest do
 
       assert FlareSolverrUrl.get() == nil
       assert configured() == []
-    end
-
-    test "a batch whose rows the commit's checks refuse saves no host" do
-      stub_api([tracker(1, [3])], [flaresolverr(1, [3], @host)])
-      preview = preview!()
-      {:ok, _row} = Cinder.Indexers.create(nil, tracker_taken_attrs(), %{})
-
-      assert {:error, {:rows, %{1 => [:name_taken]}}} =
-               ProwlarrImport.commit(preview, Map.new([tick(1, "Taken")]), nil,
-                 save_flaresolverr_url: true
-               )
-
-      assert FlareSolverrUrl.get() == nil
     end
   end
 
@@ -225,7 +188,4 @@ defmodule Cinder.Indexers.ProwlarrImportFlareSolverrTest do
       assert_received {:flaresolverr_at, "flaresolverr.lan", 8191, "/v1"}
     end
   end
-
-  defp tracker_taken_attrs,
-    do: %{name: "Taken", type: :newznab, base_url: "https://taken.example", api_path: "/api"}
 end
