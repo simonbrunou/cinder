@@ -5,6 +5,34 @@ defmodule Cinder.Settings.DefinitionTest do
   alias Cinder.Settings
   alias Cinder.Settings.Definition
 
+  # `Cinder.Settings` encrypts a value on save only while `Registry.definition/1` answers a secret
+  # definition for its key, and `form_state/0` returns to the settings page the value of each
+  # `:text` definition the settings form shows. So once a secret definition's shape becomes
+  # `:text`, the default, the next save of the key stores it unencrypted, and the page reads the
+  # stored value of a key the form shows. The list is written out by hand, as a truth apart from
+  # the registry, and a new `:secret` definition adds its key to it. No key has two definitions,
+  # and `Registry.definition/1` answers that one: the store reads the lookup, and `form_state/0`
+  # reads each definition the form shows.
+  test "the registry defines each setting key once and marks exactly the listed keys as secret" do
+    definitions = Settings.definitions()
+    keys = Enum.map(definitions, & &1.key)
+
+    assert keys -- Enum.uniq(keys) == []
+    assert for(d <- definitions, Settings.Registry.definition(d.key) != d, do: d.key) == []
+
+    secret = for definition <- definitions, Definition.secret?(definition), do: definition.key
+
+    assert Enum.sort(secret) ==
+             Enum.sort(~w(
+               audiobookshelf_api_key discord_webhook_url hardcover_api_key jellyfin_api_key
+               libretranslate_api_key nzbget_password oidc_client_secret opensubtitles_api_key
+               opensubtitles_password opensubtitles_username plex_token prowlarr_api_key
+               qbittorrent_password sabnzbd_api_key smtp_password tmdb_token
+               transmission_password webhook_auth_header radarr_api_key sonarr_api_key
+               readarr_api_key
+             ))
+  end
+
   test "one!/1 finds the single definition a filter names, and raises unless exactly one matches" do
     assert %Definition{key: "smtp_ssl"} =
              Settings.Registry.one!(target: {:writer, :mailer}, slot: :ssl)

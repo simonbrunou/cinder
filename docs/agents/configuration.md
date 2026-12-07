@@ -18,9 +18,13 @@ service config value gets a setting definition in `Cinder.Settings.Registry`, ne
 A setting definition (`Cinder.Settings.Definition`) carries everything about one key: its shape,
 group, label, rejection message, env target and bootstrap fallback. A plain text, secret or
 positive-integer setting is one `field/3` entry and its French msgstr after
-`mix gettext.extract --merge`. The `field/3` entry renders in its group, validates, saves,
-overlays the env, joins `Cinder.Settings.env_keys/0` (which the test env snapshots derive from)
-and registers its strings in `CinderWeb.DomainLabels.known/0`. Edit `settings_components.ex` only
+`mix gettext.extract --merge`. A secret setting also adds its key to the list that
+`test/cinder/settings/definition_test.exs` writes out by hand: `Cinder.Settings` encrypts a
+value on save only while its key's definition has `shape: :secret`, and the form state the
+page reads holds the value of each `:text` definition the settings form shows. The `field/3`
+entry renders in its group, validates, saves, overlays the env, joins
+`Cinder.Settings.env_keys/0` (which the test env snapshots derive from) and registers its strings
+in `CinderWeb.DomainLabels.known/0`. Edit `settings_components.ex` only
 when the setting needs custom rendering (`render: :custom`), and `Cinder.Settings.Shape` only for
 a new shape. A new shape that can reject a value also joins `Shape.validates?/1`:
 `Shape`'s own `@validated` list for an atom shape, the tag list of its first clause for a tagged
