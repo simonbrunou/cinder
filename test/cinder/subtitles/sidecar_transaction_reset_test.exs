@@ -70,6 +70,23 @@ defmodule Cinder.Subtitles.SidecarTransactionResetTest do
       assert {:error, :reset_video_changed} = reset(video)
     end
 
+    # A reset killed at its exchange leaves the staged file. Once the sidecar holds other bytes,
+    # the next reset refuses and leaves the sidecar and the staged file as they are.
+    test "a reset refused over an edited sidecar leaves the killed reset's bytes", %{
+      video: video,
+      path: path
+    } do
+      assert {:ok, :corrected, _} = manual(video, 1_000)
+      corrected = File.read!(path)
+      use_barrier(%{operation: :exchange, contains: ".cinder-subtitle-sync-write-"})
+      staged = kill_at_barrier(fn -> reset(video) end, :exchange)
+      File.write!(path, "edited")
+
+      assert {:error, _reason} = reset(video)
+      assert File.read!(path) == "edited"
+      assert File.read!(staged) == corrected
+    end
+
     test "never claims a matching reserved file after an unchanged record", %{
       video: video,
       path: path,

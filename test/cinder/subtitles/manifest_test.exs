@@ -517,6 +517,10 @@ defmodule Cinder.Subtitles.ManifestTest do
       assert Manifest.language_for_file(state, "M.fr.srt") == {:ok, "fra"}
       assert Manifest.language_for_file(state, "M.en.srt") == {:ok, "en"}
       assert Manifest.language_for_file(state, "M.de.srt") == :error
+
+      # A file that two entries record is named for neither.
+      twice = decoded(%{"fr" => syncable_entry(), "fra" => syncable_entry("own_track")})
+      assert Manifest.language_for_file(twice, "M.fr.srt") == :error
     end
 
     test "language_for_file/2 never matches a file that did not decode" do

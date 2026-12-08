@@ -138,9 +138,12 @@ defmodule Cinder.CatalogAdminTest do
       refute series.id in Enum.map(Catalog.wanted_episodes(), & &1.season.series_id)
     end
 
-    test "delete_series writes an admin_audit row" do
+    # No `FilesystemMock` expectation is set, so an unlink of the episode's file fails the test.
+    test "delete_series writes an admin_audit row and, without delete_files, unlinks no file" do
       actor = Cinder.AccountsFixtures.admin_fixture()
-      {series, _season, _ep} = series_tree()
+      {series, _season, ep} = series_tree()
+      ep |> Ecto.Changeset.change(file_path: "/tmp/show.mkv") |> Repo.update!()
+
       assert {:ok, _} = Catalog.delete_series(series, actor)
       assert Repo.one!(Cinder.Audit.AdminAudit).action == "delete_series"
     end

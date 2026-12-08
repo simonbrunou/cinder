@@ -726,6 +726,19 @@ defmodule Cinder.SubtitlesTest do
       {:ok, target: target(video)}
     end
 
+    # Bytes other than the ones Cinder wrote are someone's edit.
+    test "is kept when its bytes are not the ones Cinder wrote", %{video: video, target: target} do
+      put_embedded!(video, @other, source_moviehash: moviehash(), source_track: 2)
+      File.write!(target, @broken)
+      entry = Manifest.read(video).tracks["fr"]
+      stub_reads(video, {:ok, [track(2, "fre")]}, %{2 => {:ok, @broken}})
+      stub(Cinder.Subtitles.ProviderMock, :search, fn _ -> {:ok, []} end)
+
+      assert effects(%{imdb_id: "tt1"}, video) == [:probe]
+      assert File.read!(target) == @broken
+      assert Manifest.read(video).tracks["fr"] == entry
+    end
+
     test "is replaced in the same fetch by a translation of the default track", %{
       video: video,
       target: target

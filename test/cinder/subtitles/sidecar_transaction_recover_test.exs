@@ -216,6 +216,20 @@ defmodule Cinder.Subtitles.SidecarTransactionRecoverTest do
       assert SidecarTransaction.stranded_backup?(path)
     end
 
+    test "refuses matching bytes under a different backup inode", %{
+      video: video,
+      path: path,
+      original: original
+    } do
+      backup = owned_backup!(video, path, original)
+      replacement = backup <> ".replacement"
+      File.write!(replacement, original)
+      File.rename!(replacement, backup)
+
+      assert {:review, :replacement_cleanup_failed, _sidecar} = recover(video)
+      assert File.read!(backup) == original
+    end
+
     test "leaves an unsafe backup path stranded", %{video: video, path: path, backup: backup} do
       File.ln_s!(path, backup)
 

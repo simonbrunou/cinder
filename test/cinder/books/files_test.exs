@@ -131,6 +131,32 @@ defmodule Cinder.Books.FilesTest do
       %{target: target}
     end
 
+    # An incoming set that reuses one path and drops the other: only the path the incoming set
+    # lacks is superseded, and the target ends with one row, for the reused path.
+    test "an incoming subset of the existing set supersedes the dropped tracks", %{
+      target: target
+    } do
+      kept_path = "/tmp/ab-#{target.id}-01.mp3"
+      dropped_path = "/tmp/ab-#{target.id}-02.mp3"
+
+      old_attrs = [
+        %{path: kept_path, size: 1000, format: :mp3},
+        %{path: dropped_path, size: 1000, format: :mp3}
+      ]
+
+      assert {:ok, _old_files} = Books.Files.record_import_set(target, old_attrs)
+
+      new_attrs = [%{path: kept_path, size: 1000, format: :mp3}]
+
+      assert {:ok, [kept_file], [^dropped_path]} =
+               Books.Files.record_import_set(target, new_attrs, replace: true)
+
+      assert kept_file.path == kept_path
+
+      files = Repo.all(from f in BookFile, where: f.book_target_id == ^target.id)
+      assert [%BookFile{path: ^kept_path}] = files
+    end
+
     # Identical incoming/existing path sets → zero rows deleted, superseded_paths: [].
     test "identical incoming and existing path sets delete nothing and supersede nothing", %{
       target: target

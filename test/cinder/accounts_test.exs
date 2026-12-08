@@ -387,14 +387,18 @@ defmodule Cinder.AccountsTest do
       assert "should be at most 72 character(s)" in errors_on(changeset).password
     end
 
-    test "updates the password", %{user: user} do
+    # The password form posts the browser's params here, so the cast list is what keeps a
+    # `role` sent beside the password out of the row.
+    test "updates the password and ignores a role in the params", %{user: user} do
       {:ok, {user, expired_tokens}} =
         Accounts.update_user_password(user, %{
-          password: "new valid password"
+          "password" => "new valid password",
+          "role" => "admin"
         })
 
       assert expired_tokens == []
       assert is_nil(user.password)
+      assert Repo.reload!(user).role == :user
       assert Accounts.get_user_by_email_and_password(user.email, "new valid password")
     end
 
@@ -551,6 +555,12 @@ defmodule Cinder.AccountsTest do
       user = user_fixture()
 
       assert {:ok, %{locale: "fr"}} = Accounts.update_user_locale(user, %{locale: "fr"})
+
+      # The language form sends the browser's params here: a `role` beside the locale is not cast.
+      assert {:ok, %{locale: "en", role: :user}} =
+               Accounts.update_user_locale(user, %{"locale" => "en", "role" => "admin"})
+
+      assert Repo.reload!(user).role == :user
 
       assert {:error, changeset} =
                Accounts.update_user_locale(user, %{locale: "not-supported"})
