@@ -152,7 +152,9 @@ defmodule Cinder.Indexers.Definitions.Loader do
   # 13: `LoadCheck` renders a selector template under each combination of blank and set for the
   #     variables of its check that it names, and adds `{:selector, :template_variables}` past
   #     six of them (#1839).
-  @revision 13
+  # 14: the definitions store keeps the category names of each copy that parses with its result
+  #     (#2151), which the boot re-check fills in for every stored copy.
+  @revision 14
 
   @field_filters ~w(querystring timeparse dateparse regexp re_replace split replace trim prepend
                     append tolower toupper base64decode base64encode urldecode urlencode
@@ -813,9 +815,16 @@ defmodule Cinder.Indexers.Definitions.Loader do
     |> Enum.reject(&is_nil/1)
   end
 
+  @doc """
+  The category names a loaded definition's `caps` list: each `caps.categories` value, then each
+  `caps.categorymappings` entry's `cat`, as written, duplicates and a missing `cat` kept.
+  """
+  @spec category_names(map()) :: [String.t() | nil]
+  def category_names(caps),
+    do: Enum.map(caps.categories, &elem(&1, 1)) ++ Enum.map(caps.categorymappings, & &1.cat)
+
   defp caps_uses(caps) do
-    categories =
-      Enum.map(caps.categories, &elem(&1, 1)) ++ Enum.map(caps.categorymappings, & &1.cat)
+    categories = category_names(caps)
 
     [
       if(caps.allowrawsearch, do: :raw_search),

@@ -1,9 +1,9 @@
 defmodule CinderWeb.CardigannComponents do
   @moduledoc """
   The Cardigann parts of `CinderWeb.IndexersComponent` (#1676, #1625 points 3, 4, 5 and 8): the
-  definitions line under the indexers table, the Cardigann sites of the add list, the Cardigann
-  form of `CinderWeb.CardigannDialog`, the Accept update confirm, and a waiting row's definition
-  line. Each event names `myself`, the indexers component.
+  definitions line under the indexers table, the Cardigann form of `CinderWeb.CardigannDialog`,
+  the Accept update confirm, and a waiting row's definition line. Each event names `myself`, the
+  indexers component. The Cardigann sites of the add list are `CinderWeb.IndexerPickStep`'s.
 
   Definition text (a site's name, description, language, links, setting labels, option labels
   and `info` text) is shown as written, never through gettext, and always escaped: an `info`
@@ -174,90 +174,6 @@ defmodule CinderWeb.CardigannComponents do
   defp error_of({kind, %{error: error}}) when kind in [:never_loaded, :update_failing], do: error
   defp error_of(_state), do: nil
 
-  attr :entries, :list, required: true, doc: "the add list's Cardigann entries, `entries/2`"
-  attr :myself, :any, required: true
-
-  @doc """
-  The add list's Cardigann sites, as `<li>` items after the generic entries: a site that loads is
-  a button; one that reads not supported, fails to load or is not checked yet is greyed with
-  `aria-disabled="true"` and no click.
-  """
-  def definition_entries(assigns) do
-    ~H"""
-    <li :for={entry <- @entries}>
-      <button
-        :if={entry.result == :loads}
-        type="button"
-        id={"indexer-definition-#{entry.index}"}
-        phx-click="pick_definition"
-        phx-value-name={entry.file}
-        phx-target={@myself}
-        class="w-full rounded-box border border-base-content/20 p-3 text-left hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-(--color-focus-ring)"
-      >
-        <.entry_text entry={entry} />
-      </button>
-      <div
-        :if={entry.result != :loads}
-        id={"indexer-definition-#{entry.index}"}
-        aria-disabled="true"
-        class="w-full rounded-box border border-base-content/10 p-3 text-left opacity-60"
-      >
-        <.entry_text entry={entry} />
-        <span class="block text-sm" id={"indexer-definition-#{entry.index}-reason"}>
-          {unavailable(entry.result)}
-        </span>
-      </div>
-    </li>
-    """
-  end
-
-  attr :entry, :map, required: true
-
-  defp entry_text(assigns) do
-    ~H"""
-    <span class="block font-medium break-words">{@entry.title}</span>
-    <span class="block text-xs text-base-content/70">
-      {privacy(@entry.privacy)}<span :if={@entry.language}> · {@entry.language}</span>
-    </span>
-    <span :if={@entry.description} class="block text-sm break-words text-base-content/70">
-      {@entry.description}
-    </span>
-    """
-  end
-
-  defp unavailable({:not_supported, [feature | _rest]}),
-    do: gettext("Not supported: %{feature}", feature: DefinitionText.feature(feature))
-
-  defp unavailable({:fails, _reason}), do: gettext("Doesn't load on this version of Cinder")
-  defp unavailable(_unchecked), do: gettext("Not checked yet")
-
-  @doc "The words of a definition's privacy type, nil for a type the loader does not know."
-  @spec privacy(String.t() | nil) :: String.t() | nil
-  def privacy("public"), do: gettext("Public")
-  def privacy("semi-private"), do: gettext("Semi-private")
-  def privacy("private"), do: gettext("Private")
-  def privacy(_type), do: nil
-
-  @doc """
-  The add list's Cardigann entries: the mirror's definitions (`Definitions.picker/0`) sorted by
-  name, the file name standing in for a copy with no stored name, each whose name or description
-  holds `query`, case aside. `index` is the entry's place in the whole sorted list, which its
-  element id names.
-  """
-  @spec entries([map()], String.t()) :: [map()]
-  def entries(picker, query) do
-    needle = query |> String.trim() |> String.downcase()
-
-    picker
-    |> Enum.map(&Map.merge(&1, %{file: &1.name, title: &1.title || &1.name}))
-    |> Enum.sort_by(&{String.downcase(&1.title), &1.file})
-    |> Enum.with_index(&Map.put(&1, :index, &2))
-    |> Enum.filter(fn entry ->
-      String.contains?(String.downcase(entry.title), needle) or
-        String.contains?(String.downcase(entry.description || ""), needle)
-    end)
-  end
-
   @doc "The words of a credential host a confirm lists."
   @spec host(String.t() | {:unknown, String.t()}) :: String.t()
   def host({:unknown, url}),
@@ -296,7 +212,6 @@ defmodule CinderWeb.CardigannComponents do
 
     ~H"""
     <div id={"indexer-dialog-#{@dialog.mode}"} class="space-y-4" phx-mounted={JS.focus_first()}>
-      <h2 id="indexer-dialog-title" class="text-lg font-semibold">{title(@dialog)}</h2>
       <.form
         for={@form}
         id="indexer-form"
@@ -566,10 +481,18 @@ defmodule CinderWeb.CardigannComponents do
     """
   end
 
-  defp title(%{mode: :add}), do: gettext("Add indexer")
-  defp title(%{mode: :edit}), do: gettext("Edit indexer")
+  @doc """
+  The title the dialog's header shows over the Cardigann form (`cardigann_form/1`) or the Accept
+  update step (`accept_step/1`).
+  """
+  @spec title(map()) :: String.t()
+  def title(%{step: :accept, name: name}),
+    do: gettext("Accept the definition update of %{name}?", name: name)
+
+  def title(%{mode: :add}), do: gettext("Add indexer")
+  def title(%{mode: :edit}), do: gettext("Edit indexer")
   # The file name, as the row's "replaced by" line and Switch button name it.
-  defp title(%{mode: :switch, definition: name}), do: gettext("Switch to %{name}", name: name)
+  def title(%{mode: :switch, definition: name}), do: gettext("Switch to %{name}", name: name)
 
   # A Switch raises `credentials_version` whatever it changes (`Cinder.Indexers`), so it drops
   # every waiting grab (`Cinder.Download.GrabFailure`).
@@ -722,9 +645,6 @@ defmodule CinderWeb.CardigannComponents do
   def accept_step(assigns) do
     ~H"""
     <div id="indexer-dialog-accept" class="space-y-4" phx-mounted={JS.focus_first()}>
-      <h2 id="indexer-dialog-title" class="text-lg font-semibold">
-        {gettext("Accept the definition update of %{name}?", name: @dialog.name)}
-      </h2>
       <p :if={@dialog.changed?} id="indexer-accept-changed" role="alert" class="alert alert-warning">
         {gettext("This update changed while you were reading: check it again.")}
       </p>

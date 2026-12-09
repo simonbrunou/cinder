@@ -410,7 +410,8 @@ defmodule Cinder.Indexers.Definitions do
       privacy: definition.type,
       language: definition.language,
       description: definition.description,
-      replaces: replaces_of({:ok, definition})
+      replaces: replaces_of({:ok, definition}),
+      categories: categories_of(definition)
     }
   end
 
@@ -426,12 +427,21 @@ defmodule Cinder.Indexers.Definitions do
       privacy: nil,
       language: nil,
       description: nil,
-      replaces: []
+      replaces: [],
+      categories: []
     }
   end
 
   defp replaces_of({:ok, definition}), do: definition.replaces || []
   defp replaces_of({:error, _reason}), do: []
+
+  defp categories_of(%{caps: caps}) do
+    caps
+    |> Loader.category_names()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
 
   defp delete_unused(version, revision) do
     Repo.delete_all(
@@ -695,7 +705,8 @@ defmodule Cinder.Indexers.Definitions do
 
   @doc """
   The mirror's file names in name order, each with its definition's display `id`, its `title`
-  (the definition's `name`), privacy, language and description, and its load result. A copy with no result under the current
+  (the definition's `name`), privacy, language, description and category names, and its load
+  result. A copy with no result under the current
   fingerprint reads `:unchecked` with no display fields: no check ran under it yet, or the check
   raised or timed out. A copy that fails to load has no display fields either.
   """
@@ -707,6 +718,7 @@ defmodule Cinder.Indexers.Definitions do
             privacy: String.t() | nil,
             language: String.t() | nil,
             description: String.t() | nil,
+            categories: [String.t()],
             result: result() | :unchecked
           }
         ]
@@ -730,6 +742,7 @@ defmodule Cinder.Indexers.Definitions do
       privacy: nil,
       language: nil,
       description: nil,
+      categories: [],
       result: :unchecked
     }
 
@@ -741,6 +754,7 @@ defmodule Cinder.Indexers.Definitions do
       privacy: row.privacy,
       language: row.language,
       description: row.description,
+      categories: row.categories,
       result: result(row)
     }
   end

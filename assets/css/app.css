@@ -342,3 +342,9 @@ a:focus-visible > .card {
 a {
   text-underline-offset: 3px;
 }
+
+/* The indexer dialog fills a phone's screen (#2151): while it is open, the page behind it does
+   not scroll, so a swipe past the end of the dialog's list does not move the page. */
+body:has(#indexer-dialog-backdrop) {
+  overflow: hidden;
+}

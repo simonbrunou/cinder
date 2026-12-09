@@ -6,8 +6,9 @@ defmodule Cinder.Indexers.Definitions.LoadResult do
 
   `outcome` is `:loads`, `:not_supported` or `:fails`. `detail` holds the not-supported codes in
   the loader's order, or the failure reason, as an Erlang term; nil for `:loads`. A copy that
-  parses also stores its display `id`, its `name`, privacy (its `type`), language, description and the names
-  it lists under `replaces`.
+  parses also stores its display `id`, its `name`, privacy (its `type`), language, description, the names
+  it lists under `replaces`, and `categories`: the distinct category names of its
+  `caps.categories` and `caps.categorymappings`, sorted (#2151).
   """
   use Ecto.Schema
 
@@ -25,5 +26,6 @@ defmodule Cinder.Indexers.Definitions.LoadResult do
     field :language, :string
     field :description, :string
     field :replaces, {:array, :string}, default: []
+    field :categories, {:array, :string}, default: []
   end
 end

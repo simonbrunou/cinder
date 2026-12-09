@@ -108,7 +108,6 @@ defmodule CinderWeb.FlareSolverrDialog do
   def flaresolverr_step(assigns) do
     ~H"""
     <div id="indexer-dialog-flaresolverr" class="space-y-4" phx-mounted={JS.focus_first()}>
-      <h2 id="indexer-dialog-title" class="text-lg font-semibold">{gettext("FlareSolverr URL")}</h2>
       <.form
         :let={f}
         for={url_form(@dialog)}

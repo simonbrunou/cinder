@@ -13,8 +13,10 @@ defmodule CinderWeb.IndexersComponent do
   skips buttons, restores nothing onto them. The enable control is a `role="switch"` button.
 
   "Add indexer" and each row's Edit open a dialog (#1661), rendered with
-  `<.portal>` to `body`, so its form is never inside the host form. Add's step 1 searches the
-  types by name and description; step 2, and Edit, render the form of `CinderWeb.IndexerDialog`,
+  `<.portal>` to `body`, so its form is never inside the host form. Below Tailwind's `sm` width
+  the dialog fills the screen (#2151); from `sm` up it is a centred card. Either way its header,
+  the step's title and a Close button, stays put while the step's body scrolls. Add's step 1 is
+  `CinderWeb.IndexerPickStep`; step 2, and Edit, render the form of `CinderWeb.IndexerDialog`,
   which keeps the typed non-secret values across re-renders and saves through `Cinder.Indexers`.
   The API key input posts under `secrets[api_key]`, which `config :phoenix, :filter_parameters`
   filters from the logs, and its value goes from the save's params to the store, never into an
@@ -28,7 +30,8 @@ defmodule CinderWeb.IndexersComponent do
   Cardigann sites (#1676) come from the definitions mirror (`Cinder.Indexers.Definitions`). Add's
   step 1 lists them after Newznab and Torznab, read when the dialog opens: a site whose copy loads
   opens the Cardigann form of `CinderWeb.CardigannDialog`, one that reads not supported, fails or
-  is not checked yet is greyed with no click, and with no set loaded the list says so. A
+  is not checked yet is listed greyed with no click behind a button that shows them, and with no
+  set loaded the list says so. A
   Cardigann row's Edit opens the same form on the copy it runs. A row whose pin holds an update
   for a credential rule offers Accept update, whose confirm names the held copy's reason and new
   credential hosts and sends the hash it showed; a row whose file another replaces offers Switch
@@ -117,20 +120,27 @@ defmodule CinderWeb.IndexersComponent do
   alias Cinder.Indexers.Definitions.{Hold, Updater}
 
   alias CinderWeb.{
+    CardigannComponents,
     CardigannDialog,
     DefinitionText,
     IndexerCaptcha,
     IndexerDialog,
+    IndexerPickStep,
     IndexerStateText
   }
 
   alias CinderWeb.{FlareSolverrDialog, ProwlarrImportDialog}
 
   import CinderWeb.CardigannComponents,
-    only: [accept_step: 1, cardigann_form: 1, definition_entries: 1, definitions_line: 1]
+    only: [
+      accept_step: 1,
+      cardigann_form: 1,
+      definitions_line: 1
+    ]
 
   import CinderWeb.FlareSolverrDialog, only: [flaresolverr_line: 1, flaresolverr_step: 1]
   import CinderWeb.ProwlarrImportComponents, only: [import_step: 1]
+  import CinderWeb.IndexerPickStep, only: [pick_step: 1]
 
   # The generic types of the add list; its Cardigann sites come from the definitions mirror.
   @kinds [:newznab, :torznab]
@@ -267,6 +277,9 @@ defmodule CinderWeb.IndexersComponent do
     if Definitions.loaded(), do: Definitions.picker(), else: :not_loaded
   end
 
+  # Add's step 1 as it opens, Back included.
+  defp pick_dialog, do: IndexerPickStep.new(picker())
+
   defp refresh_picker(%{assigns: %{dialog: %{step: :pick}}} = socket),
     do: assign(socket, dialog: %{socket.assigns.dialog | picker: picker()})
 
@@ -363,12 +376,7 @@ defmodule CinderWeb.IndexersComponent do
   end
 
   def handle_event("open_add", _params, socket),
-    do:
-      {:noreply,
-       assign(socket,
-         dialog: %{step: :pick, query: "", picker: picker()},
-         opener: "indexers-add"
-       )}
+    do: {:noreply, assign(socket, dialog: pick_dialog(), opener: "indexers-add")}
 
   # The file name is client-controlled: only a site of the list read when the dialog opened,
   # whose copy loads, opens a form, on the copy the mirror holds now.
@@ -407,9 +415,14 @@ defmodule CinderWeb.IndexersComponent do
     end
   end
 
-  def handle_event("search", %{"query" => query}, %{assigns: %{dialog: %{step: :pick}}} = socket)
+  def handle_event(
+        "search",
+        %{"query" => query} = params,
+        %{assigns: %{dialog: %{step: :pick}}} = socket
+      )
       when is_binary(query),
-      do: {:noreply, assign(socket, dialog: %{socket.assigns.dialog | query: query})}
+      do:
+        {:noreply, assign(socket, dialog: IndexerPickStep.change(socket.assigns.dialog, params))}
 
   def handle_event("pick", %{"type" => raw}, %{assigns: %{dialog: %{step: :pick}}} = socket) do
     case Enum.find(@kinds, &(Atom.to_string(&1) == raw)) do
@@ -464,7 +477,7 @@ defmodule CinderWeb.IndexersComponent do
   end
 
   def handle_event("back", _params, %{assigns: %{dialog: %{mode: :add}}} = socket),
-    do: {:noreply, assign(socket, dialog: %{step: :pick, query: "", picker: picker()})}
+    do: {:noreply, assign(socket, dialog: pick_dialog())}
 
   def handle_event("close", _params, %{assigns: %{dialog: %{deleted?: true}}} = socket),
     do: {:noreply, socket |> close_dialog("indexers-add") |> load_rows()}
@@ -1005,33 +1018,17 @@ defmodule CinderWeb.IndexersComponent do
 
   defp kind(type), do: type |> Atom.to_string() |> String.capitalize()
 
-  # Step 1's list: each type the dialogs add, with what it reaches.
-  defp kind_entries do
-    [
-      %{
-        type: :newznab,
-        name: "Newznab",
-        description: gettext("Any Usenet indexer with an API key")
-      },
-      %{
-        type: :torznab,
-        name: "Torznab",
-        description: gettext("Any torrent indexer with a Torznab API, or Jackett and Prowlarr")
-      }
-    ]
-  end
-
-  # The entries whose name or description holds the query, case aside.
-  defp matching_kinds(query) do
-    needle = query |> String.trim() |> String.downcase()
-
-    Enum.filter(kind_entries(), fn entry ->
-      String.contains?(String.downcase(entry.name), needle) or
-        String.contains?(String.downcase(entry.description), needle)
-    end)
-  end
-
   defp close_js(myself), do: JS.push("close", target: myself)
+
+  # The dialog header's title, one per step.
+  defp dialog_title(%{step: :pick}), do: gettext("Add indexer")
+  defp dialog_title(%{step: :import}), do: gettext("Import from Prowlarr")
+  defp dialog_title(%{step: :flaresolverr}), do: gettext("FlareSolverr URL")
+  defp dialog_title(%{step: :accept} = dialog), do: CardigannComponents.title(dialog)
+  defp dialog_title(%{deleted?: true}), do: gettext("Edit indexer")
+  defp dialog_title(%{type: :cardigann} = dialog), do: CardigannComponents.title(dialog)
+  defp dialog_title(%{mode: :add}), do: gettext("Add indexer")
+  defp dialog_title(_dialog), do: gettext("Edit indexer")
 
   defp protocol(:usenet), do: gettext("Usenet")
   defp protocol(:torrent), do: gettext("Torrent")
@@ -1213,7 +1210,7 @@ defmodule CinderWeb.IndexersComponent do
       <.portal :if={@dialog} id="indexer-dialog" target="body">
         <div
           id="indexer-dialog-backdrop"
-          class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          class="fixed inset-0 z-50 flex bg-base-100 sm:items-center sm:justify-center sm:bg-black/60 sm:p-4"
           phx-window-keydown={close_js(@myself)}
           phx-key="Escape"
         >
@@ -1223,95 +1220,49 @@ defmodule CinderWeb.IndexersComponent do
             aria-modal="true"
             aria-labelledby="indexer-dialog-title"
             class={[
-              "max-h-full w-full overflow-y-auto rounded-box bg-base-100 p-6 shadow-xl",
-              if(@dialog.step == :import, do: "max-w-3xl", else: "max-w-lg")
+              "flex h-full w-full flex-col bg-base-100 sm:h-auto sm:max-h-full sm:rounded-box sm:shadow-xl",
+              if(@dialog.step == :import, do: "sm:max-w-3xl", else: "sm:max-w-lg")
             ]}
           >
-            <.import_step :if={@dialog.step == :import} dialog={@dialog} myself={@myself} />
-            <.flaresolverr_step
-              :if={@dialog.step == :flaresolverr}
-              dialog={@dialog}
-              myself={@myself}
-            />
-            <.pick_step :if={@dialog.step == :pick} dialog={@dialog} myself={@myself} />
-            <.accept_step :if={@dialog.step == :accept} dialog={@dialog} myself={@myself} />
-            <.form_step
-              :if={@dialog.step == :form}
-              dialog={@dialog}
-              captcha={@captcha}
-              myself={@myself}
-            />
+            <div class="flex shrink-0 items-center justify-between gap-2 border-b border-base-content/10 py-2 pr-2 pl-4 sm:pl-6">
+              <h2 id="indexer-dialog-title" class="text-lg font-semibold">
+                {dialog_title(@dialog)}
+              </h2>
+              <button
+                type="button"
+                id="indexer-dialog-close"
+                class="btn btn-square btn-ghost"
+                aria-label={gettext("Close")}
+                phx-click={close_js(@myself)}
+              >
+                <.icon name="hero-x-mark" class="size-5" />
+              </button>
+            </div>
+            <div
+              id="indexer-dialog-body"
+              class={[
+                "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-6 sm:pb-6 [&_.label]:whitespace-normal",
+                @dialog.step != :pick && "pt-4"
+              ]}
+            >
+              <.import_step :if={@dialog.step == :import} dialog={@dialog} myself={@myself} />
+              <.flaresolverr_step
+                :if={@dialog.step == :flaresolverr}
+                dialog={@dialog}
+                myself={@myself}
+              />
+              <.pick_step :if={@dialog.step == :pick} dialog={@dialog} myself={@myself} />
+              <.accept_step :if={@dialog.step == :accept} dialog={@dialog} myself={@myself} />
+              <.form_step
+                :if={@dialog.step == :form}
+                dialog={@dialog}
+                captcha={@captcha}
+                myself={@myself}
+              />
+            </div>
           </.focus_wrap>
         </div>
       </.portal>
-    </div>
-    """
-  end
-
-  attr :dialog, :map, required: true
-  attr :myself, :any, required: true
-
-  defp pick_step(assigns) do
-    %{query: query, picker: picker} = assigns.dialog
-
-    assigns =
-      assign(assigns,
-        kinds: matching_kinds(query),
-        sites:
-          if(is_list(picker), do: CinderWeb.CardigannComponents.entries(picker, query), else: []),
-        not_loaded?: picker == :not_loaded,
-        form: to_form(%{"query" => query})
-      )
-
-    ~H"""
-    <div id="indexer-dialog-pick" class="space-y-4" phx-mounted={JS.focus_first()}>
-      <h2 id="indexer-dialog-title" class="text-lg font-semibold">{gettext("Add indexer")}</h2>
-      <.form
-        for={@form}
-        id="indexer-kind-search"
-        phx-change="search"
-        phx-submit="search"
-        phx-target={@myself}
-      >
-        <.input
-          type="search"
-          field={@form[:query]}
-          id="indexer-kind-query"
-          label={gettext("Search indexer types")}
-          autocomplete="off"
-        />
-      </.form>
-      <ul id="indexer-kinds" class="space-y-2">
-        <li :for={kind <- @kinds}>
-          <button
-            type="button"
-            id={"indexer-kind-#{kind.type}"}
-            phx-click="pick"
-            phx-value-type={kind.type}
-            phx-target={@myself}
-            class="w-full rounded-box border border-base-content/20 p-3 text-left hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-(--color-focus-ring)"
-          >
-            <span class="block font-medium">{kind.name}</span>
-            <span class="block text-sm text-base-content/70">{kind.description}</span>
-          </button>
-        </li>
-        <.definition_entries entries={@sites} myself={@myself} />
-      </ul>
-      <p :if={@not_loaded?} id="indexer-definitions-none" class="text-sm text-base-content/70">
-        {gettext("Indexer definitions not loaded yet")}
-      </p>
-      <p
-        :if={@kinds == [] and @sites == []}
-        id="indexer-kinds-none"
-        class="text-sm text-base-content/70"
-      >
-        {gettext("No indexer type matches.")}
-      </p>
-      <div class="flex justify-end">
-        <.button type="button" variant="ghost" phx-click={close_js(@myself)}>
-          {gettext("Cancel")}
-        </.button>
-      </div>
     </div>
     """
   end
@@ -1323,7 +1274,6 @@ defmodule CinderWeb.IndexersComponent do
   defp form_step(%{dialog: %{deleted?: true}} = assigns) do
     ~H"""
     <div id="indexer-dialog-deleted" class="space-y-4" phx-mounted={JS.focus_first()}>
-      <h2 id="indexer-dialog-title" class="text-lg font-semibold">{gettext("Edit indexer")}</h2>
       <p id="indexer-form-deleted" role="alert" class="alert alert-warning text-sm">
         {gettext("This indexer was deleted in another tab.")}
       </p>
@@ -1353,9 +1303,6 @@ defmodule CinderWeb.IndexersComponent do
 
     ~H"""
     <div id={"indexer-dialog-#{@dialog.mode}"} class="space-y-4" phx-mounted={JS.focus_first()}>
-      <h2 id="indexer-dialog-title" class="text-lg font-semibold">
-        {if @dialog.mode == :add, do: gettext("Add indexer"), else: gettext("Edit indexer")}
-      </h2>
       <.form
         for={@form}
         id="indexer-form"

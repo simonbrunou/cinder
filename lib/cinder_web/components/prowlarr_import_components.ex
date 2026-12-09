@@ -32,7 +32,6 @@ defmodule CinderWeb.ProwlarrImportComponents do
   def import_step(%{dialog: %{phase: :message}} = assigns) do
     ~H"""
     <div id="import-dialog-message" class="space-y-4" phx-mounted={JS.focus_first()}>
-      <.import_title />
       <p id="import-message" role="alert" class="alert alert-warning text-sm">
         {ProwlarrImportText.error(@dialog.error)}
       </p>
@@ -46,7 +45,6 @@ defmodule CinderWeb.ProwlarrImportComponents do
 
     ~H"""
     <div id="import-dialog-report" class="space-y-4" phx-mounted={JS.focus_first()}>
-      <.import_title />
       <ul id="import-report" class="list-disc space-y-1 pl-5 text-sm">
         <li :for={row <- @dialog.report.created} id={"import-report-#{row.prowlarr_id}"}>
           {ProwlarrImportText.created(row)}
@@ -84,7 +82,6 @@ defmodule CinderWeb.ProwlarrImportComponents do
   def import_step(%{dialog: %{phase: :preview}} = assigns) do
     ~H"""
     <div id="import-dialog-preview" class="space-y-4" phx-mounted={JS.focus_first()}>
-      <.import_title />
       <.form
         for={%{}}
         id="indexer-import-form"
@@ -244,14 +241,6 @@ defmodule CinderWeb.ProwlarrImportComponents do
         </ul>
       </div>
     </fieldset>
-    """
-  end
-
-  defp import_title(assigns) do
-    ~H"""
-    <h2 id="indexer-dialog-title" class="text-lg font-semibold">
-      {gettext("Import from Prowlarr")}
-    </h2>
     """
   end
 

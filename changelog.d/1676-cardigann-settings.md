@@ -3,7 +3,8 @@
   Indexers group of `/settings` and of the setup wizard, Add indexer lists each site of the loaded
   definitions after Newznab and Torznab, with its privacy, language and description, and a search
   box filters the sites by name and description. A site whose definition Cinder cannot run yet shows
-  greyed with the reason and opens no form. Until the definitions are first loaded, the list says so
+  greyed with the reason, behind a button at the end of the list that shows such sites (#2151),
+  and opens no form. Until the definitions are first loaded, the list says so
   and still offers Newznab and Torznab. A site's form holds its name, a select of the site's
   addresses, a field or a notice for each setting its definition declares apart from the
   FlareSolverr notice, a notice with no text to show, and the setting types Cinder does not know,

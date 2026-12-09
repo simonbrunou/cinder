@@ -169,6 +169,7 @@ msgstr ""
 #: lib/cinder_web/components/issue_components.ex
 #: lib/cinder_web/components/prowlarr_import_components.ex
 #: lib/cinder_web/flaresolverr_dialog.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #: lib/cinder_web/live/library_adoption_live.ex
 #: lib/cinder_web/live/library_live.ex
 #: lib/cinder_web/live/movie_detail_live.ex
@@ -555,6 +556,7 @@ msgid "Invalid email or password"
 msgstr ""
 
 #: lib/cinder_web/components/layouts.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #: lib/cinder_web/live/book_detail_live.ex
 #: lib/cinder_web/live/movie_detail_live.ex
 #: lib/cinder_web/live/user_live/settings.ex
@@ -674,6 +676,7 @@ msgid "Movie pipeline"
 msgstr ""
 
 #: lib/cinder_web/domain_labels.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #: lib/cinder_web/live/dashboard_live.ex
 #: lib/cinder_web/live/discover_live.ex
 #: lib/cinder_web/live/library_live.ex
@@ -1125,6 +1128,7 @@ msgstr ""
 
 #: lib/cinder_web/components/core_components.ex
 #: lib/cinder_web/domain_labels.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #: lib/cinder_web/live/dashboard_live.ex
 #: lib/cinder_web/live/discover_live.ex
 #: lib/cinder_web/live/profiles_live.ex
@@ -6085,6 +6089,7 @@ msgid "Managed sidecars could not be loaded."
 msgstr ""
 
 #: lib/cinder_web/domain_labels.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #: lib/cinder_web/live/dashboard_live.ex
 #: lib/cinder_web/live/profiles_live.ex
 #, elixir-autogen, elixir-format
@@ -7956,7 +7961,7 @@ msgstr ""
 msgid "Not found in Prowlarr"
 msgstr ""
 
-#: lib/cinder_web/cardigann_components.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #: lib/cinder_web/indexer_state_text.ex
 #: lib/cinder_web/prowlarr_import_text.ex
 #, elixir-autogen, elixir-format
@@ -8215,12 +8220,12 @@ msgstr ""
 msgid "Another indexer already has this name."
 msgstr ""
 
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Any Usenet indexer with an API key"
 msgstr ""
 
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Any torrent indexer with a Torznab API, or Jackett and Prowlarr"
 msgstr ""
@@ -8309,7 +8314,7 @@ msgstr ""
 msgid "Enter the parameters as &name=value pairs, such as &cat=2000."
 msgstr ""
 
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "No indexer type matches."
 msgstr ""
@@ -8347,7 +8352,7 @@ msgstr ""
 msgid "Save and test"
 msgstr ""
 
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Search indexer types"
 msgstr ""
@@ -8506,7 +8511,6 @@ msgid "Import"
 msgstr ""
 
 #: lib/cinder_web/components/indexers_component.ex
-#: lib/cinder_web/components/prowlarr_import_components.ex
 #, elixir-autogen, elixir-format
 msgid "Import from Prowlarr"
 msgstr ""
@@ -8847,7 +8851,7 @@ msgstr ""
 msgid "Definition update held: %{reason}"
 msgstr ""
 
-#: lib/cinder_web/cardigann_components.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Doesn't load on this version of Cinder"
 msgstr ""
@@ -8893,7 +8897,7 @@ msgid "Indexer definitions are up to date."
 msgstr ""
 
 #: lib/cinder_web/cardigann_components.ex
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Indexer definitions not loaded yet"
 msgstr ""
@@ -8940,7 +8944,7 @@ msgstr ""
 msgid "No update is held for this indexer now."
 msgstr ""
 
-#: lib/cinder_web/cardigann_components.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format, fuzzy
 msgid "Not checked yet"
 msgstr ""
@@ -8950,12 +8954,12 @@ msgstr ""
 msgid "Pick one of the site's addresses."
 msgstr ""
 
-#: lib/cinder_web/cardigann_components.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Private"
 msgstr ""
 
-#: lib/cinder_web/cardigann_components.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Public"
 msgstr ""
@@ -8985,7 +8989,7 @@ msgstr ""
 msgid "Scheduled maintenance runs on its own. These tasks retry failed searches, look for better releases, remove unneeded partial downloads, update series, back up the database, find missing subtitles, sync Plex watchlists, and update indexer definitions."
 msgstr ""
 
-#: lib/cinder_web/cardigann_components.ex
+#: lib/cinder_web/indexer_pick_step.ex
 #, elixir-autogen, elixir-format
 msgid "Semi-private"
 msgstr ""
@@ -9779,6 +9783,7 @@ msgid "Enter an http or https URL with no user name, query or fragment."
 msgstr ""
 
 #: lib/cinder_web/cardigann_components.ex
+#: lib/cinder_web/components/indexers_component.ex
 #: lib/cinder_web/domain_labels.ex
 #: lib/cinder_web/flaresolverr_dialog.ex
 #, elixir-autogen, elixir-format
@@ -10018,3 +10023,54 @@ msgstr ""
 #, elixir-autogen, elixir-format, fuzzy
 msgid "The download finished but couldn't be imported. An admin can retry it."
 msgstr ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "%{count} site"
+msgid_plural "%{count} sites"
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "All languages"
+msgstr ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format
+msgid "Category"
+msgstr ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "E-books"
+msgstr ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format
+msgid "Filters"
+msgstr ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format
+msgid "Filters (%{count})"
+msgstr ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format
+msgid "Hide %{count} unavailable site"
+msgid_plural "Hide %{count} unavailable sites"
+msgstr[0] ""
+msgstr[1] ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format, fuzzy
+msgid "Privacy"
+msgstr ""
+
+#: lib/cinder_web/indexer_pick_step.ex
+#, elixir-autogen, elixir-format
+msgid "Show %{count} unavailable site"
+msgid_plural "Show %{count} unavailable sites"
+msgstr[0] ""
+msgstr[1] ""
