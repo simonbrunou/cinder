@@ -91,8 +91,10 @@ defmodule Cinder.BoundedWalkHelpers do
   (`await_asyncs_on_graceful_shutdown`), never in production: this one stops at once, as in
   production.
 
-  The scan is the head of the walk's `$callers`. When it exits with another reason, or had
-  already exited before the page closed, the helper fails at once with a message saying so (#1361).
+  The scan is the head of the walk's `$callers`. Before it closes the page, the helper checks that
+  a live scan lists the helper's monitor, so the page's exit cannot end the scan before that
+  monitor is in place (#2072). When the scan exits with another reason, or had already exited before the page
+  closed, the helper fails at once with a message saying so (#1361).
   The second message says whether the LiveView was still alive then, and how long after `walk`
   sent `{:walking, walk}`, in a walk `hang_walk/1` holds.
 
@@ -110,6 +112,7 @@ defmodule Cinder.BoundedWalkHelpers do
     {:dictionary, dictionary} = Process.info(walk, :dictionary)
     [scan | _callers] = Keyword.fetch!(dictionary, :"$callers")
     ref = Process.monitor(scan)
+    confirm_monitor(scan)
     # What the helper saw when it monitored the scan, for the message on `:noproc`.
     seen = %{live_view_alive?: Process.alive?(live_view), at: System.monotonic_time(:millisecond)}
     Process.flag(:trap_exit, true)
@@ -138,6 +141,24 @@ defmodule Cinder.BoundedWalkHelpers do
           "close_page_during_walk/2: the scan #{inspect(scan)} exited with #{inspect(other)}, " <>
             "not {:shutdown, :closed}, when the page closed."
         )
+    end
+  end
+
+  # Reads the scan's `:monitored_by` once: returns `:gone` when the scan has exited, and fails when
+  # a live scan does not list the helper's process. A monitor request is an asynchronous signal.
+  # In #2072's throwaway loop, whose scan could exit only through its link to the page, the
+  # monitor answered `:noproc` in about 1 close in 1,000 without this check: the page's exit had
+  # ended the scan before the helper's monitor reached it. With `Process.alive?/1` or `Process.info(scan, :status)` in its
+  # place, the loop still failed 54 to 88 closes in 100,000.
+  defp confirm_monitor(scan) do
+    case Process.info(scan, :monitored_by) do
+      nil ->
+        :gone
+
+      {:monitored_by, monitored_by} ->
+        assert self() in monitored_by,
+               "close_page_during_walk/2: the scan #{inspect(scan)} listed no monitor from " <>
+                 "the helper's process #{inspect(self())} before the page closed."
     end
   end
 
