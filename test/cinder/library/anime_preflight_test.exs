@@ -145,6 +145,11 @@ defmodule Cinder.Library.AnimePreflightTest do
          []},
         {%{"title" => "Show", "aliases" => [], "year" => 2020}, "Show S01E01-E02 AV1E03.mkv", []},
         {%{"title" => "Show", "aliases" => [], "year" => 2020}, "Show S01E01-E02 WEBE03.mkv", []},
+        # #2090: an episode number in Arabic-Indic digits names an episode the parser cannot read.
+        {%{"title" => "Cowboy Bebop", "aliases" => [], "year" => 1998},
+         "[X] Cowboy Bebop - ٠١ [1080p].mkv", []},
+        {%{"title" => "Cowboy Bebop", "aliases" => [], "year" => 1998},
+         "[X] Cowboy Bebop - ٠٠٠١ [1080p].mkv", []},
         {%{
            "title" => "Foo",
            "aliases" => [],

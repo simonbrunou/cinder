@@ -32,7 +32,17 @@ defmodule Cinder.Acquisition.AnimeParser do
 
   def parse(title, %{kind: :series} = context) when is_binary(title) do
     title = sanitize(title)
+    folded = fold_ascii_digits(title)
 
+    folded
+    |> parse_series(context)
+    |> mark_other_digit_coordinate(folded, context)
+    |> Map.put(:group, prefix_group(title))
+  end
+
+  def parse(_title, _context), do: %{coordinates: [], role: :unknown, group: nil}
+
+  defp parse_series(title, context) do
     if extra?(title) do
       result([], :extra, title)
     else
@@ -40,7 +50,95 @@ defmodule Cinder.Acquisition.AnimeParser do
     end
   end
 
-  def parse(_title, _context), do: %{coordinates: [], role: :unknown, group: nil}
+  # The parser reads ASCII digits only: every digit class below is `[0-9]`, which
+  # `String.to_integer/1` reads (#2090), except the optional number after `NCOP`, `NCED` or
+  # `TRAILER` in `extra?/1`, which reads no number. A digit that NFKC folds to ASCII, such as a
+  # full-width `０１` or a mathematical `𝟎𝟏`, is folded to it first, so it reads the same on
+  # every path, the typed-special and unscoped paths that read the whole name included. Outside
+  # `extra?/1`, any other decimal digit, such as Arabic-Indic `١٩٩٨`, reads as a letter would: in
+  # a year's place it is no year.
+  #
+  # In a coordinate's place it makes the whole name unreadable: the name gives no coordinate and
+  # carries `invalid_coordinate: true`, which keeps `Cinder.Library.AnimePreflight` from guessing
+  # a lone file's episode. Two more parses find that place. Each reads each run of such digits as
+  # ASCII `1`s, in the name and in the context's titles alike, except a run of exactly four
+  # between separators, which the first reads as `1111` and the second as a year. A run sits in a
+  # coordinate's place when the first reads another result than the name does, unless the second
+  # reads the name's result with a coordinate, as when the four-digit run is a year before the
+  # coordinate or in the tail after it, or a date's year there ("(٢٠٢٤-٠١-٠١)"). So
+  # "[X] Show - 01 [1080p] ١٩٩٨" reads absolute 1, while "[X] Show - 01 [1080p] ٠٢",
+  # "[X] Show - ١٢٣٤" and "[X] Show S01E١٩٩٨" give no coordinate. A four-digit run with no
+  # coordinate beside it sits in no year's place, so "[X] Show (١٩٩٨) [1080p]" carries the flag
+  # too, where "[X] Show (1998) [1080p]" carries none.
+  defp fold_ascii_digits(title) do
+    Regex.replace(~r/[^\x{0}-\x{7F}]/u, title, fn char ->
+      folded = String.normalize(char, :nfkc)
+      if folded =~ ~r/\A[0-9]+\z/, do: folded, else: char
+    end)
+  end
+
+  @other_digit_run ~r/(?<![\p{L}\p{N}])((?:(?![0-9])\p{Nd}){4})(?![\p{L}\p{N}])|(?:(?![0-9])\p{Nd})+/u
+
+  defp mark_other_digit_coordinate(parsed, title, context) do
+    if Regex.match?(@other_digit_run, title) and other_digit_coordinate?(parsed, title, context),
+      do: Map.merge(parsed, %{coordinates: [], role: :unknown, invalid_coordinate: true}),
+      else: parsed
+  end
+
+  defp other_digit_coordinate?(parsed, title, context) do
+    outcome = parse_outcome(parsed)
+
+    outcome != parse_outcome(stand_in_parse(title, context, "1111")) and
+      not (outcome.coordinates != [] and
+             outcome == parse_outcome(stand_in_parse(title, context, stand_in_year(context))))
+  end
+
+  # A year `year?/3` accepts that is not the series' own, so `own_year?/2` reads past none.
+  defp stand_in_year(%{year: 1900}), do: "1901"
+  defp stand_in_year(_context), do: "1900"
+
+  defp stand_in_parse(title, context, four) do
+    parse_series(stand_in_digits(title, four), stand_in_context(context, four))
+  end
+
+  defp parse_outcome(parsed),
+    do: Map.take(parsed, [:coordinates, :role, :invalid_coordinate, :blocked_coordinate])
+
+  defp stand_in_digits(title, four) when is_binary(title) do
+    Regex.replace(@other_digit_run, title, fn
+      run, "" -> String.duplicate("1", String.length(run))
+      _year_place, _four_run -> four
+    end)
+  end
+
+  defp stand_in_digits(value, _four), do: value
+
+  defp stand_in_context(context, four) do
+    stand_in = &stand_in_digits(&1, four)
+
+    context
+    |> Map.update(:titles, [], &Enum.map(&1, stand_in))
+    |> Map.update(:blocked_titles, [], &Enum.map(&1, stand_in))
+    |> Map.update(:scene_titles, [], &stand_in_scene_titles(&1, stand_in))
+  end
+
+  defp stand_in_scene_titles(scene_titles, stand_in) when is_list(scene_titles) do
+    Enum.map(scene_titles, fn
+      %{} = entry ->
+        entry
+        |> map_update_existing(:title, stand_in)
+        |> map_update_existing("title", stand_in)
+
+      entry ->
+        entry
+    end)
+  end
+
+  defp stand_in_scene_titles(scene_titles, _stand_in), do: scene_titles
+
+  defp map_update_existing(entry, key, fun) do
+    if Map.has_key?(entry, key), do: Map.update!(entry, key, fun), else: entry
+  end
 
   defp parse_series_result(title, context, standard_coordinates) do
     typed_coordinates = typed_special(title)
@@ -154,9 +252,9 @@ defmodule Cinder.Acquisition.AnimeParser do
   end
 
   defp coordinate_like_syntax?(title) do
-    Regex.match?(~r/(?:S\d+E\d+|(?:^|[^\p{L}\p{N}])E\d+)/iu, title) or
+    Regex.match?(~r/(?:S[0-9]+E[0-9]+|(?:^|[^\p{L}\p{N}])E[0-9]+)/iu, title) or
       Regex.match?(
-        ~r/(?:^|[^\p{L}\p{N}])\d{1,4}\s*[\p{P}\p{S}]\s*(?:S\d+E\d+|E?\d{1,4})(?:\s*[\p{P}\p{S}]\s*(?:E?\d{1,4}))?/iu,
+        ~r/(?:^|[^\p{L}\p{N}])[0-9]{1,4}\s*[\p{P}\p{S}]\s*(?:S[0-9]+E[0-9]+|E?[0-9]{1,4})(?:\s*[\p{P}\p{S}]\s*(?:E?[0-9]{1,4}))?/iu,
         title
       )
   end
@@ -192,7 +290,7 @@ defmodule Cinder.Acquisition.AnimeParser do
   end
 
   defp typed_special_prefix(title) do
-    regex = ~r/\b(?:OVA|OAD|ONA)\s*[-._ ]?\s*\d+\b|\bRECAP\b|\bEPISODE\s*0\b/iu
+    regex = ~r/\b(?:OVA|OAD|ONA)\s*[-._ ]?\s*[0-9]+\b|\bRECAP\b|\bEPISODE\s*0\b/iu
 
     case Regex.run(regex, title, return: :index) do
       [{start, _length} | _captures] -> binary_part(title, 0, start)
@@ -386,12 +484,12 @@ defmodule Cinder.Acquisition.AnimeParser do
     tail_start = byte_size(matched)
     tail = binary_part(remainder, tail_start, byte_size(remainder) - tail_start)
 
-    Regex.match?(~r/(?<![\p{L}\p{N}])S\d{1,3}(?![\p{L}\p{N}])/iu, tail) or
+    Regex.match?(~r/(?<![\p{L}\p{N}])S[0-9]{1,3}(?![\p{L}\p{N}])/iu, tail) or
       typed_special(tail) != nil
   end
 
   defp unscoped_standard_coordinates(title, context) do
-    case Regex.run(~r/(?<![\p{L}\p{N}])S\d{1,3}E\d{1,4}/iu, title, return: :index) do
+    case Regex.run(~r/(?<![\p{L}\p{N}])S[0-9]{1,3}E[0-9]{1,4}/iu, title, return: :index) do
       [{start, _length}] ->
         prefix = binary_part(title, 0, start)
 
@@ -448,11 +546,11 @@ defmodule Cinder.Acquisition.AnimeParser do
   end
 
   defp year_before_standard_pattern(false),
-    do: ~r/^\D*?(\d{4})\D*?(?=(?<![\p{L}\p{N}])S\d{1,3}E\d{1,4})/iu
+    do: ~r/^[^0-9]*?([0-9]{4})[^0-9]*?(?=(?<![\p{L}\p{N}])S[0-9]{1,3}E[0-9]{1,4})/iu
 
   defp year_before_standard_pattern(true),
     do:
-      ~r/^[\s._\-–—]*(?|\(\s*(\d{4})\s*\)|\[\s*(\d{4})\s*\]|(\d{4}))[\s._\-–—]*(?=(?<![\p{L}\p{N}])S\d{1,3}E\d{1,4})/iu
+      ~r/^[\s._\-–—]*(?|\(\s*([0-9]{4})\s*\)|\[\s*([0-9]{4})\s*\]|([0-9]{4}))[\s._\-–—]*(?=(?<![\p{L}\p{N}])S[0-9]{1,3}E[0-9]{1,4})/iu
 
   # Before a bare absolute number, only the series' own year is metadata (#1138). A later season
   # can be released under the series' title with its own premiere year and restart its numbering,
@@ -462,7 +560,7 @@ defmodule Cinder.Acquisition.AnimeParser do
   # reads as a year-month date, so "Show.2020.01" keeps no coordinate.
   defp strip_year_before_absolute(remainder, context) do
     Regex.replace(
-      ~r/^[\s._\-–—]*(?|\(\s*(\d{4})\s*\)|\[\s*(\d{4})\s*\]|(\d{4})(?![.-]?\d))[\s._\-–—]*(?=(?:总?第\s*)?\d)/u,
+      ~r/^[\s._\-–—]*(?|\(\s*([0-9]{4})\s*\)|\[\s*([0-9]{4})\s*\]|([0-9]{4})(?![.-]?[0-9]))[\s._\-–—]*(?=(?:总?第\s*)?[0-9])/u,
       remainder,
       fn matched, year -> if own_year?(year, context), do: "", else: matched end
     )
@@ -475,11 +573,11 @@ defmodule Cinder.Acquisition.AnimeParser do
 
   defp standard_coordinate_pattern(true),
     do:
-      ~r/^\s*(?:[-–—._]\s*)?S(\d{1,3})E(\d{1,4})(?:\s*[-~〜～]\s*(?:S(\d{1,3})E(\d{1,4})|E?(\d{1,4})\b))?/iu
+      ~r/^\s*(?:[-–—._]\s*)?S([0-9]{1,3})E([0-9]{1,4})(?:\s*[-~〜～]\s*(?:S([0-9]{1,3})E([0-9]{1,4})|E?([0-9]{1,4})\b))?/iu
 
   defp standard_coordinate_pattern(false),
     do:
-      ~r/^\D*?(?<![\p{L}\p{N}])S(\d{1,3})E(\d{1,4})(?:\s*[-~〜～]\s*(?:S(\d{1,3})E(\d{1,4})|E?(\d{1,4})\b))?/iu
+      ~r/^[^0-9]*?(?<![\p{L}\p{N}])S([0-9]{1,3})E([0-9]{1,4})(?:\s*[-~〜～]\s*(?:S([0-9]{1,3})E([0-9]{1,4})|E?([0-9]{1,4})\b))?/iu
 
   defp standard_coordinate_captures([season, episode, "", "", tail_episode]),
     do: same_season_coordinates(season, episode, tail_episode)
@@ -537,7 +635,7 @@ defmodule Cinder.Acquisition.AnimeParser do
 
   defp typed_special(title) do
     cond do
-      captures = Regex.run(~r/\b(OVA|OAD|ONA)\s*[-._ ]?\s*(\d+)\b/iu, title) ->
+      captures = Regex.run(~r/\b(OVA|OAD|ONA)\s*[-._ ]?\s*([0-9]+)\b/iu, title) ->
         [_match, type, number] = captures
         [coordinate("typed_special", ["#{String.upcase(type)}:#{String.to_integer(number)}"])]
 
@@ -559,7 +657,7 @@ defmodule Cinder.Acquisition.AnimeParser do
     remainder = strip_year_before_absolute(remainder, context)
 
     case Regex.run(
-           ~r/^\s*(?:[-–—._]\s*)?(?:总?第\s*)?(\d{1,6})(?:\s*[-–—~〜～]\s*(\d{1,6}))?(?:v\d+)?[话集]?(?:\b|$)/iu,
+           ~r/^\s*(?:[-–—._]\s*)?(?:总?第\s*)?([0-9]{1,6})(?:\s*[-–—~〜～]\s*([0-9]{1,6}))?(?:v[0-9]+)?[话集]?(?:\b|$)/iu,
            remainder
          ) do
       [matched, value] ->
@@ -610,8 +708,8 @@ defmodule Cinder.Acquisition.AnimeParser do
   # A later coordinate remains coordinate evidence even when it is glued to a metadata token.
   # Isolated eight-digit hexadecimal checksums are removed before this detector runs.
   defp attached_standard_coordinate?(tail) do
-    Regex.match?(~r/[\p{L}\p{N}]S\d{1,3}E\d{1,4}/iu, tail) or
-      Regex.match?(~r/[\p{L}\p{N}._-]+?E\d{1,4}/iu, tail)
+    Regex.match?(~r/[\p{L}\p{N}]S[0-9]{1,3}E[0-9]{1,4}/iu, tail) or
+      Regex.match?(~r/[\p{L}\p{N}._-]+?E[0-9]{1,4}/iu, tail)
   end
 
   defp remove_checksum_metadata(tail) do
@@ -624,19 +722,19 @@ defmodule Cinder.Acquisition.AnimeParser do
 
   defp remove_numeric_metadata(tail, context) do
     patterns = [
-      ~r/(?<![\d.-])(?:19|20)\d{2}[.-]\d{1,2}[.-]\d{1,2}(?![\d.-])/u,
-      ~r/(?<![\d.-])(?:19|20)\d{2}[.-]\d{1,2}(?![\d.-])/u,
-      ~r/(?<![\p{L}\p{N}])batch[\s._-]*\d{1,3}(?!\d)/iu,
-      ~r/(?<![\p{L}\p{N}])\d{1,2}\s*(?:audio\s*)?tracks?\b/iu,
-      ~r/(?<![\p{L}\p{N}])\d{1,3}\s*(?:subs?|subtitles?)\b/iu,
-      ~r/(?<![\p{L}\p{N}])(?:vol(?:ume)?|disc|disk|part)[\s._-]*\d{1,3}(?!\d)/iu,
+      ~r/(?<![0-9.-])(?:19|20)[0-9]{2}[.-][0-9]{1,2}[.-][0-9]{1,2}(?![0-9.-])/u,
+      ~r/(?<![0-9.-])(?:19|20)[0-9]{2}[.-][0-9]{1,2}(?![0-9.-])/u,
+      ~r/(?<![\p{L}\p{N}])batch[\s._-]*[0-9]{1,3}(?![0-9])/iu,
+      ~r/(?<![\p{L}\p{N}])[0-9]{1,2}\s*(?:audio\s*)?tracks?\b/iu,
+      ~r/(?<![\p{L}\p{N}])[0-9]{1,3}\s*(?:subs?|subtitles?)\b/iu,
+      ~r/(?<![\p{L}\p{N}])(?:vol(?:ume)?|disc|disk|part)[\s._-]*[0-9]{1,3}(?![0-9])/iu,
       ~r/\b(?:x26[45]|h[\s._-]?26[45])\b/iu,
-      ~r/\b\d{1,2}\s*[- ]?\s*bit\b/iu,
-      ~r/\b\d{1,3}(?:\.\d+)?\s*fps\b/iu,
-      ~r/\b\d{1,2}(?:\.\d+)?\s*ch\b/iu,
-      ~r/\b(?:DDP?|AAC|E?AC-?3|DTS(?:-?HD)?|TRUEHD|ATMOS)\s*\d(?:\.\d+){1,2}\b/iu,
-      ~r/(?<![\d.])[1-9](?:\.\d+){1,2}(?![\d.])/u,
-      ~r/\b\d{3,4}[pi]\b/iu
+      ~r/\b[0-9]{1,2}\s*[- ]?\s*bit\b/iu,
+      ~r/\b[0-9]{1,3}(?:\.[0-9]+)?\s*fps\b/iu,
+      ~r/\b[0-9]{1,2}(?:\.[0-9]+)?\s*ch\b/iu,
+      ~r/\b(?:DDP?|AAC|E?AC-?3|DTS(?:-?HD)?|TRUEHD|ATMOS)\s*[0-9](?:\.[0-9]+){1,2}\b/iu,
+      ~r/(?<![0-9.])[1-9](?:\.[0-9]+){1,2}(?![0-9.])/u,
+      ~r/\b[0-9]{3,4}[pi]\b/iu
     ]
 
     cleaned = Enum.reduce(patterns, tail, &Regex.replace(&1, &2, " "))
@@ -644,25 +742,28 @@ defmodule Cinder.Acquisition.AnimeParser do
   end
 
   defp remove_year_metadata(tail, context) do
-    Regex.replace(~r/(?<!\d)\d{4}(?!\d)/u, tail, fn value ->
+    Regex.replace(~r/(?<![0-9])[0-9]{4}(?![0-9])/u, tail, fn value ->
       number = String.to_integer(value)
       if year?(number, value, context), do: " ", else: value
     end)
   end
 
   defp over_width_coordinate?(tail) do
-    Regex.match?(~r/(?:^|[^\p{L}\p{N}])(?:S\d{4,}E\d+|S\d+E\d{5,}|E\d{5,})/iu, tail)
+    Regex.match?(
+      ~r/(?:^|[^\p{L}\p{N}])(?:S[0-9]{4,}E[0-9]+|S[0-9]+E[0-9]{5,}|E[0-9]{5,})/iu,
+      tail
+    )
   end
 
   defp later_standard_coordinate?(tail) do
-    Regex.match?(~r/(?:^|[^\p{L}\p{N}])(?:S\d{1,3}E|E)\d{1,4}/iu, tail)
+    Regex.match?(~r/(?:^|[^\p{L}\p{N}])(?:S[0-9]{1,3}E|E)[0-9]{1,4}/iu, tail)
   end
 
   defp later_absolute_coordinate?(tail), do: absolute_coordinate_tokens(tail) != []
 
   defp absolute_coordinate_tokens(tail) do
     Regex.scan(
-      ~r/(?:^|[^\p{L}\p{N}])(?:总?第\s*)?\d{1,6}(?:v\d+)?[话集]?(?=$|[^\p{L}\p{N}])/iu,
+      ~r/(?:^|[^\p{L}\p{N}])(?:总?第\s*)?[0-9]{1,6}(?:v[0-9]+)?[话集]?(?=$|[^\p{L}\p{N}])/iu,
       tail
     )
   end

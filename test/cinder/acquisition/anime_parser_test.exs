@@ -1018,6 +1018,165 @@ defmodule Cinder.Acquisition.AnimeParserTest do
     end
   end
 
+  # #2090: a digit that NFKC folds to ASCII reads as that digit. Any other decimal digit is a
+  # letter in a year's place, and in a coordinate's place the name gives no coordinate and carries
+  # `invalid_coordinate: true`. Before the fix `parse/2` raised `ArgumentError` under the plain
+  # context on each year name below and on each coordinate name the issue's table lists.
+  describe "digits other than ASCII" do
+    setup do
+      plain = %{
+        kind: :series,
+        titles: ["Cowboy Bebop"],
+        year: 1998,
+        allow_unscoped_standard: true,
+        read_season_one_range: true
+      }
+
+      %{
+        plain: plain,
+        contexts: [
+          plain: plain,
+          blocked: Map.put(plain, :blocked_titles, ["Cowboy Bebop"]),
+          no_range: Map.delete(plain, :read_season_one_range)
+        ]
+      }
+    end
+
+    # The year paths: `year_token?/2` before `S01E01` (the first three names), `own_year?/2`
+    # before a bare number, and `remove_year_metadata/2` (the season-1 range and the tail).
+    @year_places [
+      {"[X] Cowboy Bebop (١٩٩٨) S01E01 [1080p]", "[X] Cowboy Bebop (aaaa) S01E01 [1080p]"},
+      {"[X] Cowboy Bebop ١٩٩٨ S01E01 [1080p]", "[X] Cowboy Bebop aaaa S01E01 [1080p]"},
+      {"[X] Cowboy Bebop (٢٠٢١) S01E01 [1080p]", "[X] Cowboy Bebop (aaaa) S01E01 [1080p]"},
+      {"[X] Cowboy Bebop (١٩٩٨) - 01 [1080p]", "[X] Cowboy Bebop (aaaa) - 01 [1080p]"},
+      {"[X] Cowboy Bebop (١٩٩٨) S01 01-26 [1080p]", "[X] Cowboy Bebop (aaaa) S01 01-26 [1080p]"},
+      {"[X] Cowboy Bebop - 01 [1080p] ١٩٩٨", "[X] Cowboy Bebop - 01 [1080p] aaaa"}
+    ]
+
+    # The coordinate paths, in order: `pad_number/2`, `standard_coordinate_captures/1`,
+    # `same_season_coordinates/3` twice, `absolute_scalar/2`, `absolute_range/3` three times,
+    # `typed_special/1`, a later bare number in the tail, a glued four-digit episode, a run beside
+    # an ASCII digit, #1959's season-1 range, the unscoped `S01E01` read of a title the context
+    # does not hold, then four-digit runs in two absolute numbers, a typed special and two ranges,
+    # and a four-digit run with no coordinate beside it.
+    @coordinate_places [
+      "[X] Cowboy Bebop S٠١E٠١ [1080p]",
+      "[X] Cowboy Bebop S01E01-S٠١E٠٣ [1080p]",
+      "[X] Cowboy Bebop S01E01-E٠٣ [1080p]",
+      "[X] Cowboy Bebop S01E01 - ٠٣ [1080p]",
+      "[X] Cowboy Bebop - ٠١ [1080p]",
+      "[X] Cowboy Bebop - ٠١ ~ ٠٣ [1080p]",
+      "[X] Cowboy Bebop - 01 ~ ٠٣ [1080p]",
+      "[X] Cowboy Bebop - ٠١-٠٣ [1080p]",
+      "[X] Cowboy Bebop OVA ٠١ [1080p]",
+      "[X] Cowboy Bebop - 01 [1080p] ٠٢",
+      "[X] Cowboy Bebop S01E١٢٣٤ [1080p]",
+      "[X] Cowboy Bebop S01E0١ [1080p]",
+      "[X] Cowboy Bebop S01 ٠١-٢٦ [1080p]",
+      "[X] Other Show S٠١E٠١ [1080p]",
+      "[X] Cowboy Bebop - ١٢٣٤ [1080p]",
+      "[X] Cowboy Bebop - ٠٠٠١ [1080p]",
+      "[X] Cowboy Bebop OVA ١٢٣٤ [1080p]",
+      "[X] Cowboy Bebop - ١٢٣٤ ~ ١٢٣٥ [1080p]",
+      "[X] Cowboy Bebop S01 ١٢٣٤-١٢٣٥ [1080p]",
+      "[X] Cowboy Bebop (١٩٩٨) [1080p]"
+    ]
+
+    test "reads an other-digit year as letters", %{contexts: contexts, plain: plain} do
+      contexts = [{:no_unscoped, Map.delete(plain, :allow_unscoped_standard)} | contexts]
+
+      for {title, letters} <- @year_places, {label, context} <- contexts do
+        assert AnimeParser.parse(title, context) == AnimeParser.parse(letters, context),
+               "#{label}: #{title}"
+      end
+    end
+
+    test "reads the letter names of the year test as #2090 recorded them", %{contexts: contexts} do
+      story = fn scheme, values ->
+        %{group: "X", role: :story, coordinates: [%{scheme: scheme, values: values}]}
+      end
+
+      unread = %{group: "X", role: :unknown, coordinates: [], invalid_coordinate: true}
+      blocked = Map.put(unread, :blocked_coordinate, true)
+
+      expected = %{
+        "[X] Cowboy Bebop (aaaa) S01E01 [1080p]" => story.("standard", ["S01E01"]),
+        "[X] Cowboy Bebop aaaa S01E01 [1080p]" => story.("standard", ["S01E01"]),
+        "[X] Cowboy Bebop (aaaa) - 01 [1080p]" => unread,
+        "[X] Cowboy Bebop (aaaa) S01 01-26 [1080p]" => unread,
+        "[X] Cowboy Bebop - 01 [1080p] aaaa" => story.("absolute", ["1"])
+      }
+
+      for {title, plain} <- expected, {label, context} <- contexts do
+        want = if label == :blocked, do: blocked, else: plain
+        assert AnimeParser.parse(title, context) == want, "#{label}: #{title}"
+      end
+    end
+
+    test "gives no coordinate for other digits in a coordinate's place", %{contexts: contexts} do
+      for title <- @coordinate_places, {label, context} <- contexts do
+        assert %{role: :unknown, coordinates: [], invalid_coordinate: true} =
+                 AnimeParser.parse(title, context),
+               "#{label}: #{title}"
+      end
+    end
+
+    test "reads digits NFKC folds to ASCII as those digits", %{contexts: contexts} do
+      for title <- ["[X] Cowboy Bebop OVA ０１ [1080p]", "[X] Cowboy Bebop OVA 𝟎𝟏 [1080p]"],
+          {label, context} <- contexts do
+        assert AnimeParser.parse(title, context) ==
+                 AnimeParser.parse("[X] Cowboy Bebop OVA 01 [1080p]", context),
+               "#{label}: #{title}"
+      end
+
+      assert %{role: :unknown, coordinates: [%{scheme: "typed_special", values: ["OVA:1"]}]} =
+               AnimeParser.parse("[X] Cowboy Bebop OVA ０１ [1080p]", hd(contexts) |> elem(1))
+
+      assert %{role: :story, coordinates: [%{scheme: "standard", values: ["S01E01"]}]} =
+               AnimeParser.parse("[X] Other Show S０１E０１ [1080p]", hd(contexts) |> elem(1))
+    end
+
+    test "keeps the full-width and mathematical readings after the title", %{plain: context} do
+      for {title, scheme, values} <- [
+            {"[X] Cowboy Bebop - ０１ [1080p]", "absolute", ["1"]},
+            {"[X] Cowboy Bebop - 𝟎𝟏 [1080p]", "absolute", ["1"]},
+            {"[X] Cowboy Bebop S０１E０１ [1080p]", "standard", ["S01E01"]},
+            {"[X] Cowboy Bebop (１９９８) S01E01 [1080p]", "standard", ["S01E01"]},
+            {"[X] Cowboy Bebop S01E01-E０３ [1080p]", "standard", ["S01E01", "S01E02", "S01E03"]}
+          ] do
+        assert AnimeParser.parse(title, context) ==
+                 %{group: "X", role: :story, coordinates: [%{scheme: scheme, values: values}]},
+               title
+      end
+    end
+
+    # The stand-in parses read the context's titles with the same digits as the name, so other
+    # digits in a title, a group or a metadata token outside a coordinate's place change nothing.
+    test "reads past other digits outside a coordinate's place", %{plain: context} do
+      absolute_one = [%{scheme: "absolute", values: ["1"]}]
+
+      assert %{group: "X١", role: :story, coordinates: ^absolute_one} =
+               AnimeParser.parse("[X١] Cowboy Bebop - 01 [1080p]", context)
+
+      assert %{role: :story, coordinates: ^absolute_one} =
+               AnimeParser.parse("[X] Cowboy Bebop - 01 [١٠٨٠p]", context)
+
+      for date <- ["(٢٠٢٤-٠١-٠١)", "(٢٠٢٤.٠١)"] do
+        assert %{role: :story, coordinates: ^absolute_one} =
+                 AnimeParser.parse("[X] Cowboy Bebop - 01 #{date} [1080p]", context),
+               date
+      end
+
+      titled = %{context | titles: ["Cowboy Bebop ٢"]}
+
+      assert %{role: :story, coordinates: ^absolute_one} =
+               AnimeParser.parse("[X] Cowboy Bebop ٢ - 01 [1080p]", titled)
+
+      assert %{role: :unknown, coordinates: [], invalid_coordinate: true} =
+               AnimeParser.parse("[X] Cowboy Bebop ٢ - ٠١ [1080p]", titled)
+    end
+  end
+
   test "expands a fully qualified ascending same-season range" do
     context = %{kind: :series, titles: ["Show"], year: 2020}
 
