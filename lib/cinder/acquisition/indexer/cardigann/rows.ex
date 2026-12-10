@@ -117,14 +117,25 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   - `category_ids`: the value split on `,`, each part trimmed and mapped through
     `categorymappings` (the site id in any case) to every standard category it names, each once;
     nil when none maps;
-  - `published_at`: `Cinder.Acquisition.Indexer.Cardigann.DotnetDate.from_unknown/2`. When
-    it is nil on an HTML page and the definition sets `rows.dateheaders`, the row's date
-    header runs as a field run with `optional` off, its filters included, and its value through
-    `from_unknown/2`. A header with no value, or one whose filter fails, drops the row unless
-    the header is `optional`, and a value `from_unknown/2` cannot read drops it either way,
-    as Prowlarr's parser does. Prowlarr walks on to an earlier header when a filter fails;
+  - `published_at`: `Cinder.Acquisition.Indexer.Cardigann.DotnetDate.from_unknown/2`, which
+    the page read runs once per distinct text (below). When it is nil on an HTML page and the
+    definition sets `rows.dateheaders`, the row's date header runs as a field run with
+    `optional` off, its filters included, and its value through `from_unknown/2`, once per
+    distinct text as well. A header with no value, or one whose filter fails, drops the row
+    unless the header is `optional`, and a value `from_unknown/2` cannot read drops it either
+    way, as Prowlarr's parser does. Prowlarr walks on to an earlier header when a filter fails;
     Cinder reads that header as none;
   - `protocol` `:torrent`, `download_url_origin` and `tvdb_id` nil.
+
+  A page read reads each distinct row date text once (#1984). The row's `date` for
+  `published_at`, the date header, and the `fuzzytime` filter in a field's or the header's
+  filters, the `.Result` rounds' field runs included, all read through one store that keeps
+  `from_unknown/2`'s answer per text, `:error` included, at the request's `now`. Rows that
+  share a text, such as a `dateheaders` header or a JSON `..date` read from the parent object,
+  share its answer. The store holds one entry per distinct text, so at most one per date read
+  the page makes, and ends with the read: the next page, query or search reads again against
+  its own `now`. The preprocessing filters and `JsonRows`' row count, `fuzzytime` in their
+  filters included, read per call, so their texts can be read again.
 
   Seeders, leechers, grabs and volume factors are read only as `.Result` values. The page's
   rows then pass `Cinder.Acquisition.Indexer.Newznab.Items.kept/1`.
@@ -196,17 +207,47 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   def read(body, definition, variables, uri, query_text, deadline_at, request, response \\ nil) do
     charset = Charset.of_definition(definition)
     text = Charset.decode(body, charset)
+    table = :ets.new(:cardigann_dates, [:set, :private])
 
-    case values(text, definition, variables, uri, deadline_at, request, response) do
-      {:ok, values} ->
-        header = if html?(response), do: definition.search.rows.dateheaders
-        read_rows(values, definition, variables, uri, query_text, request, charset, header)
+    try do
+      context = %{
+        request: request,
+        charset: charset,
+        uri: uri,
+        read_date: date_reader(table, request.now)
+      }
 
-      {:error, {:preprocessing, kind}} ->
-        {:ok, %{rows: [], count: 0, partial: kind, missing: []}}
+      case values(text, definition, variables, deadline_at, context, response) do
+        {:ok, values} ->
+          header = if html?(response), do: definition.search.rows.dateheaders
+          read_rows(values, definition, variables, query_text, context, header)
 
-      {:error, _reason} = error ->
-        error
+        {:error, {:preprocessing, kind}} ->
+          {:ok, %{rows: [], count: 0, partial: kind, missing: []}}
+
+        {:error, _reason} = error ->
+          error
+      end
+    after
+      :ets.delete(table)
+    end
+  end
+
+  # `DotnetDate.from_unknown/2` at the page's `now`, keeping each distinct text's answer,
+  # `:error` included, in `table` while the page read lasts (#1984): the row's `date` for
+  # `published_at`, the date header and `fuzzytime` in the field runs read through it. The
+  # preprocessing filters and `JsonRows`' row count do not.
+  defp date_reader(table, now) do
+    fn text ->
+      case :ets.lookup(table, text) do
+        [{_text, answer}] ->
+          answer
+
+        [] ->
+          answer = DotnetDate.from_unknown(text, now)
+          :ets.insert(table, {text, answer})
+          answer
+      end
     end
   end
 
@@ -214,30 +255,23 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   defp html?(%{type: type}) when type in ["json", "xml"], do: false
   defp html?(_response), do: true
 
-  defp values(
-         text,
-         definition,
-         variables,
-         _uri,
-         _deadline_at,
-         request,
-         %{type: "json"} = response
-       ),
-       do: JsonRows.values(text, definition, variables, request.now, response)
+  defp values(text, definition, variables, _deadline_at, context, %{type: "json"} = response),
+    do: JsonRows.values(text, definition, variables, context.request.now, response)
 
-  defp values(text, definition, variables, _uri, _deadline_at, request, %{type: "xml"}) do
+  defp values(text, definition, variables, _deadline_at, %{request: request}, %{type: "xml"}) do
     with {:ok, xml} <- preprocess(text, definition, variables, request),
          do: XmlRows.values(xml, definition, variables, request.now)
   end
 
-  defp values(text, definition, variables, uri, deadline_at, request, _html_response) do
+  defp values(text, definition, variables, deadline_at, context, _html_response) do
     # One parse budget for the page's worker, `.Result` rounds included.
     deadlines = {deadline_at, min(System.monotonic_time(:millisecond) + @worker_ms, deadline_at)}
+    request = context.request
 
     with {:ok, html} <- preprocess(text, definition, variables, request),
          {:ok, plan} <- plan(definition, variables, request.now),
          :ok <- worker_input(text, [html, plan], request) do
-      page = %{plan: plan, deadlines: deadlines, site: text, request: request, uri: uri}
+      page = %{plan: plan, deadlines: deadlines, site: text, request: request, context: context}
       page_values(html, page, definition, variables, result_page?(definition))
     end
   end
@@ -481,12 +515,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
         by_name = Map.new(fields)
         names = Enum.filter(pending, &MapSet.member?(planned, &1))
         prefix = Enum.take_while(fields, fn {name, _field} -> name != first end)
-        context = context(request, Charset.of_definition(definition), page.uri)
         seeded = seeded(variables, fields)
 
         rendered =
           Enum.map(rows, fn row ->
-            vars = row_vars(prefix, row, seeded, context)
+            vars = row_vars(prefix, row, seeded, page.context)
             Map.new(names, &{&1, rendered_selector(by_name[&1].selector, vars, request.now)})
           end)
 
@@ -574,8 +607,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   # --- the fields ---
 
-  defp read_rows(values, definition, variables, uri, query_text, request, charset, header) do
-    now = request.now
+  defp read_rows(values, definition, variables, query_text, context, header) do
     fields = definition.search.fields
 
     seeded = seeded(variables, fields)
@@ -583,12 +615,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     mappings = Query.mappings(definition)
     private? = definition.type == "private"
 
-    context = context(request, charset, uri)
-
     one_row = fn results, download_text, worker_values ->
       with true <- keep?(results, andmatch?, query_text),
-           %{} = release <- row(results, download_text, uri, mappings, private?, request) do
-        dated(release, header, worker_values[:dateheader], results, now, charset)
+           %{} = release <- row(results, download_text, mappings, private?, context) do
+        dated(release, header, worker_values[:dateheader], results, context)
       end
     end
 
@@ -620,26 +650,26 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   # header drops the row unless the block is `optional`; a header whose date does not parse
   # drops it either way, as Prowlarr's exception does. A filter that fails reads as no header,
   # where Prowlarr walks on to the next candidate. A limit drops the row with its kind.
-  defp dated(release, nil, _worker_value, _results, _now, _charset), do: release
+  defp dated(release, nil, _worker_value, _results, _context), do: release
 
-  defp dated(%{published_at: %DateTime{}} = release, _header, _value, _results, _now, _charset),
+  defp dated(%{published_at: %DateTime{}} = release, _header, _value, _results, _context),
     do: release
 
-  defp dated(release, header, worker_value, results, now, charset) do
-    case field_value(%{header | optional: false}, worker_value, results, now, charset) do
+  defp dated(release, header, worker_value, results, context) do
+    case field_value(%{header | optional: false}, worker_value, results, context) do
       {:ok, nil} ->
         if header.optional, do: release, else: false
 
       {:ok, value} ->
-        header_dated(release, value, now)
+        header_dated(release, value, context.read_date)
 
       {:dropped, kind} ->
         {:dropped, kind}
     end
   end
 
-  defp header_dated(release, value, now) do
-    case DotnetDate.from_unknown(value, now) do
+  defp header_dated(release, value, read_date) do
+    case read_date.(value) do
       {:ok, time} -> %{release | published_at: time}
       :error -> false
     end
@@ -655,15 +685,13 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   defp add_row({rows, missing, partial}, row), do: {[row | rows], missing, partial}
 
-  defp context(request, charset, uri), do: %{request: request, charset: charset, uri: uri}
-
   # `{:ok, vars, download_text}`: each field's `.Result` value (`ResultValue.of/4`), and the
   # `download` field's text, which the row's link reads as it did before #1838.
   defp fields(fields, worker_values, variables, context) do
-    %{request: request, charset: charset, uri: uri} = context
+    %{request: request, uri: uri} = context
 
     Enum.reduce_while(fields, {:ok, variables, nil}, fn {name, field}, {:ok, vars, download} ->
-      case field_value(field, Map.get(worker_values, name), vars, request.now, charset) do
+      case field_value(field, Map.get(worker_values, name), vars, context) do
         {:ok, value} ->
           vars = Map.put(vars, ".Result." <> name, ResultValue.of(name, value, uri, request))
           {:cont, {:ok, vars, if(name == "download", do: value, else: download)}}
@@ -675,9 +703,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   end
 
   # `{:ok, value}`, value nil for a field that failed or stayed blank, or `{:dropped, kind}`.
-  defp field_value(field, worker_value, vars, now, charset) do
+  defp field_value(field, worker_value, vars, context) do
+    now = context.request.now
+
     with {:ok, raw} <- found(field, raw(field, worker_value, vars, now)),
-         {:ok, value} <- filtered(field, raw, vars, now, charset) do
+         {:ok, value} <- filtered(field, raw, vars, context) do
       defaulted(field, value, vars, now)
     else
       :none -> {:ok, nil}
@@ -738,10 +768,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   # A filter that fails gives `:none`, so an optional field takes no default after it, as
   # Prowlarr's `catch` sets the field null. A limit in a filter drops the row.
-  defp filtered(_field, nil, _vars, _now, _charset), do: {:ok, nil}
+  defp filtered(_field, nil, _vars, _context), do: {:ok, nil}
 
-  defp filtered(field, value, vars, now, charset) do
-    case Filters.apply(value, field.filters || [], vars, now, encoding: charset) do
+  defp filtered(field, value, vars, context) do
+    opts = [encoding: context.charset, from_unknown: context.read_date]
+
+    case Filters.apply(value, field.filters || [], vars, context.request.now, opts) do
       {:ok, filtered} -> {:ok, filtered}
       {:error, kind} when kind in [:regex_limit, :filter_output_cap] -> {:dropped, kind}
       {:error, _reason} -> :none
@@ -764,18 +796,18 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   defp keep?(results, true, query_text),
     do: Filters.andmatch?(query_text, results[".Result.title"], results[".Result.description"])
 
-  defp row(results, download_text, uri, mappings, private?, request) do
+  defp row(results, download_text, mappings, private?, context) do
     title = Items.row_title(results[".Result.title"])
-    link = link(results, download_text, uri, title, private?)
+    link = link(results, download_text, context.uri, title, private?)
 
     cond do
       title == nil -> {:missing, :title}
-      link == nil or Fetch.secret_link?(link, request) -> {:missing, :download_url}
-      true -> release(title, link, results, mappings, request.now)
+      link == nil or Fetch.secret_link?(link, context.request) -> {:missing, :download_url}
+      true -> release(title, link, results, mappings, context.read_date)
     end
   end
 
-  defp release(title, link, results, mappings, now) do
+  defp release(title, link, results, mappings, read_date) do
     %{
       title: title,
       download_url: link,
@@ -783,7 +815,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
       protocol: :torrent,
       size: size(results[".Result.size"]),
       category_ids: category_ids(results[".Result.category"], mappings),
-      published_at: published_at(results[".Result.date"], now),
+      published_at: published_at(results[".Result.date"], read_date),
       tvdb_id: nil
     }
   end
@@ -851,12 +883,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   defp category_ids(_value, _mappings), do: nil
 
-  defp published_at(value, now) when is_binary(value) do
-    case DotnetDate.from_unknown(value, now) do
+  defp published_at(value, read_date) when is_binary(value) do
+    case read_date.(value) do
       {:ok, time} -> time
       :error -> nil
     end
   end
 
-  defp published_at(_value, _now), do: nil
+  defp published_at(_value, _read_date), do: nil
 end

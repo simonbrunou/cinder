@@ -9,9 +9,10 @@ defmodule Cinder.Acquisition.Indexer.CardigannFuzzytimeTest do
 
   import Cinder.CardigannFixtures
 
-  alias Cinder.Acquisition.Indexer.Cardigann.Template
+  alias Cinder.Acquisition.Indexer.Cardigann
+  alias Cinder.Acquisition.Indexer.Cardigann.{DotnetDate, Template}
   alias Cinder.Acquisition.IndexerSource.Native
-  alias Cinder.ConfigCase
+  alias Cinder.{CallTrace, ConfigCase}
 
   # A Thursday.
   @now ~U[2026-11-26 12:00:00Z]
@@ -207,5 +208,181 @@ defmodule Cinder.Acquisition.Indexer.CardigannFuzzytimeTest do
              {"[Group] Frieren - 03 [1080p]", ~U[2026-11-20 08:00:00Z]},
              {"[Group] Frieren - 02 [1080p]", ~U[2026-11-26 06:22:00Z]}
            ]
+  end
+
+  describe "one page read reads each distinct row date text once (#1984)" do
+    # `Cardigann.search/3` runs in the test process here, so the trace sees each
+    # `DotnetDate.from_unknown/2` call the page read makes. Native would run it in another
+    # process. Each search answers its rows' dates and how many calls each text took.
+    defp traced_search(indexer) do
+      context = %{deadline_at: System.monotonic_time(:millisecond) + 60_000}
+      search = fn -> Cardigann.search(indexer, {:search_tv_query, "frieren", []}, context) end
+
+      {{rows, _outcome}, calls} = CallTrace.calls({DotnetDate, :from_unknown, 2}, search)
+
+      {Enum.map(rows, &{&1.title, &1.published_at}), Enum.frequencies_by(calls, &hd(&1.args))}
+    end
+
+    # The API definition on a `rows.multiple` page, its `date` field `..date`, which every
+    # torrent reads from its group.
+    defp grouped!(date_field) do
+      multiple = fn definition ->
+        rows = %{"selector" => "groups", "attribute" => "torrents", "multiple" => true}
+
+        definition
+        |> put_in(["search", "rows"], rows)
+        |> update_in(
+          ["search", "fields"],
+          &obj(replace_date(&1.values, [{"date", Map.put(date_field, "selector", "..date")}]))
+        )
+      end
+
+      [indexer] =
+        setup!([{"api.yml", api_like(multiple)}], [{"api.yml", api_base(), %{"apikey" => "k3y"}}])
+
+      indexer
+    end
+
+    # A JSON page of `groups`, each `{date, first torrent number, torrent count}`.
+    defp grouped_page(groups) do
+      torrent = fn i ->
+        obj([
+          {"name", "[J] Frieren - #{i} [1080p]"},
+          {"download_link", "https://api.test/d/#{i}"}
+        ])
+      end
+
+      groups =
+        for {date, first, count} <- groups do
+          obj([{"date", date}, {"torrents", Enum.map(first..(first + count - 1), torrent)}])
+        end
+
+      route(%{
+        "api.test" => fn _conn, _query ->
+          {200, "application/json", Jason.encode!(obj([{"groups", groups}]))}
+        end
+      })
+    end
+
+    defp grouped_rows(numbers, date),
+      do: for(i <- numbers, do: {"[J] Frieren - #{i} [1080p]", date})
+
+    test "a JSON ..date that 50 rows share is read once" do
+      indexer = grouped!(%{})
+      grouped_page([{"Yesterday 08:00", 1, 50}])
+
+      assert traced_search(indexer) ==
+               {grouped_rows(1..50, ~U[2026-11-25 08:00:00Z]), %{"Yesterday 08:00" => 1}}
+    end
+
+    test "a fuzzytime filter on a JSON ..date that 50 rows share reads each of its two texts once" do
+      indexer = grouped!(%{"filters" => [%{"name" => "fuzzytime"}]})
+      grouped_page([{"Yesterday 08:00", 1, 50}])
+
+      assert traced_search(indexer) ==
+               {grouped_rows(1..50, ~U[2026-11-25 08:00:00Z]),
+                %{"Yesterday 08:00" => 1, "2026-11-25T08:00:00Z" => 1}}
+    end
+
+    test "two date texts on one page are each read once, and each row keeps its own date" do
+      indexer = grouped!(%{})
+      grouped_page([{"Yesterday 08:00", 1, 3}, {"2026-11-20 08:00", 4, 3}])
+
+      assert traced_search(indexer) ==
+               {grouped_rows(1..3, ~U[2026-11-25 08:00:00Z]) ++
+                  grouped_rows(4..6, ~U[2026-11-20 08:00:00Z]),
+                %{"Yesterday 08:00" => 1, "2026-11-20 08:00" => 1}}
+    end
+
+    test "the answers last one page read: the next search reads Yesterday against its own clock" do
+      indexer = grouped!(%{})
+      grouped_page([{"Yesterday 08:00", 1, 2}])
+
+      assert traced_search(indexer) ==
+               {grouped_rows(1..2, ~U[2026-11-25 08:00:00Z]), %{"Yesterday 08:00" => 1}}
+
+      ConfigCase.put_env(Native, clock: fn -> ~U[2026-11-28 12:00:00Z] end)
+
+      assert traced_search(indexer) ==
+               {grouped_rows(1..2, ~U[2026-11-27 08:00:00Z]), %{"Yesterday 08:00" => 1}}
+    end
+
+    defp header_page(header, dates) do
+      rows =
+        for {date, i} <- Enum.with_index(dates, 1) do
+          ~s(<tr class="default"><td><a href="/?c=1_2">c</a></td>) <>
+            ~s(<td><a href="/view/#{i}">[Group] Frieren - 0#{i} [1080p]</a></td>) <>
+            ~s(<td><a href="magnet:?xt=urn:btih:#{String.duplicate("#{i}", 40)}">m</a></td>) <>
+            ~s(<td>1.0 GiB</td><td>#{date}</td></tr>)
+        end
+
+      page = """
+      <!doctype html><html><body><table class="torrent-list"><tbody>
+      <tr class="h"><td colspan="6"><b>#{header}</b></td></tr>
+      #{Enum.join(rows, "\n")}
+      </tbody></table></body></html>
+      """
+
+      route(%{"nyaa.test" => fn _conn, _query -> page end})
+    end
+
+    defp header!(filters \\ []),
+      do:
+        nyaa!(
+          &put_in(&1, ["search", "rows", "dateheaders"], %{
+            "selector" => "td[colspan] > b",
+            "filters" => filters
+          })
+        )
+
+    test "a date header that 5 undated rows share is read once, and so is the text their empty date cells give" do
+      indexer = header!()
+      header_page("Yesterday 08:00", List.duplicate("", 5))
+
+      assert traced_search(indexer) ==
+               {for(i <- 1..5, do: {"[Group] Frieren - 0#{i} [1080p]", ~U[2026-11-25 08:00:00Z]}),
+                %{"Yesterday 08:00" => 1, " -00:00" => 1}}
+    end
+
+    test "a fuzzytime filter on a date header that 5 undated rows share reads each of its two texts once" do
+      indexer = header!([%{"name" => "fuzzytime"}])
+      header_page("Yesterday 08:00", List.duplicate("", 5))
+
+      assert traced_search(indexer) ==
+               {for(i <- 1..5, do: {"[Group] Frieren - 0#{i} [1080p]", ~U[2026-11-25 08:00:00Z]}),
+                %{"Yesterday 08:00" => 1, "2026-11-25T08:00:00Z" => 1, " -00:00" => 1}}
+    end
+
+    test "a date header that does not read is read once, and drops each undated row under it" do
+      indexer = header!()
+      header_page("not a date", ["", "", "2026-11-20 08:00", ""])
+
+      assert traced_search(indexer) ==
+               {[{"[Group] Frieren - 03 [1080p]", ~U[2026-11-20 08:00:00Z]}],
+                %{"not a date" => 1, " -00:00" => 1, "2026-11-20T08:00:00Z" => 1}}
+    end
+
+    test "a fuzzytime field before a .Result selector is read once across the page's worker rounds" do
+      fields = [
+        {"date", %{"selector" => "td:nth-child(5)", "filters" => [%{"name" => "fuzzytime"}]}},
+        {"size_again",
+         %{
+           "selector" => "{{ if .Result.date }}td:nth-child(4){{ else }}td:nth-child(6){{ end }}",
+           "optional" => true
+         }}
+      ]
+
+      indexer = nyaa!(with_fields(fields))
+
+      route(%{
+        "nyaa.test" => fn _conn, _query ->
+          nyaa_page(frieren(List.duplicate("Yesterday 08:00", 3)))
+        end
+      })
+
+      assert traced_search(indexer) ==
+               {for(i <- 1..3, do: {"[Group] Frieren - 0#{i} [1080p]", ~U[2026-11-25 08:00:00Z]}),
+                %{"Yesterday 08:00" => 1, "2026-11-25T08:00:00Z" => 1}}
+    end
   end
 end

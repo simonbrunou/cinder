@@ -36,8 +36,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
   - `urlencode` and `urldecode`: in the definition's `encoding`, the `:encoding` option;
   - `timeago` and `reltime`: `DotnetDate.from_time_ago/2` written as `dateparse` writes, or
     `{:error, {:filter_failed, name}}` where .NET throws;
-  - `fuzzytime` (#1802): `DotnetDate.from_unknown/2` written as `dateparse` writes, or
-    `{:error, {:filter_failed, "fuzzytime"}}` where it answers `:error`;
+  - `fuzzytime` (#1802): `DotnetDate.from_unknown/2`, or the `:from_unknown` option's function,
+    written as `dateparse` writes, or `{:error, {:filter_failed, "fuzzytime"}}` where it answers
+    `:error`;
   - `diacritics replace`: any other argument is a `{:filter_args, "diacritics"}` tag;
   - `validate list`: the words of the list the text holds;
   - `jsonjoinarray [path, separator]` (#1678): the text decoded as a JSON object by
@@ -62,8 +63,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
   evaluates count against it, and passing it ends the chain with `{:error, :filter_output_cap}`.
   A template stays capped at `output_cap/0` whatever the budget. A `re_replace`, a `replace` or a
   `jsonjoinarray` that would build past the budget stops before it builds; the other steps
-  build their output and the chain then checks it. Every function is pure, and no error holds a
-  value, a pattern or a replacement.
+  build their output and the chain then checks it. Every function is pure, but for a
+  `:from_unknown` function that keeps state, and no error holds a value, a pattern or a
+  replacement.
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.BoundedRegex
@@ -114,7 +116,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
     is `{:error, :encoding_invalid}`;
   - `:max_bytes`, the chain's byte budget, `Template.output_cap/0` by default;
   - `:max_checked_bytes`, the bound each `re_replace` passes to `BoundedRegex.replace/5`, none
-    by default.
+    by default;
+  - `:from_unknown`, the function of one text that `fuzzytime` reads its input with,
+    `DotnetDate.from_unknown/2` at `now` by default. `Cinder.Acquisition.Indexer.Cardigann.Rows`
+    passes one that keeps each text's answer for one page read (#1984).
   """
   @spec apply(String.t(), [filter()], Template.variables(), DateTime.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
@@ -125,7 +130,15 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
     encoding = Keyword.get(opts, :encoding, :utf8)
     cap = Keyword.get(opts, :max_bytes, Template.output_cap())
     checked = Keyword.get(opts, :max_checked_bytes)
-    env = %{vars: variables, now: now, encoding: encoding, checked: checked}
+    from_unknown = Keyword.get(opts, :from_unknown, &DotnetDate.from_unknown(&1, now))
+
+    env = %{
+      vars: variables,
+      now: now,
+      encoding: encoding,
+      checked: checked,
+      from_unknown: from_unknown
+    }
 
     if encoding in Charset.charsets(),
       do: run(input, filters, env, cap),
@@ -247,7 +260,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
   end
 
   defp text_step(%{name: "fuzzytime"}, data, env, _left) do
-    case DotnetDate.from_unknown(data, env.now) do
+    case env.from_unknown.(data) do
       {:ok, time} -> {:ok, DotnetDate.canonical(time), 0}
       :error -> {:error, {:filter_failed, "fuzzytime"}}
     end
