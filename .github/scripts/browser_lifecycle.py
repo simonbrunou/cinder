@@ -27,7 +27,7 @@ the real server's mounted LiveViews. `rpc` executes *in* the running `:cinder@<h
 the real, already-mounted `/library` page open in the browser — the same mechanism #592's author
 used to hand-verify the kindle flare while writing it.
 
-Every state-changing rpc call is bracketed by `SuspendedPoller`, which `:sys.suspend`s
+Every rpc call that writes a movie row is bracketed by `SuspendedPoller`, which `:sys.suspend`s
 `Cinder.Download.Poller` for the duration of one case's controlled writes. Without this, the
 real poller (5s tick) independently sweeps every :requested/:searching movie and would race our
 seeded rows with its own transitions. The bracket is scoped per case (a few seconds), not to the
@@ -505,6 +505,10 @@ def wait_for_liveview(page):
 
 
 def login(page):
+    # Empties the sign-in rate limiter, whose :login cap a repeated local run hit (#2029);
+    # docs/agents/ci.md "Browser scripts locally" says why. A failed reset raises rpc()'s
+    # CaseFailure before the page loads.
+    rpc('Cinder.Accounts.IpRateLimiter.reset(); IO.puts("RPCRESULT:ok")')
     response = page.goto(f"{BASE_URL}/users/log-in")
     assert response and response.ok, "login page did not render"
     login_form = page.locator("#login_form_password")

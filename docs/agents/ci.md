@@ -116,6 +116,13 @@ It prints `PASS: <name>` or `FAIL: <name>` for each run. When each run passed, i
 `<k>/12 lifecycle case(s) failed:` and exits 1, unless saving that case's screenshot (step 5's
 `CINDER_SMOKE_SCREENSHOT_DIR`) raised, which ends it on that traceback.
 
+The lifecycle script's `login()` empties `Cinder.Accounts.IpRateLimiter`'s table before each
+sign-in. Its `:login` bucket refuses the 11th sign-in from one client key (`client_key/1`)
+inside the one-minute window the first one opens, and the smoke plus one full lifecycle run make
+10 (#2029). The password form answers that refusal with "Invalid email or password", the passkey
+and Jellyfin sign-ins with their own "sign-in failed" message. A sign-in outside `login()`, such
+as case 11's passkey sign-in, counts toward that cap without a reset of its own.
+
 Each script process numbers the TMDB ids of the movies cases 1 to 10 seed from -900001, in
 seeding order, and the container keeps the movies an earlier process stored. So a later process
 there, full or narrowed, fails each case that draws an id an earlier process took, on `tmdb_id`
