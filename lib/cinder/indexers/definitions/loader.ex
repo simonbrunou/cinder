@@ -113,6 +113,10 @@ defmodule Cinder.Indexers.Definitions.Loader do
     search field and a `rows.dateheaders` block match their case keys after the removal, within
     the row (for `dateheaders`, within the element the block tries)
     (`Cinder.Indexers.ParserWorker`, `Cinder.Acquisition.Indexer.Cardigann.XmlRows`).
+  - #1908: the `info_useragent` setting type, which `CinderWeb.CardigannDialog` shows as its
+    `label`, or not at all when it has none. Each v11 definition that declares it at
+    Prowlarr/Indexers `56b20b19` also declares a `useragent` text setting and sends it in its
+    `search.headers` (`search_headers`) as `User-Agent`.
 
   Every other flag is off: `{:login, "oneurl"}` and `login_captcha` among them. Some codes that
   are off are reported only for some uses:
@@ -158,17 +162,20 @@ defmodule Cinder.Indexers.Definitions.Loader do
   # 14: the definitions store keeps the category names of each copy that parses with its result
   #     (#2151), which the boot re-check fills in for every stored copy.
   # 15: a selector block with both `remove` and `case` loads (#1904).
-  @revision 15
+  # 16: the `info_useragent` setting type loads (#1908).
+  @revision 16
 
   @field_filters ~w(querystring timeparse dateparse regexp re_replace split replace trim prepend
                     append tolower toupper base64decode base64encode urldecode urlencode
                     htmldecode htmlencode timeago reltime fuzzytime validfilename diacritics
                     jsonjoinarray hexdump strdump validate)
   @row_filters ~w(andmatch strdump)
-  # The filters #1670, #1677, #1678 and #1802 built, and #1671's row filter and setting types.
+  # The filters #1670, #1677, #1678 and #1802 built, #1671's row filter and setting types, and
+  # the setting types #1680 (`info_cookie`) and #1908 (`info_useragent`) built.
   @built_filters Cinder.Acquisition.Indexer.Cardigann.Filters.supported()
   @built_row_filters ~w(andmatch strdump)
-  @built_setting_types ~w(info text password checkbox select info_cookie info_flaresolverr)
+  @built_setting_types ~w(info text password checkbox select info_cookie info_flaresolverr
+                          info_useragent)
   @login_methods ~w(form post cookie get oneurl)
   # The login methods #1680 built.
   @built_login_methods ~w(form post cookie get)
