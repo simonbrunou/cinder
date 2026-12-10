@@ -12,7 +12,8 @@ defmodule Cinder.Acquisition.Indexer.CardigannResponseKeysTest do
   alias Cinder.Acquisition.Indexer.Cardigann.{Rows, Template}
   alias Cinder.Acquisition.IndexerSource.{Native, Report}
   alias Cinder.Acquisition.IndexerSource.Native.IndexerStatus
-  alias Cinder.ConfigCase
+  alias Cinder.{ConfigCase, TelemetryHelpers}
+  alias Cinder.Indexers.ParserWorker
 
   @now ~U[2026-11-26 12:00:00Z]
 
@@ -298,6 +299,82 @@ defmodule Cinder.Acquisition.Indexer.CardigannResponseKeysTest do
           ~s(<td class="s#{i}">#{i}.0 GiB</td></tr>)
       end)
       |> page()
+    end
+
+    # A wrapper in place of `erl` that logs each worker start and a copy of the worker's input,
+    # then becomes the real `erl`, which reads that input through a FIFO.
+    defp recording_erl!(tmp) do
+      path = Path.join(tmp, "erl")
+
+      File.write!(path, """
+      #!/bin/sh
+      echo $$ >> "$0.starts"
+      mkfifo "$0.fifo.$$"
+      exec 4<&0
+      tee -a "$0.input" <&4 > "$0.fifo.$$" 3>&- 4<&- &
+      exec #{ParserWorker.erl_path()} "$@" < "$0.fifo.$$" 4<&-
+      """)
+
+      File.chmod!(path, 0o755)
+      ConfigCase.put_env(:parser_worker_erl, path)
+      path
+    end
+
+    @tag :tmp_dir
+    test "a page with a .Result selector starts one worker, which gets the page text once", %{
+      tmp_dir: tmp
+    } do
+      nyaa!(&page_selected/1)
+      erl = recording_erl!(tmp)
+      page = selected_rows(["td.s1", "td.s2"])
+      route(%{"nyaa.test" => fn _conn, _query -> page end})
+
+      {result, events} = TelemetryHelpers.capture([:cinder, :cardigann, :parse], &search/0)
+
+      assert {:ok, rows, _report} = result
+      assert rows |> Enum.map(& &1.size) |> Enum.sort() == [1_073_741_824, 2_147_483_648]
+      assert length(events) == 1
+      assert erl |> Kernel.<>(".starts") |> File.read!() |> String.split() |> length() == 1
+
+      input = File.read!(erl <> ".input")
+      assert length(:binary.matches(input, "Frieren 2</a>")) == 1
+    end
+
+    # One read of the process's state, with no wait: `Rows.read` closes its worker before it
+    # returns, while a worker left to its holder's own cleanup can still run here.
+    defp running?(pid) do
+      case File.read("/proc/#{pid}/stat") do
+        {:ok, stat} ->
+          [state | _fields] = stat |> String.split(")") |> List.last() |> String.split()
+          state not in ["Z", "X"]
+
+        {:error, _reason} ->
+          false
+      end
+    end
+
+    @tag :tmp_dir
+    test "a round selector that renders a secret fails the indexer and never reaches the worker",
+         %{tmp_dir: tmp} do
+      secret_round = fn definition ->
+        definition
+        |> with_apikey()
+        |> page_selected()
+        |> update_in(["search", "fields"], fn %{values: values} ->
+          size = %{"selector" => "{{ .Result._sel }}:not([title='{{ .Config.apikey }}'])"}
+          obj(List.keyreplace(values, "size", 0, {"size", size}))
+        end)
+      end
+
+      indexer = nyaa!(secret_round, %{"apikey" => @secret})
+      erl = recording_erl!(tmp)
+      route(%{"nyaa.test" => fn _conn, _query -> selected_rows([".s1", ".s2"]) end})
+
+      assert {[], outcomes} = search_answer(search())
+      assert outcomes == %{indexer.id => {:failed, :definition_error}}
+      assert [pid] = erl |> Kernel.<>(".starts") |> File.read!() |> String.split()
+      refute running?(String.to_integer(pid))
+      refute File.read!(erl <> ".input") =~ @secret
     end
 
     test "64 distinct renderings of one selector run, 65 fail the indexer" do

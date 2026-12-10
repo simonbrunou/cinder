@@ -20,8 +20,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     has. With `rows.dateheaders`, the worker also reads, for each row, the header the walk of
     Prowlarr's parser finds: the first element the header selector reads a value from, trying
     each element's previous element sibling, else its parent's previous element sibling, from
-    the row up. All the workers of one page
-    share the smaller of 30 s and the time left before the search deadline;
+    the row up. The page's worker gets the smaller of 30 s and the time left before the search
+    deadline, its `.Result` rounds included;
   - `json`: `Cinder.Acquisition.Indexer.Cardigann.JsonRows`, in the search process;
   - `xml`: `Cinder.Acquisition.Indexer.Cardigann.XmlRows`, in the search process.
 
@@ -37,10 +37,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   ## Selectors that read `.Result`
 
   A field selector whose template reads `.Result.<name>`, as keepfriends' and pterclub's do,
-  is left out of the first worker's plan (#1679). After it, each round renders such selectors
-  per row with that row's values of the fields before the first one pending, checks each
-  distinct rendering with `Cinder.Indexers.Selector.compile/2`, and asks one more worker for
-  them on the same page, rows and merge. A row whose rendering fails, or that the check or the
+  is left out of the worker's first plan (#1679). Such a page opens its worker with
+  `Cinder.Indexers.ParserWorker.open/3`, which keeps the parsed page, and closes it on every way
+  out of `read/8` (#1903). After the first plan, each round renders such selectors per row with
+  that row's values of the fields before the first one pending, checks each distinct rendering
+  with `Cinder.Indexers.Selector.compile/2`, and asks the same worker for them on the rows its
+  first plan read, after the merge. A row whose rendering fails, or that the check or the
   worker refuses, reads nil for that field. A page takes at most `max_result_rounds/0` rounds
   after the first and `max_result_selectors/0` distinct renderings per field and round; past
   either the page is `:definition_error`, and a round whose row count differs from the first's
@@ -176,8 +178,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   that does not render; and the JSON and XML readers' own failures, `:invalid_json`,
   `:invalid_xml`, `:xml_dtd` and `:no_results_list`.
 
-  The worker gets 30 s or what is left before `deadline_at`, whichever is less, and
-  `[:cinder, :cardigann, :parse]` reports that budget as `deadline_ms` before it starts.
+  The worker gets 30 s or what is left before `deadline_at`, whichever is less, for the whole
+  page, and `[:cinder, :cardigann, :parse]` reports that budget as `deadline_ms` before it
+  starts: once per page.
   """
   @spec read(
           binary(),
@@ -228,30 +231,40 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   end
 
   defp values(text, definition, variables, uri, deadline_at, request, _html_response) do
-    # One parse budget for every worker the page takes, `.Result` rounds included.
+    # One parse budget for the page's worker, `.Result` rounds included.
     deadlines = {deadline_at, min(System.monotonic_time(:millisecond) + @worker_ms, deadline_at)}
 
     with {:ok, html} <- preprocess(text, definition, variables, request),
          {:ok, plan} <- plan(definition, variables, request.now),
-         :ok <- worker_input(text, [html, plan], request),
-         {:ok, rows} <- run(html, plan, deadlines) do
-      page = %{
-        html: html,
-        plan: plan,
-        deadlines: deadlines,
-        site: text,
-        request: request,
-        uri: uri
-      }
+         :ok <- worker_input(text, [html, plan], request) do
+      page = %{plan: plan, deadlines: deadlines, site: text, request: request, uri: uri}
+      page_values(html, page, definition, variables, result_page?(definition))
+    end
+  end
 
-      result_rounds(
-        rows,
-        page,
-        definition,
-        variables,
-        request,
-        MapSet.new(plan.fields, & &1.name)
-      )
+  defp result_page?(definition),
+    do: Enum.any?(definition.search.fields, fn {_name, field} -> result_selector?(field) end)
+
+  # A page with `.Result` selectors keeps its worker for every round, and closes it on each
+  # way out.
+  defp page_values(html, page, _definition, _variables, false),
+    do: run(html, page.plan, page.deadlines)
+
+  defp page_values(html, page, definition, variables, true) do
+    with {:ok, worker, rows} <-
+           start_worker(page.deadlines, &ParserWorker.open(html, page.plan, &1)) do
+      try do
+        result_rounds(
+          rows,
+          Map.put(page, :worker, worker),
+          definition,
+          variables,
+          page.request,
+          MapSet.new(page.plan.fields, & &1.name)
+        )
+      after
+        ParserWorker.close(worker)
+      end
     end
   end
 
@@ -352,24 +365,37 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     if Fetch.worker_secret?(site, input, request), do: {:error, :definition_error}, else: :ok
   end
 
+  defp run(html, plan, deadlines),
+    do: start_worker(deadlines, &ParserWorker.run(html, plan, &1))
+
   # `deadline_at` is the search's, `page_at` the page's parse budget, never later than it. A
   # worker the search deadline cuts is `:deadline`; one the page budget cuts `:parser_failed`.
-  defp run(html, plan, {deadline_at, page_at}) do
+  # `start` gets the worker's options: 30 s or less, the budget left.
+  defp start_worker({_deadline_at, page_at} = deadlines, start) do
     left_ms = page_at - System.monotonic_time(:millisecond)
 
     if left_ms <= 0 do
-      {:error, if(page_at == deadline_at, do: :deadline, else: :parser_failed)}
+      cut(deadlines)
     else
       worker_ms = min(@worker_ms, left_ms)
       :telemetry.execute([:cinder, :cardigann, :parse], %{deadline_ms: worker_ms}, %{})
-
-      case ParserWorker.run(html, plan, deadline_ms: worker_ms) do
-        {:ok, rows} -> {:ok, rows}
-        {:error, :timeout} when page_at == deadline_at -> {:error, :deadline}
-        {:error, _failure} -> {:error, :parser_failed}
-      end
+      worker_result(start.(deadline_ms: worker_ms), deadlines)
     end
   end
+
+  # A later round asks the page's worker, which keeps the budget `start_worker/2` gave it.
+  defp ask(worker, plan, {_deadline_at, page_at} = deadlines) do
+    if page_at - System.monotonic_time(:millisecond) <= 0,
+      do: cut(deadlines),
+      else: worker_result(ParserWorker.query(worker, plan), deadlines)
+  end
+
+  defp cut({deadline_at, page_at}),
+    do: {:error, if(page_at == deadline_at, do: :deadline, else: :parser_failed)}
+
+  defp worker_result({:error, :timeout}, {deadline_at, deadline_at}), do: {:error, :deadline}
+  defp worker_result({:error, _failure}, _deadlines), do: {:error, :parser_failed}
+  defp worker_result(answer, _deadlines), do: answer
 
   # --- selectors that read `.Result` ---
 
@@ -434,11 +460,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   # Each round renders the planned fields' selectors per row, with that row's values of the
   # fields before the first pending one, gates each distinct rendering with
-  # `Cinder.Indexers.Selector.compile/2`, and asks one more worker for those selectors on the
-  # same page, with the same rows and merge. A row whose rendering fails, or that the gate or
-  # lexbor refuses, reads nil for that field. A field with more than `max_result_selectors/0`
-  # renderings, a chain past `max_result_rounds/0` rounds, or a round whose row count differs from
-  # the first's, is an error.
+  # `Cinder.Indexers.Selector.compile/2`, and, when any passes the gate, asks the page's held
+  # worker for those selectors (`ParserWorker.query/2`), which answers them for the first round's
+  # rows, after its merge. A row whose rendering fails, or that the gate or lexbor refuses, reads
+  # nil for that field. A field with more than `max_result_selectors/0` renderings, a chain past
+  # `max_result_rounds/0` rounds, or a round whose row count differs from the first's, is an
+  # error.
   defp result_rounds(rows, page, definition, variables, request, done, round \\ 1) do
     fields = definition.search.fields
 
@@ -528,10 +555,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     if round_fields == [] do
       {:ok, List.duplicate(%{}, count)}
     else
-      plan = %{rows: page.plan.rows, fields: round_fields, after: page.plan.after, lenient: true}
+      plan = %{fields: round_fields, lenient: true}
 
       with :ok <- worker_input(page.site, plan, page.request),
-           {:ok, answers} <- run(page.html, plan, page.deadlines) do
+           {:ok, answers} <- ask(page.worker, plan, page.deadlines) do
         round_rows(answers, count)
       end
     end

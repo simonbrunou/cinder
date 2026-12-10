@@ -15,8 +15,9 @@ defmodule Cinder.BoundedCommand do
   extraction), `Filesystem.Disk`'s rooted-helper, directory-sync and `mv --exchange` fallback
   calls, `Subtitles.Sync.EngineWorkspace`'s seal call, and `Indexers.ParserWorker`, one call per
   worker with `:input`, `:max_output_bytes` and a one-arity `:check`. A port the caller keeps
-  open across calls (`Filesystem.Disk`'s rooted port, `EngineWorkspace`'s holder) closes through
-  `kill_and_close/1` instead. Two commands run outside both: `Cinder.Disk.CommandProbe` is a
+  open across calls (`Filesystem.Disk`'s rooted port, `EngineWorkspace`'s holder, the holder
+  process of a worker `Indexers.ParserWorker.open/3` starts) closes through `kill_and_close/1`
+  instead. Two commands run outside both: `Cinder.Disk.CommandProbe` is a
   GenServer that owns its port across messages, though its timeout kills the same way through
   `kill_os_process/1` (#976), and `Subtitles.Sync.Ffsubsync` runs under coreutils
   `timeout --kill-after`, with `ionice` and `nice` inside it (#954).

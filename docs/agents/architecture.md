@@ -433,9 +433,11 @@ Every call a poller makes has a bound:
   on the same call, not a second receive loop. A port kept open across calls closes through
   `BoundedCommand.kill_and_close/1`, which kills the same way. The exceptions are
   `Cinder.Disk.CommandProbe`, a GenServer that owns its port across messages and kills the same
-  way through `BoundedCommand.kill_os_process/1` (#976), and `Subtitles.Sync.Ffsubsync`, which
-  runs under coreutils `timeout --kill-after`, with `ionice` and `nice` between `timeout` and the
-  interpreter (#954).
+  way through `BoundedCommand.kill_os_process/1` (#976), the holder process of a
+  `Cinder.Indexers.ParserWorker.open/3` worker, which owns its port across a page's rounds and
+  runs that port's deadline, memory poll and output cap in its own receive loop (#1903), and
+  `Subtitles.Sync.Ffsubsync`, which runs under coreutils `timeout --kill-after`, with `ionice`
+  and `nice` between `timeout` and the interpreter (#954).
 - A native indexer search (`Cinder.Acquisition.IndexerSource.Native`) searches each indexer it
   can ask in a task of its own, under one deadline for the whole search, and kills the tasks
   still running past it. Its moduledoc gives the deadline, the heap cap and which indexers it
@@ -539,8 +541,9 @@ that never answers holds the download, as it holds the import.
 ## The parser worker is not a security boundary
 
 `Cinder.Indexers.ParserWorker` bounds a lexbor crash and the worker's memory, CPU time, output
-and run time. It is not a security boundary: `start/3` runs `env` with the arguments
-`command_args/1` builds, and neither changes the user, so the worker runs as the app's OS user.
+and run time. It is not a security boundary: `start/3`, and the holder process of `open/3`, run
+`env` with the arguments `command_args/1` builds, and none of them changes the user, so the
+worker runs as the app's OS user.
 Code that a crafted input runs inside the worker, through a lexbor memory bug, has that user's
 reach:
 
@@ -556,7 +559,8 @@ reach:
   too.
 
 Cinder accepts this risk (#1715). It covers each input the worker takes: the indexer pages and
-the definition selectors that `run/3` is handed, and the selectors `check_selectors/2` checks.
+the definition selectors that `run/3`, `open/3` and `query/2` are handed, and the selectors
+`check_selectors/2` checks.
 The reason: the image Cinder ships runs as one unprivileged user (`USER nobody` in the
 `Dockerfile`), so the worker cannot switch to a second UID, and user namespaces and Landlock need
 a privilege or a kernel feature that the container or the host has to grant. Two confinements
@@ -580,7 +584,8 @@ Two rules keep the accepted risk from growing:
   for a page and plan that hold a secret value, in any case and in any form the secret check
   encodes, that the page as the site answered does not hold in one of those forms as the setting
   writes it. The search page or the grab then fails as a definition error. A new
-  `Cinder.Indexers.ParserWorker.run/3` call takes this check first, unless its plan is a constant
-  of Cinder's code that no setting renders and its input is the page alone, as in
-  `Cinder.Download.Client.DownloadCheck`'s login sign (#1769).
-- A worker is never reused or shared between indexers, as the moduledoc says.
+  `Cinder.Indexers.ParserWorker.run/3`, `open/3` or `query/2` call takes this check first,
+  unless its plan is a constant of Cinder's code that no setting renders and its input is the
+  page alone, as in `Cinder.Download.Client.DownloadCheck`'s login sign (#1769).
+- A worker serves one HTML document, that page's `.Result` rounds included, and is never reused
+  for another document or shared between indexers, as the moduledoc says.

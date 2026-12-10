@@ -7,9 +7,11 @@ defmodule Cinder.Indexers.ParserWorker do
   (`test/code_health/lazy_html_caller_test.exs`), and only its `child/0` calls it, in the worker.
 
   One worker per HTML document: `run/3` sends the page and an extraction plan, reads the field
-  values, and the worker exits. `check_selectors/2` runs a definition copy's selectors on a small
-  fixed document in one throwaway worker. A worker is never reused, so it is never shared between
-  indexers.
+  values, and the worker exits. `open/3` does the same but keeps the worker and the parsed page
+  for `query/2` rounds until `close/1` ("Held workers" below). `check_selectors/2` runs a
+  definition copy's selectors on a small fixed document in one throwaway worker. A worker serves
+  one HTML document, that page's `.Result` rounds included, and is never reused for another
+  document or shared between indexers.
 
   ## The worker
 
@@ -63,6 +65,29 @@ defmodule Cinder.Indexers.ParserWorker do
   A worker that exits on a signal or non-zero, closes its stdin before reading it all, or answers
   something this module cannot read is `:crash`; the calling VM goes on.
 
+  ## Held workers
+
+  A page whose `.Result` selectors take later rounds (#1903, `Cardigann.Rows`) opens its worker
+  with `open/3`. The page text goes in once, with the first plan; each `query/2` sends only its
+  fields, and the worker answers them for the rows the first plan read, in that order, after
+  the `rows.after` merge. A round whose selectors carry `:contains()` needles, or whose `remove`
+  needs element numbers the page lacks, rebuilds the held document from its tree with
+  `LazyHTML.from_tree/1`, which parses no HTML text, and finds the rows again: with the first
+  plan's rows query, or after a `rows.after` merge with the attribute the merge gave each row.
+  Each round's markers carry a tag of their own.
+
+  A holder process, which `open/3` spawns, owns the worker's port, so the caller's mailbox gets
+  no port message and the caller never traps exits. Across the page it keeps the bounds above,
+  checked against the clock before every `receive`, between rounds too: at the `:deadline_ms`
+  of `open/3` it kills the worker's process group (`:timeout`), it reads the resident memory
+  every `memory_poll_ms/0`, and each answer gets the whole output cap, a frame header past it
+  ending the worker at once. `ulimit -t` and the worker's own halt come from that one budget. The
+  holder kills the worker on the first failure, which `open/3` or `query/2` answers once
+  `close/1` has run; on `close/1`, which returns once the holder is gone; and when the process
+  that called `open/3` exits. A `query/2` after `close/1` reads `:crash`. The worker itself halts
+  when it reads the end of its input, which it reads between rounds, and which the holder's own
+  exit also brings.
+
   ## The plan
 
   `%{rows: selector, fields: [field]}`, with optional `after`, `dateheader` and `lenient` keys
@@ -112,6 +137,7 @@ defmodule Cinder.Indexers.ParserWorker do
   @type value :: String.t() | {:case, String.t()} | nil
   @type failure :: :crash | :timeout | :memory | :output_too_large
   @type where :: :rows | {:field, non_neg_integer()} | :dateheader
+  @opaque held :: %{owner: pid(), token: String.t()}
 
   @doc "The answer cap in bytes: past it the worker is killed and the answer is `:output_too_large`."
   @spec max_output_bytes() :: pos_integer()
@@ -162,15 +188,89 @@ defmodule Cinder.Indexers.ParserWorker do
   """
   @spec run(binary(), plan(), keyword()) ::
           {:ok, [[{String.t(), value()}]]} | {:error, failure() | {:refused, where()}}
-  def run(html, %{rows: rows, fields: fields} = plan, opts) when is_binary(html) do
+  def run(html, plan, opts) when is_binary(html) do
+    deadline_ms = Keyword.fetch!(opts, :deadline_ms)
+
+    with {:ok, input} <- page_input(:run, html, plan, new_token(), deadline_ms),
+         {:ok, answer} <- start(input, deadline_ms, opts) do
+      read_rows(answer, plan)
+    end
+  end
+
+  @doc """
+  Runs `plan` on `html` as `run/3` does, in a new worker that keeps the page for `query/2`
+  rounds until `close/1` (#1903). Answers `{:ok, held, rows}`, or `run/3`'s errors with the
+  worker gone. `opts` are `run/3`'s, and `:deadline_ms` is the budget of the whole page: the
+  moduledoc's "Held workers" gives the bounds.
+  """
+  @spec open(binary(), plan(), keyword()) ::
+          {:ok, held(), [[{String.t(), value()}]]} | {:error, failure() | {:refused, where()}}
+  def open(html, plan, opts) when is_binary(html) do
     deadline_ms = Keyword.fetch!(opts, :deadline_ms)
     token = new_token()
+
+    with {:ok, input} <- page_input(:hold, html, plan, token, deadline_ms) do
+      held = start_holder(token, deadline_ms, opts)
+
+      case ask(held, input, plan) do
+        {:ok, rows} -> {:ok, held, rows}
+        error -> close_after(held, error)
+      end
+    end
+  end
+
+  @doc """
+  Reads the `fields` of `plan` (`run/3`'s field shape, and `lenient`) for each row `open/3`
+  answered, in that order, from the page the worker holds. Its `:contains()` markers carry a
+  tag of their own, so no earlier round's marker matches them. Answers `run/3`'s values, or its
+  errors with the worker gone: a selector the gate refuses closes the worker too.
+  """
+  @spec query(held(), %{fields: [field()]}) ::
+          {:ok, [[{String.t(), value()}]]} | {:error, failure() | {:refused, where()}}
+  def query(held, %{fields: fields} = plan) do
+    case compile_fields(fields, "#{held.token}-q#{System.unique_integer([:positive])}") do
+      {:ok, compiled} ->
+        marks = marks(Enum.flat_map(compiled, &elem(&1, 1)))
+        worker_fields = Enum.map(compiled, fn {field, _compiled} -> field end)
+        remove? = Enum.any?(fields, &(&1.remove != []))
+        input = {:round, worker_fields, marks, remove?, Map.get(plan, :lenient, false)}
+
+        case ask(held, input, plan) do
+          {:ok, rows} -> {:ok, rows}
+          error -> close_after(held, error)
+        end
+
+      error ->
+        close_after(held, error)
+    end
+  end
+
+  @doc """
+  Ends the worker `open/3` started, with its process group, and returns once its holder is
+  gone. Safe on a worker that already failed or closed.
+  """
+  @spec close(held()) :: :ok
+  def close(%{owner: owner}) do
+    monitor = Process.monitor(owner)
+    send(owner, :close)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^owner, _reason} -> :ok
+    end
+  end
+
+  defp close_after(held, error) do
+    close(held)
+    error
+  end
+
+  # The page's input to the worker. Each compiled selector's marker tag names its place: "r"
+  # the rows, "f<i>" field i's selector, "x<i>-<j>" its j-th `remove` selector, "k<i>-<j>" its
+  # j-th `case` key. The date header is field `length(fields)`.
+  defp page_input(tag, html, %{rows: rows, fields: fields} = plan, token, deadline_ms) do
     after_rows = Map.get(plan, :after, 0)
     dateheader = Map.get(plan, :dateheader)
 
-    # Each compiled selector's marker tag names its place: "r" the rows, "f<i>" field i's
-    # selector, "x<i>-<j>" its j-th `remove` selector, "k<i>-<j>" its j-th `case` key. The
-    # date header is field `length(fields)`.
     with {:ok, rows_compiled} <- compile_at(rows, token, "r", :rows),
          {:ok, compiled_fields} <- compile_fields(fields ++ List.wrap(dateheader), token) do
       field_marks = marks(Enum.flat_map(compiled_fields, &elem(&1, 1)))
@@ -188,16 +288,13 @@ defmodule Cinder.Indexers.ParserWorker do
         dateheader: List.first(worker_dateheader),
         row_marks: rows_compiled.needles,
         field_marks: field_marks,
-        head_attribute: "cinder-#{token}-h"
+        head_attribute: "cinder-#{token}-h",
+        number_name: "cinder-#{token}-n"
       }
 
-      input =
-        {:run, html, rows_compiled.selector, worker_fields, rows_compiled.needles ++ field_marks,
-         number_attribute, extras, deadline_ms}
-
-      with {:ok, answer} <- start(input, deadline_ms, opts) do
-        read_rows(answer, plan)
-      end
+      {:ok,
+       {tag, html, rows_compiled.selector, worker_fields, rows_compiled.needles ++ field_marks,
+        number_attribute, extras, deadline_ms}}
     else
       {:error, {:refused, {:field, i}}} when i == length(fields) ->
         {:error, {:refused, :dateheader}}
@@ -341,6 +438,221 @@ defmodule Cinder.Indexers.ParserWorker do
       {:error, {:halted, :memory}} -> {:error, :memory}
       {:error, :output_too_large} -> {:error, :output_too_large}
       {:error, _other} -> {:error, :crash}
+    end
+  end
+
+  ## Holding a worker
+  #
+  # The holder is a process of its own that owns the held worker's port, so the caller's
+  # mailbox gets no port message and the caller never traps exits. It answers one `{:ask, ref,
+  # input}` at a time with `{ref, {:ok, answer} | {:error, failure}}`, and ends on `:close` or
+  # when the caller exits. On a failure it kills the worker and answers every later ask with
+  # that failure.
+
+  defp start_holder(token, deadline_ms, opts) do
+    caller = self()
+
+    settings = %{
+      deadline_at: System.monotonic_time(:millisecond) + deadline_ms,
+      args: command_args(deadline_ms),
+      max_memory: Keyword.get(opts, :max_memory_bytes, @max_memory_bytes),
+      max_output: Keyword.get(opts, :max_output_bytes, @max_output_bytes)
+    }
+
+    %{owner: spawn(fn -> holder(caller, settings) end), token: token}
+  end
+
+  # A holder that is gone, closed or not, reads as `:crash`.
+  defp ask(%{owner: owner}, input, plan) do
+    monitor = Process.monitor(owner)
+    payload = :erlang.term_to_binary(input)
+    send(owner, {:ask, monitor, <<byte_size(payload)::32, payload::binary>>})
+
+    receive do
+      {^monitor, reply} ->
+        Process.demonitor(monitor, [:flush])
+
+        case reply do
+          {:ok, answer} -> read_rows(answer, plan)
+          {:error, _failure} = error -> error
+        end
+
+      {:DOWN, ^monitor, :process, ^owner, _reason} ->
+        {:error, :crash}
+    end
+  end
+
+  defp holder(caller, settings) do
+    Process.flag(:trap_exit, true)
+    caller_monitor = Process.monitor(caller)
+
+    case open_worker(settings.args) do
+      {:ok, port} ->
+        hold(%{
+          port: port,
+          os_pid: with({:os_pid, pid} <- Port.info(port, :os_pid), do: pid),
+          caller: caller,
+          caller_monitor: caller_monitor,
+          deadline_at: settings.deadline_at,
+          next_check: System.monotonic_time(:millisecond) + @memory_poll_ms,
+          max_memory: settings.max_memory,
+          max_output: settings.max_output,
+          pending: nil,
+          writer: nil,
+          acc: [],
+          size: 0,
+          need: nil
+        })
+
+      :error ->
+        failed(%{caller: caller, caller_monitor: caller_monitor}, :crash)
+    end
+  end
+
+  defp open_worker(args) do
+    case BoundedCommand.find_executable("env") do
+      nil ->
+        :error
+
+      env ->
+        {:ok,
+         Port.open({:spawn_executable, env}, [:binary, :exit_status, :use_stdio, args: args])}
+    end
+  catch
+    :error, _reason -> :error
+  end
+
+  # The deadline and the memory read are checked against the clock before every `receive`, as
+  # `BoundedCommand.run/4` checks them, between rounds too.
+  defp hold(%{port: port, caller_monitor: caller_monitor} = state) do
+    now = System.monotonic_time(:millisecond)
+
+    cond do
+      now >= state.deadline_at ->
+        fail(state, :timeout)
+
+      now >= state.next_check ->
+        case memory_check(state.os_pid, state.max_memory) do
+          :ok ->
+            hold(%{state | next_check: System.monotonic_time(:millisecond) + @memory_poll_ms})
+
+          {:halt, :memory} ->
+            fail(state, :memory)
+        end
+
+      true ->
+        receive do
+          {^port, {:data, data}} ->
+            take_answer(state, data)
+
+          {^port, {:exit_status, _status}} ->
+            fail(state, :crash)
+
+          {:EXIT, ^port, _reason} ->
+            fail(state, :crash)
+
+          {:ask, ref, input} when state.pending == nil ->
+            hold(%{state | pending: ref, writer: write_input(port, input)})
+
+          :close ->
+            release(state)
+
+          {:DOWN, ^caller_monitor, :process, _pid, _reason} ->
+            release(state)
+        after
+          min(state.deadline_at, state.next_check) - now -> hold(state)
+        end
+    end
+  end
+
+  # `Port.command/2` suspends its caller while the worker does not read, so another process
+  # writes and the holder keeps watching the clock. The write fails once the port closes.
+  defp write_input(port, input) do
+    spawn(fn ->
+      try do
+        Port.command(port, input)
+      catch
+        _kind, _reason -> :ok
+      end
+    end)
+  end
+
+  # Each answer is read as bytes, not as `{:packet, 4}`, so the cap holds before a frame is
+  # whole. Output nobody asked for, a header past the cap or bytes past the frame end the worker.
+  defp take_answer(%{pending: nil} = state, _data), do: fail(state, :crash)
+
+  defp take_answer(state, data) do
+    size = state.size + byte_size(data)
+    state = %{state | acc: [data | state.acc], size: size}
+    need = state.need || frame_size(state)
+
+    cond do
+      size > state.max_output or (need != nil and need > state.max_output) ->
+        fail(state, :output_too_large)
+
+      need == nil or size < need ->
+        hold(%{state | need: need})
+
+      size == need ->
+        <<_header::32, answer::binary>> = IO.iodata_to_binary(Enum.reverse(state.acc))
+        send(state.caller, {state.pending, {:ok, answer}})
+        Process.exit(state.writer, :kill)
+        hold(%{state | pending: nil, writer: nil, acc: [], size: 0, need: nil})
+
+      true ->
+        fail(state, :crash)
+    end
+  end
+
+  defp frame_size(%{size: size}) when size < 4, do: nil
+
+  defp frame_size(state) do
+    <<length::32, _rest::binary>> = IO.iodata_to_binary(Enum.reverse(state.acc))
+    length + 4
+  end
+
+  defp fail(state, failure) do
+    if state.pending, do: send(state.caller, {state.pending, {:error, failure}})
+    release_port(state)
+    failed(state, failure)
+  end
+
+  defp failed(%{caller_monitor: caller_monitor} = state, failure) do
+    receive do
+      {:ask, ref, _input} ->
+        send(state.caller, {ref, {:error, failure}})
+        failed(state, failure)
+
+      :close ->
+        :ok
+
+      {:DOWN, ^caller_monitor, :process, _pid, _reason} ->
+        :ok
+
+      _other ->
+        failed(state, failure)
+    end
+  end
+
+  defp release(state) do
+    release_port(state)
+    :ok
+  end
+
+  # A port the worker's exit already closed has no process left to kill.
+  defp release_port(state) do
+    if state.writer, do: Process.exit(state.writer, :kill)
+
+    if Port.info(state.port),
+      do: BoundedCommand.kill_and_close(state.port),
+      else: drain(state.port)
+  end
+
+  defp drain(port) do
+    receive do
+      {^port, _message} -> drain(port)
+    after
+      0 -> :ok
     end
   end
 
@@ -544,16 +856,37 @@ defmodule Cinder.Indexers.ParserWorker do
       {^port, {:data, payload}} ->
         input = :erlang.binary_to_term(payload)
         halt_after(elem(input, tuple_size(input) - 1) + 1000)
-        answer = answer(input)
-        :erlang.port_command(port, answer)
-        :erlang.port_close(port)
-        :erlang.halt(0)
+        serve(port, input)
 
       {^port, :eof} ->
         :erlang.halt(1)
     end
   catch
     _kind, _reason -> :erlang.halt(2)
+  end
+
+  defp serve(port, {:hold, html, rows, fields, marks, number, extras, _deadline_ms}) do
+    {answer, page} = read_page(html, rows, fields, marks, number, extras)
+    :erlang.port_command(port, answer)
+    serve_rounds(port, page)
+  end
+
+  defp serve(port, input) do
+    :erlang.port_command(port, answer(input))
+    :erlang.port_close(port)
+    :erlang.halt(0)
+  end
+
+  # A held worker answers rounds until its input closes, which the holder's exit does too.
+  defp serve_rounds(port, page) do
+    receive do
+      {^port, {:data, payload}} ->
+        :erlang.port_command(port, round_answer(page, :erlang.binary_to_term(payload)))
+        serve_rounds(port, page)
+
+      {^port, :eof} ->
+        :erlang.halt(0)
+    end
   end
 
   defp keep_code_paths do
@@ -569,49 +902,9 @@ defmodule Cinder.Indexers.ParserWorker do
     end)
   end
 
-  defp answer({:run, html, rows, fields, marks, number_attribute, extras, _deadline_ms})
-       when extras.after == 0 and extras.dateheader == nil do
-    document = html |> LazyHTML.from_document() |> mark(marks, number_attribute)
-
-    rows =
-      document
-      |> query(rows, 0)
-      |> Enum.map(fn row -> row_values(row, fields, number_attribute, extras.lenient) end)
-
-    encode_rows(rows, length(fields))
-  catch
-    :throw, {__MODULE__, :refused, where} -> <<?X, where::32>>
-  end
-
-  # `rows.after` and `dateheaders` (#1679): the rows run on a rebuilt tree. Every element is
-  # numbered; with `after` the rows are queried first with only their own needles marked, each
-  # group's head gets the next `after` rows' child nodes appended and those rows are emptied
-  # (they stay in the tree, as in Prowlarr), then the fields' needles are marked on the merged
-  # tree and the heads are found again by the attribute each got. A head that ended up inside
-  # another group's moved nodes is not found again, so it reads as no row.
   defp answer({:run, html, rows, fields, marks, number, extras, _deadline_ms}) do
-    tree = html |> LazyHTML.from_document() |> LazyHTML.to_tree()
-    pass_marks = if extras.after > 0, do: extras.row_marks, else: marks
-    {numbered, _text, _next} = mark_nodes(tree, pass_marks, number, 0)
-    document = LazyHTML.from_tree(numbered)
-    found = query(document, rows, 0)
-
-    {document, tree, rows} =
-      if extras.after > 0,
-        do: merged(numbered, LazyHTML.attribute(found, number), extras, number),
-        else: {document, numbered, found}
-
-    width = length(fields) + if(extras.dateheader, do: 1, else: 0)
-    header = dateheader_reader(document, tree, extras.dateheader, number, width)
-
-    rows
-    |> Enum.map(fn row ->
-      values = row_values(row, fields, number, extras.lenient)
-      if header, do: values ++ [header.(row)], else: values
-    end)
-    |> encode_rows(width)
-  catch
-    :throw, {__MODULE__, :refused, where} -> <<?X, where::32>>
+    {answer, _page} = read_page(html, rows, fields, marks, number, extras)
+    answer
   end
 
   defp answer({:check, html, items, marks, _deadline_ms}) do
@@ -623,6 +916,99 @@ defmodule Cinder.Indexers.ParserWorker do
       end
 
     <<?C, length(items)::32, :binary.list_to_bin(verdicts)::binary>>
+  end
+
+  # The answer, and the page a held worker keeps for its rounds: the document, the rows in
+  # answer order, the query that finds those rows again on a rebuilt document, and the number
+  # attribute when the elements carry one. A refused selector keeps no page.
+  defp read_page(html, rows, fields, marks, number_attribute, extras)
+       when extras.after == 0 and extras.dateheader == nil do
+    document = html |> LazyHTML.from_document() |> mark(marks, number_attribute)
+    found = document |> query(rows, 0) |> Enum.to_list()
+
+    answer =
+      found
+      |> Enum.map(fn row -> row_values(row, fields, number_attribute, extras.lenient) end)
+      |> encode_rows(length(fields))
+
+    {answer, held_page(document, found, rows, number_attribute, extras)}
+  catch
+    :throw, {__MODULE__, :refused, where} -> {<<?X, where::32>>, nil}
+  end
+
+  # `rows.after` and `dateheaders` (#1679): the rows run on a rebuilt tree. Every element is
+  # numbered; with `after` the rows are queried first with only their own needles marked, each
+  # group's head gets the next `after` rows' child nodes appended and those rows are emptied
+  # (they stay in the tree, as in Prowlarr), then the fields' needles are marked on the merged
+  # tree and the heads are found again by the attribute each got. A head that ended up inside
+  # another group's moved nodes is not found again, so it reads as no row.
+  defp read_page(html, rows, fields, marks, number, extras) do
+    tree = html |> LazyHTML.from_document() |> LazyHTML.to_tree()
+    pass_marks = if extras.after > 0, do: extras.row_marks, else: marks
+    {numbered, _text, _next} = mark_nodes(tree, pass_marks, number, 0)
+    document = LazyHTML.from_tree(numbered)
+    found = query(document, rows, 0)
+
+    {document, tree, found, rows_query} =
+      if extras.after > 0 do
+        {document, tree, heads} =
+          merged(numbered, LazyHTML.attribute(found, number), extras, number)
+
+        {document, tree, heads, "[#{extras.head_attribute}]"}
+      else
+        {document, numbered, found, rows}
+      end
+
+    found = Enum.to_list(found)
+    width = length(fields) + if(extras.dateheader, do: 1, else: 0)
+    header = dateheader_reader(document, tree, extras.dateheader, number, width)
+
+    answer =
+      found
+      |> Enum.map(fn row ->
+        values = row_values(row, fields, number, extras.lenient)
+        if header, do: values ++ [header.(row)], else: values
+      end)
+      |> encode_rows(width)
+
+    {answer, held_page(document, found, rows_query, number, extras)}
+  catch
+    :throw, {__MODULE__, :refused, where} -> {<<?X, where::32>>, nil}
+  end
+
+  defp held_page(document, rows, rows_query, number_attribute, extras) do
+    %{
+      document: document,
+      rows: rows,
+      rows_query: rows_query,
+      number: number_attribute,
+      number_name: extras.number_name
+    }
+  end
+
+  # A round reads the held rows as they are when it marks nothing and its fields need no
+  # numbers the page lacks. Otherwise it rebuilds the held document from its tree with the
+  # round's markers, and numbers every element when the page had no numbers, and finds the rows
+  # again with the query `held_page/5` kept, the plan's rows selector or, after a `rows.after`
+  # merge, the heads' attribute: the round reads them in that order.
+  defp round_answer(page, {:round, fields, marks, remove?, lenient?}) do
+    number = page.number || if(remove?, do: page.number_name)
+
+    rows =
+      if marks == [] and number == page.number do
+        page.rows
+      else
+        added = if number == page.number, do: nil, else: number
+        tree = LazyHTML.to_tree(page.document)
+        {marked, _text, _next} = mark_nodes(tree, marks, added, 0)
+        marked |> LazyHTML.from_tree() |> query(page.rows_query, 0) |> Enum.to_list()
+      end
+
+    rows
+    |> Enum.map(fn row -> row_values(row, fields, number, lenient?) end)
+    |> encode_rows(length(fields))
+  catch
+    :throw, {__MODULE__, :refused, where} -> <<?X, where::32>>
   end
 
   defp row_values(row, fields, number_attribute, lenient?) do

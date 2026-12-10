@@ -11,6 +11,7 @@ defmodule Cinder.Indexers.ParserWorkerCheckScriptTest do
   test "prints the ok line last when the real worker answers td b and crashes on the :has()" do
     assert run_check() == [
              "td b answered its row and td:has(b[border=1]) ended its worker as :crash",
+             "the held worker answered its page and one round",
              "PARSER_WORKER_CHECK:ok"
            ]
   end
