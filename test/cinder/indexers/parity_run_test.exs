@@ -677,7 +677,7 @@ defmodule Cinder.Indexers.ParityRunTest do
 
       assert_received {:result, :ok}
       assert report =~ "uncovered prowlarr_backoff"
-      refute report =~ "rate_limited"
+      refute report =~ "prowlarr_failure"
       assert length(prowlarr_ids()) == 2
     end
   end

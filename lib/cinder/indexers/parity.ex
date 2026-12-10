@@ -40,10 +40,11 @@ defmodule Cinder.Indexers.Parity do
   - A try is `%{prowlarr: side, native: side}`; a side is `%{calls, finished_at, result, stops}`:
     each seam call in order as `%{callback, args, started_at, outcome}`, the time the side's
     caller returned, its pick's key (`Picks.run/4` through the recording source), and each
-    `%{indexer_id, reason}` that stopped a configured indexer in this search, `reason` `:budget`
-    or `:rate_limited`. The Prowlarr side may also hold `asked_ids`, `[]` by default: the
-    Prowlarr ids that at least one of the `/api/v1/search` requests it tried to send carried in
-    `indexerIds` (#1963), whether or not it reached Prowlarr.
+    `%{indexer_id, reason}` that stopped a configured indexer in this search, `reason` `:budget`,
+    `:rate_limited` (a Native limit or HTTP 429) or `:prowlarr_failure` (a new Prowlarr backoff,
+    whose cause Prowlarr's status does not give). The Prowlarr side may also hold `asked_ids`,
+    `[]` by default: the Prowlarr ids that at least one of the `/api/v1/search` requests it tried
+    to send carried in `indexerIds` (#1963), whether or not it reached Prowlarr.
 
   ## Rules
 
@@ -91,8 +92,8 @@ defmodule Cinder.Indexers.Parity do
     ran and the indexer was covered in each. A cell whose kind has no search is uncovered, unless
     the kind is undrawn: it is then not asked, for no candidate in the library, and keeps no
     verdict from pass. Every other indexer and kind is listed apart, not asked.
-  - **Stops** (point 7). A budget or 429 stop in any try of a search makes that indexer
-    inconclusive in that search and every later one.
+  - **Stops** (point 7). A stop in any try of a search makes that indexer inconclusive in that
+    search and every later one, with the stop's reason.
   - **Rows** (point 11). Per aligned seam call and covered indexer, the multisets of
     `{title, size}` match (`Rows.count_keys/1` and `Rows.native_count_keys/2`).
   - **Picks** (point 11). Each covered indexer's rows judged alone, and all rows judged

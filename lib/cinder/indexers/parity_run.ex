@@ -62,9 +62,14 @@ defmodule Cinder.Indexers.ParityRun do
      set's indexers; Prowlarr's requests carry one `indexerIds` per mapped indexer. Each side
      first waits for the spacing of the indexers it may reach ("Spacing" below).
   4. After each search it reads Prowlarr's status again. An indexer whose allowance refused a
-     request, whose Native answer was a limit or an HTTP 429, or whose Prowlarr indexer shows a
-     backoff set by a failure after the search started, is stopped for the rest of the run, and
-     the search records the stop. A search with no indexer of the set left has no try.
+     request (`:budget`), whose Native answer was a limit or an HTTP 429 (`:rate_limited`), or
+     whose Prowlarr indexer shows a new backoff (`:prowlarr_failure`, #1979) is stopped for the
+     rest of the run, and the search records the stop. A backoff is new when its failure date
+     is no earlier than the second the try's first side started, or, with no failure date, when
+     the status read before the run held no identical entry. Prowlarr's status names no cause,
+     so `:prowlarr_failure` covers a limit and a server error alike. An indexer keeps the reason
+     of its first stop: the status read comes after both sides, so a budget or Native limit
+     stop in the same try wins. A search with no indexer of the set left has no try.
   5. Reads each indexer's kinds and whether its TV search takes a TVDB id
      (`Cinder.Indexers.ParityRun.IndexerSet.caps/3`), runs its link check
      (`Cinder.Indexers.ParityRun.LinkCheck`), then reads Prowlarr's history over the run and
@@ -521,7 +526,9 @@ defmodule Cinder.Indexers.ParityRun do
     }
 
   # Prowlarr's status after a search: each mapped indexer of the set newly held in a backoff
-  # whose failure came after the search started is stopped.
+  # (`new_backoff?/3`) is stopped with `:prowlarr_failure`. Prowlarr's status gives no cause, so
+  # the reason claims neither a limit nor a server error (#1979). An indexer stopped earlier in the
+  # run, a budget or Native limit stop in this try included, keeps that stop's reason.
   defp after_status(started_at, ctx) do
     case ProwlarrReads.status(ctx.connection) do
       {:ok, statuses} ->
@@ -532,7 +539,7 @@ defmodule Cinder.Indexers.ParityRun do
               not Map.has_key?(ctx.stopped, cid),
               new_backoff?(status, started_at, ctx.before),
               uniq: true,
-              do: %{indexer_id: cid, reason: :rate_limited}
+              do: %{indexer_id: cid, reason: :prowlarr_failure}
 
         {stops, %{stop(ctx, stops) | statuses: ctx.statuses ++ statuses}}
 
@@ -543,8 +550,8 @@ defmodule Cinder.Indexers.ParityRun do
 
   # Prowlarr lists only the indexers its backoff holds (`GetBlockedProviders` keeps a status whose
   # `DisabledTill` is ahead, at `b0b5774`). A backoff is new when a failure no earlier than the
-  # search's start second set it (Prowlarr writes whole seconds), or, with no failure date, when
-  # the snapshot before the run did not hold it.
+  # second the try's first side started set it (Prowlarr writes whole seconds), or, with no
+  # failure date, when the snapshot before the run held no identical entry.
   defp new_backoff?(status, started_at, before) do
     case status.most_recent_failure do
       %DateTime{} = failure ->
