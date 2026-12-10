@@ -44,7 +44,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
     `Cinder.Acquisition.Indexer.Cardigann.JsonPath.decode/1`, the path selected, and its
     children's texts (`Cinder.Acquisition.Indexer.Cardigann.JsonText.items/1`) joined with the
     separator. Text that is not a JSON object, a path `JsonPath.parse/1` refuses, and a path that
-    selects nothing are `{:error, {:filter_failed, "jsonjoinarray"}}`, where Prowlarr throws.
+    selects nothing are `{:error, {:filter_failed, "jsonjoinarray"}}`, where Prowlarr throws. A
+    grab runs a chain that holds it through
+    `Cinder.Acquisition.Indexer.Cardigann.CappedFilters.apply/5`, under a heap cap (#1878).
 
   `hexdump` and `strdump` give their input unchanged, bytes that are not UTF-8 included.
   Prowlarr logs it at debug level; Cinder logs nothing, since the input can hold a passkey.

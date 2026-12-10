@@ -115,6 +115,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
     counted from the worker's start. When that deadline ends the worker, or it fails otherwise,
     the check reads the page by its bytes, as it does when no time is left and it starts no
     worker. Its answers stay the check's: none is `:deadline` or `:parser_failed`.
+  - A filter chain that holds a `jsonjoinarray` step, in `infohash`, `download.selectors` or the
+    login's selector inputs, runs in a process of its own under the search processes' heap cap
+    (`Cinder.Acquisition.Indexer.Cardigann.CappedFilters`, #1878), so the grab's caller never
+    holds the decoded JSON. A chain the cap kills reads as a filter that hit the chain's output
+    cap: `{:cardigann_grab, :filter_output_cap}` in `infohash` and as a selector's limit in step
+    5, and `{:cardigann_grab, :login_failed}` in the login.
   - A worker plan whose rendered selectors hold a secret setting's value that the page does not
     hold already (`Fetch.worker_secret?/3`) reaches no worker: the grab is
     `{:cardigann_grab, :definition_error}`, as no secret goes into the worker's input
@@ -211,9 +217,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   alias Cinder.Acquisition.Indexer.Cardigann
 
   alias Cinder.Acquisition.Indexer.Cardigann.{
+    CappedFilters,
     Charset,
     Fetch,
-    Filters,
     FlareSolverr,
     Headers,
     Jar,
@@ -360,6 +366,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
         context: context(state.deadline_at, state.opts),
         hold: &{:ran, &1.()},
         record?: true,
+        capped_filters?: true,
         request: Map.take(state.request, [:resolver, :req_options])
       }
 
@@ -670,7 +677,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   end
 
   defp filtered_hash(value, filters, state) do
-    case Filters.apply(String.trim(value), filters, state.variables, state.request.now,
+    case CappedFilters.apply(String.trim(value), filters, state.variables, state.request.now,
            encoding: state.charset
          ) do
       {:ok, filtered} -> {:ok, String.trim(filtered)}
@@ -924,7 +931,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Grab do
   defp next_or_answer(answer, _copy, _rest, _fallback, _limit), do: answer
 
   defp selector_link(value, filters, variables, page_uri, state) when is_binary(value) do
-    case Filters.apply(String.trim(value), filters, variables, state.request.now,
+    case CappedFilters.apply(String.trim(value), filters, variables, state.request.now,
            encoding: state.charset
          ) do
       {:ok, filtered} -> link_of(String.trim(filtered), page_uri)

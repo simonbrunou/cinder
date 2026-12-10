@@ -71,6 +71,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Login do
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.{
+    CappedFilters,
     Charset,
     Fetch,
     Filters,
@@ -136,10 +137,13 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Login do
   function the first step calls inside its hold before any request: `{:use, session}` ends the
   login with `{:fresh, session}` and no request, as when another search logged in while this
   one waited; `:none` goes on; and optionally `request`, keys that replace the copy's request
-  map's (a grab's resolver and plug). Answers `t:answer/0`, `{:fresh, session}`, `{:not_run,
-  outcome}` when a hold did not run its step, `{:unsent, class}` when the login fails before
-  its first hold (a blank password, as the moduledoc says, or a base URL or a header that does
-  not render), or what the hold made of the last step's answer.
+  map's (a grab's resolver and plug), and `capped_filters?`, true for a grab's login, whose
+  selector input filters then run through
+  `Cinder.Acquisition.Indexer.Cardigann.CappedFilters.apply/5` (#1878). Answers
+  `t:answer/0`, `{:fresh, session}`, `{:not_run, outcome}` when a hold did not run its step,
+  `{:unsent, class}` when the login fails before its first hold (a blank password, as the
+  moduledoc says, or a base URL or a header that does not render), or what the hold made of the
+  last step's answer.
   """
   @spec run(map(), map()) ::
           answer() | {:fresh, term()} | {:not_run, term()} | {:unsent, term()} | term()
@@ -226,7 +230,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Login do
          headers: headers,
          jar: start_jar(copy),
          now: now,
-         deadline_at: opts.context.deadline_at
+         deadline_at: opts.context.deadline_at,
+         capped_filters?: Map.get(opts, :capped_filters?, false)
        }}
     else
       {:error, reason} -> {:error, reason}
@@ -627,7 +632,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Login do
   end
 
   defp selector_value(entry, value, state) do
-    case Filters.apply(String.trim(value), entry.block.filters || [], state.variables, state.now,
+    apply_filters = if state.capped_filters?, do: &CappedFilters.apply/5, else: &Filters.apply/5
+
+    case apply_filters.(String.trim(value), entry.block.filters || [], state.variables, state.now,
            encoding: charset(state)
          ) do
       {:ok, filtered} -> {:ok, String.trim(filtered)}

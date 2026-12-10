@@ -174,6 +174,44 @@ defmodule Cinder.Acquisition.Indexer.CardigannGrabTest do
       assert grab(both) == {:magnet, @magnet}
     end
 
+    # #1878: `jsonjoinarray` decodes its value into terms. About 2 MB of `{}` behind a small
+    # array needs a heap cap between 25 and 32 million words to decode, past
+    # `Native.max_heap_size/0`'s 16,777,216, and the decode runs in a capped process of its own
+    # (`Cardigann.CappedFilters`), whatever cap the caller has.
+    test "a jsonjoinarray value past the heap cap is the output cap tag, and the caller lives" do
+      json = %{
+        "selector" => "span.json",
+        "filters" => [%{"name" => "jsonjoinarray", "args" => ["a", ","]}]
+      }
+
+      indexer = t9!(&selectors(&1, [json]))
+      magnet = String.replace(@magnet, "&", "&amp;")
+      filler = Enum.map_join(1..666_666, ",", fn _ -> "{}" end)
+
+      page = fn rest ->
+        torrent9_details(extra: ~s(<span class="json">{"a":["#{magnet}"]#{rest}}</span>))
+      end
+
+      route(%{"t9.test" => fn _conn, _query -> page.(~s(,"b":[#{filler}])) end})
+
+      # The cap's kill logs its heap sizes and stacktrace, no value.
+      capture_log(fn ->
+        assert grab(indexer) == {:error, {:cardigann_grab, :filter_output_cap}}
+
+        capped =
+          Task.async(fn ->
+            Process.flag(:max_heap_size, Native.max_heap_size())
+            grab(indexer)
+          end)
+
+        assert Task.await(capped, 60_000) == {:error, {:cardigann_grab, :filter_output_cap}}
+      end)
+
+      # The positive control: the same selector on a small value.
+      route(%{"t9.test" => fn _conn, _query -> page.("") end})
+      assert grab(indexer) == {:magnet, @magnet}
+    end
+
     test "a details page sent as gzip that does not inflate is the bad-page tag" do
       indexer = t9!()
 

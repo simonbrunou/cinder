@@ -324,6 +324,24 @@ defmodule Cinder.Acquisition.Indexer.CardigannDownloadKeysTest do
 
       assert grab(by_filter) == {:error, {:cardigann_grab, :filter_output_cap}}
     end
+
+    # #1878: about 2 MB of `{}` passes the heap cap a grab's `jsonjoinarray` chains run under
+    # (`Cardigann.CappedFilters`); `CardigannGrabTest` holds the selectors' case.
+    test "a title filter whose jsonjoinarray decode passes the heap cap is the output cap tag" do
+      title = %{
+        "selector" => "h1",
+        "filters" => [%{"name" => "jsonjoinarray", "args" => ["a", ","]}]
+      }
+
+      indexer = t9!(&download(&1, %{"infohash" => %{@infohash | "title" => title}}))
+      filler = Enum.map_join(1..666_000, ",", fn _ -> "{}" end)
+      page = hash_page(@hash, ~s({"a":["Dune"],"b":[#{filler}]}))
+      route(%{"t9.test" => fn _conn, _query -> page end})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert grab(indexer) == {:error, {:cardigann_grab, :filter_output_cap}}
+      end)
+    end
   end
 
   describe "download.method and usebeforeresponse on a selector" do

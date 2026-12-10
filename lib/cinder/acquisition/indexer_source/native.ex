@@ -346,8 +346,10 @@ defmodule Cinder.Acquisition.IndexerSource.Native do
   end
 
   @doc """
-  The `max_heap_size` flag each search process runs under, and each Test's task in
-  `Cinder.Acquisition.IndexerSource.Native.TestRunner`: a heap past it kills the process.
+  The `max_heap_size` flag each search process runs under, each Test's task in
+  `Cinder.Acquisition.IndexerSource.Native.TestRunner`, the captcha load, and each `jsonjoinarray`
+  filter chain of a grab (`Cinder.Acquisition.Indexer.Cardigann.CappedFilters`): a heap past it
+  kills the process.
   """
   @spec max_heap_size() :: %{size: pos_integer(), kill: true, error_logger: true}
   def max_heap_size, do: %{size: @max_heap_words, kill: true, error_logger: true}

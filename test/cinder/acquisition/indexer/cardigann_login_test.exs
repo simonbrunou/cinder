@@ -867,6 +867,53 @@ defmodule Cinder.Acquisition.Indexer.CardigannLoginTest do
       assert IndexerCookies.store_login(indexer, jar, @now) == :written
     end
 
+    # #1878: a grab's login runs a `jsonjoinarray` selector input under the heap cap
+    # (`Cardigann.CappedFilters`), and about 2 MB of `{}` passes it. A search's login runs it in
+    # the search process, under that process's own cap.
+    test "a selector input whose jsonjoinarray decode passes the heap cap fails the grab's login" do
+      json = %{
+        "selector" => "span#key",
+        "filters" => [%{"name" => "jsonjoinarray", "args" => ["a", ","]}]
+      }
+
+      indexer =
+        t9_login!(%{
+          "method" => "form",
+          "path" => "login.php",
+          "inputs" =>
+            obj([{"user_x", "{{ .Config.username }}"}, {"pass_x", "{{ .Config.password }}"}]),
+          "selectorinputs" => obj([{"csrf", json}])
+        })
+
+      filler = Enum.map_join(1..660_000, ",", fn _ -> "{}" end)
+
+      landing = """
+      <!doctype html><html><body>
+      <form action="/takelogin.php" method="post">
+        <input name="user_x" type="text" value=""><input type="password" name="pass_x">
+      </form>
+      <span id="key">{"a":["t0k"],"b":[#{filler}]}</span>
+      </body></html>
+      """
+
+      route(%{
+        "t9.test" => fn conn, _query ->
+          case conn.request_path do
+            "/login.php" -> landing
+            "/takelogin.php" -> with_cookie(conn, "sid=s3ss10n")
+            "/torrent/1" -> torrent9_details(link: @magnet)
+          end
+        end
+      })
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert grab(indexer) == {:error, {:cardigann_grab, :login_failed}}
+      end)
+
+      assert [{"GET", "/login.php", "", ""}] = sent()
+      assert status(indexer).last_partial == :filter_output_cap
+    end
+
     test "a refused login is :indexer_auth_failed, and the next grab sends nothing" do
       indexer = t9_login!(post_login())
       t9_site(fn conn -> Plug.Conn.send_resp(conn, 401, "no") end)

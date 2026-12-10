@@ -41,8 +41,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Session do
 
   @typedoc """
   What a session's requests run under: the configured indexer, its running copy, the request
-  context, the hold each request runs in, whether answers are recorded, and keys a login's
-  requests take over the copy's (`request`, a grab's resolver and plug).
+  context, the hold each request runs in, whether answers are recorded, keys a login's
+  requests take over the copy's (`request`, a grab's resolver and plug), and whether a login's
+  selector filters run in a capped process (`capped_filters?`, a grab's, #1878; false when
+  missing).
   """
   @type run :: %{
           required(:indexer) => Cinder.Indexers.ConfiguredIndexer.t(),
@@ -50,7 +52,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Session do
           required(:context) => map(),
           required(:hold) => ((-> term()) -> {:ran, term()} | {:not_run, term()}),
           required(:record?) => boolean(),
-          optional(:request) => map()
+          optional(:request) => map(),
+          optional(:capped_filters?) => boolean()
         }
 
   @doc """
@@ -116,7 +119,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Session do
       context: run.context,
       hold: login_hold(run),
       fresh: fn -> fresh(run, seen_at) end,
-      request: Map.get(run, :request, %{})
+      request: Map.get(run, :request, %{}),
+      capped_filters?: Map.get(run, :capped_filters?, false)
     }
 
     login_answer(run, Login.run(run.copy, with_captcha(opts, run)))

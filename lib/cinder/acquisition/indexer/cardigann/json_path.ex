@@ -26,6 +26,26 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.JsonPath do
   included. `chain/1` refuses, as `:error`, a selector whose path does not parse, any other
   pseudo-class, a key that does not parse, and text the pattern does not cover, where Prowlarr
   ignores the rest of the selector.
+
+  ## Memory (#1878)
+
+  `decode/1` builds the whole value as terms, which take far more memory than the text. No
+  decode into terms stays within 4 times the body's size: each item of `[0,0,...]` costs a
+  two-word list cell for two bytes, so that body decodes to a term 8 times its size. Cinder
+  bounds the decode with a heap cap instead. A search, the per-indexer Test and the captcha load
+  run under `Cinder.Acquisition.IndexerSource.Native.max_heap_size/0`, and a grab runs each
+  `jsonjoinarray` chain under it through `Cinder.Acquisition.Indexer.Cardigann.CappedFilters`.
+
+  Measured on bodies of about 2 MiB, `Fetch.max_bytes/0`: `[0,0,...]` decodes to a term of
+  16.0 MiB. Each body was decoded alone in a process of its own, twice, its heap and binaries
+  sampled every 2 ms from a second process:
+
+  | Body | Peak | Peak against the body |
+  | --- | --- | --- |
+  | `[0,0,...]` | 62.1 MiB | 31 times |
+  | `[{},{},...]` | 81.2 MiB | 41 times |
+  | `[{"k":0},...]` | 75.6 MiB | 38 times |
+  | `{"data":[...]}`, rows of 12 keys: ids, a name, an info hash, a size, a date, a link | 15.1 to 15.8 MiB | 7.5 to 7.9 times |
   """
 
   alias Cinder.Acquisition.Indexer.Cardigann.JsonText
