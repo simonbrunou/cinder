@@ -29,6 +29,28 @@ defmodule Cinder.CodeHealth.ServiceBaseUrlFragmentTest do
   # belong to `put`, `put_new` or `get`; any other call, such as `Keyword.update/4`, fails whole,
   # so a new way to set a base URL needs a rule here first.
   #
+  # The head of an unqualified `def`, `defp`, `defmacro` or `defmacrop` is a pattern, which sends
+  # no URL. In it the walk skips variables and literals, goes through the tuples, lists, maps,
+  # structs and `=`, `|`, `^`, `<>`, `<<>>` and `::` forms that hold them, and walks every other
+  # node of a head whole, such as a `\\` default (`def f(o \\ [base_url: url])`), an `unquote`,
+  # a macro call in a pattern or a call whose callee is an expression. A head whose name is
+  # computed, such as `def unquote(name)(x)`, has its name walked whole and its arguments read as
+  # a pattern. A qualified `Kernel.def`, and a `def` piped a `do:` list, are walked whole.
+  #
+  # In a `when` guard the walk skips a call to a `Kernel` function or macro by its name and
+  # arity, such as `:base_url in keys` or `is_binary(u)`, and goes on into its arguments, through
+  # a nested `when` and the tuple, map, struct, `<<>>` and `::` forms that hold them. It walks
+  # every other guard call whole: a local macro or a `defguard` one, which runs at compile time,
+  # a `|>`, whose right side takes one more argument than it shows, a `dbg` with arguments, which
+  # runs the `:dbg_callback` an app can configure, an `unquote` and a call whose callee is an
+  # expression. In a file with a `use`, an `import` or a `require`, each of which lets a macro of
+  # another module run there and import a macro in place of a `Kernel` name, as
+  # `use Phoenix.Component` does for `def`, it reads no guard call as a `Kernel` one. It still
+  # reads the head of such a replaced `def` as a pattern, though that macro gets the head as code:
+  # the walk cannot see what a macro of another module does with it. Nor does it see an `import`
+  # that the file builds as data and evaluates, such as `{:import, [], [Bar]}` passed to
+  # `Code.eval_quoted/3` with the `def` it guards: it reads that guard's `Kernel` calls as such.
+  #
   # Forms the walk does not follow include, and passes unchecked: a URL joined onto a path before
   # it reaches a sink, through a variable or a function's argument (LibreTranslate's
   # `translate_all/3` gets its `url` so); a URL that `URI.merge/2`, `URI.append_path/2` or
@@ -47,6 +69,20 @@ defmodule Cinder.CodeHealth.ServiceBaseUrlFragmentTest do
   # the column: `field :base_url, ...`, piped `validate_change(:base_url, f)` and
   # `validate_change(changeset, :base_url, f)`.
   @column_calls %{field: [0], validate_change: [0, 1]}
+  @def_kinds [:def, :defp, :defmacro, :defmacrop]
+  # The forms a function head's pattern builds a value with: a tuple, a map, a struct, a match, a
+  # list tail, a pin, a string prefix, a binary, a binary segment and a module alias.
+  @pattern_forms [:{}, :%{}, :%, :=, :|, :^, :<>, :<<>>, :"::", :__aliases__]
+  # The forms a guard goes through that are not `Kernel` calls: a nested `when`, a tuple, a map, a
+  # struct, a binary and a binary segment.
+  @guard_forms [:when, :{}, :%{}, :%, :<<>>, :"::"]
+  # Each `{name, arity}` of a `Kernel` function or macro but `|>`, whose right side takes one more
+  # argument than it shows, and `dbg/1` and `dbg/2`, which run the `:dbg_callback` an app can
+  # configure.
+  @kernel_calls MapSet.difference(
+                  MapSet.new(Kernel.__info__(:functions) ++ Kernel.__info__(:macros)),
+                  MapSet.new([{:|>, 2}, {:dbg, 1}, {:dbg, 2}])
+                )
 
   test "every service base URL in lib/ reaches a request through HTTPPolicy.without_fragment/1" do
     scans =
@@ -190,6 +226,90 @@ defmodule Cinder.CodeHealth.ServiceBaseUrlFragmentTest do
            }
   end
 
+  # A function head is a pattern, which a call's value is matched against, so no sink sits in
+  # it. Each other node in the head, such as a `\\` default, an `unquote`, a macro call in a
+  # pattern or a computed function name, can run code, and the walk checks it once, a default
+  # nested in another default included.
+  test "the walk skips a function head's patterns and guard and checks each value in it" do
+    source = ~S'''
+    defmodule M do
+      defp a({:base_url, :base_url_scheme}, _e), do: :ok
+      def b(:base_url, value), do: value
+      defp c(%{base_url: url}) when :base_url != url, do: url
+      defmacro d(base_url: u), do: u
+      def e(o \\ [base_url: Application.get_env(:cinder, :url)]), do: o
+      def f(o \\ [base_url: "http://x"]), do: o
+      defmacrop g(:base_url, u \\ Keyword.put([], :base_url, x)), do: u
+      def h(a \\ [base_url: u1], b \\ [base_url: u2])
+      def i(unquote([base_url: u3])), do: :ok
+      def j(o \\ quote(do: def(k(p \\ [base_url: u4]), do: p))), do: o
+      Kernel.def(l(:base_url, v), do: v)
+      def m(unquote_splicing([[base_url: u5]])), do: :ok
+      f(c) |> def(do: [base_url: c])
+      def o(x) when Kernel.unquote(elem({:is_binary, [base_url: u6]}, 0))(x), do: x
+      def p(Kernel.unquote(elem({:<>, [base_url: u7]}, 0))("http", rest)), do: rest
+      def q(my_macro(base_url: u8)), do: :ok
+      def unquote(Keyword.put([], :base_url, z))(v), do: v
+      def r(x) when unquote(unquote([base_url: u9])), do: x
+      def unquote({:s, [base_url: u10], []}), do: :ok
+    end
+    '''
+
+    assert scan(source) == %{
+             sinks: 16,
+             failures: [
+               {6, "base_url: Application.get_env(:cinder, :url)"},
+               {8, "base_url: x"},
+               {9, "base_url: u1"},
+               {9, "base_url: u2"},
+               {10, "base_url: u3"},
+               {11, "base_url: u4"},
+               {12, "l(:base_url, v)"},
+               {13, "base_url: u5"},
+               {14, "base_url: c"},
+               {15, "base_url: u6"},
+               {16, "base_url: u7"},
+               {17, "base_url: u8"},
+               {18, "base_url: z"},
+               {19, "base_url: u9"},
+               {20, "base_url: u10"}
+             ]
+           }
+
+    # Each guard sits on line 2 of its own module. A guard call outside `Kernel`, a `|>`, a `dbg`
+    # and every guard call of a file with a `use`, an `import` or a `require` are walked whole;
+    # any other `Kernel` call and the literal forms it compares are skipped.
+    for {clause, failures} <- [
+          {"def h(u) when my_guard(base_url: u), do: u", [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(u) when my_guard(base_url: u), do: u", [{2, "base_url: u"}]},
+          {"def h(u) when to_string(u, base_url: v), do: u", [{2, "base_url: v"}]},
+          {"def h(u) when u |> is_struct(Foo, base_url: v), do: u", [{2, "base_url: v"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  use Foo", [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  import Foo", [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  require Foo", [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  Kernel.use Foo", [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  Foo |> use()", [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  Foo |> import()",
+           [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  Foo |> use", [{2, "base_url: u"}]},
+          {"def h(u) when is_binary(base_url: u), do: u\n  Foo |> Kernel.require()",
+           [{2, "base_url: u"}]},
+          {"def h(u) when dbg(base_url: u), do: u", [{2, "base_url: u"}]},
+          {"def h(u) when dbg(u, base_url: v), do: u", [{2, "base_url: v"}]},
+          {"def h(u) when is_binary(base_url: u), do: u", []},
+          {"def h(m) when m == %{base_url: :x}, do: m", []},
+          {"def h(m) when m == %URI{host: [base_url: :x]}, do: m", []},
+          {"defp c(%{base_url: url}) when :base_url != url, do: url", []},
+          {"def h(m) when is_map(m) when m == %{base_url: :x}, do: m", []},
+          {"def h(t) when t == {:a, :b, [base_url: :x]}, do: t", []},
+          {~S|def h(b) when b == <<:base_url, "a">>, do: b|, []},
+          {"def h(b) when b == <<:base_url::binary>>, do: b", []}
+        ] do
+      source = "defmodule M do\n  #{clause}\nend\n"
+      assert scan(source) == %{sinks: length(failures), failures: failures}, clause
+    end
+  end
+
   # Each form the header says the walk does not follow: `a` to `e` and `h` keep the fragment and
   # pass, and `f` and `g` cut it or may, and fail.
   test "the walk passes the forms it does not follow and fails an alias or module it cannot read" do
@@ -234,21 +354,28 @@ defmodule Cinder.CodeHealth.ServiceBaseUrlFragmentTest do
   # A string's contents and a comment are not code.
   defp scan(source) do
     {:ok, ast} = Code.string_to_quoted(source)
-    functions = functions(ast)
+    scope = %{functions: functions(ast), kernel_calls: kernel_calls(ast)}
 
-    {_ast, acc} = Macro.prewalk(ast, %{sinks: 0, failures: []}, &visit(&1, &2, functions))
+    {_ast, acc} = Macro.prewalk(ast, %{sinks: 0, failures: []}, &visit(&1, &2, scope))
     %{acc | failures: acc.failures |> Enum.reverse() |> Enum.uniq()}
   end
 
-  # A pair `{:base_url, value}`: a keyword entry, a map entry or a tuple literal.
-  defp visit({:base_url, value} = node, acc, functions),
-    do: {node, check(acc, value, "base_url: #{Macro.to_string(value)}", line(value), functions)}
+  # A function head is a pattern: the walk goes on into each node of it head_nodes/2 takes and
+  # the body.
+  defp visit({kind, meta, [head | rest]}, acc, scope) when kind in @def_kinds,
+    do: {{kind, meta, [head_nodes(head, scope.kernel_calls) | rest]}, acc}
 
-  defp visit({:url, value} = node, acc, functions) do
+  # A pair `{:base_url, value}`: a keyword entry, a map entry or a tuple literal.
+  defp visit({:base_url, value} = node, acc, scope) do
+    form = "base_url: #{Macro.to_string(value)}"
+    {node, check(acc, value, form, line(value), scope.functions)}
+  end
+
+  defp visit({:url, value} = node, acc, scope) do
     case leftmost(value) do
       {:ok, left} ->
         form = "url: #{Macro.to_string(value)}"
-        {node, check(acc, left, form, line(value), functions)}
+        {node, check(acc, left, form, line(value), scope.functions)}
 
       :error ->
         {node, acc}
@@ -259,7 +386,7 @@ defmodule Cinder.CodeHealth.ServiceBaseUrlFragmentTest do
   # such as a setting slot `{"url", :base_url, "URL"}`, and one of @column_calls names a column.
   # Before another argument, the call must be one of @value_calls, and that argument is the sink;
   # any other call fails whole.
-  defp visit({call, meta, args} = node, acc, functions) when is_list(args) do
+  defp visit({call, meta, args} = node, acc, scope) when is_list(args) do
     case Enum.find_index(args, &(&1 == :base_url)) do
       nil ->
         {node, acc}
@@ -277,14 +404,96 @@ defmodule Cinder.CodeHealth.ServiceBaseUrlFragmentTest do
 
         if call_name(call) in @value_calls do
           value = Enum.at(args, index + 1)
-          {node, check(acc, value, "base_url: #{Macro.to_string(value)}", line, functions)}
+          {node, check(acc, value, "base_url: #{Macro.to_string(value)}", line, scope.functions)}
         else
           {node, fail_whole(acc, node, meta)}
         end
     end
   end
 
-  defp visit(node, acc, _functions), do: {node, acc}
+  defp visit(node, acc, _scope), do: {node, acc}
+
+  # The nodes of a function head the walk goes on into: those of its guard, when it has one, and
+  # those of the rest.
+  defp head_nodes({:when, _, [call, guard]}, kernel_calls),
+    do: head_nodes(call, kernel_calls) ++ guard_values(guard, kernel_calls)
+
+  defp head_nodes(head, _kernel_calls), do: head_values(head)
+
+  # The nodes of an unguarded head the walk goes on into. It skips variables and literals and goes
+  # through each @pattern_forms node, list and pair. It takes every other node whole and does not
+  # descend into it, so the main walk counts a default nested in one once. A head the code builds,
+  # such as `def unquote({:name, [], []})`, is taken whole.
+  defp head_values({:unquote, _, [_]} = head), do: [head]
+
+  defp head_values({name, _, args}) when is_atom(name) and is_list(args),
+    do: Enum.flat_map(args, &pattern_values/1)
+
+  defp head_values({name, _, context}) when is_atom(name) and is_atom(context), do: []
+
+  # A name the head computes, such as `def unquote(name)(x)`.
+  defp head_values({name, _, args}) when is_list(args),
+    do: [name | Enum.flat_map(args, &pattern_values/1)]
+
+  # Any other first argument, such as the `do:` list of a piped `x |> def(do: body)`.
+  defp head_values(head), do: [head]
+
+  defp pattern_values({:\\, _, [pattern, default]}), do: pattern_values(pattern) ++ [default]
+
+  defp pattern_values({form, _, args}) when form in @pattern_forms and is_list(args),
+    do: Enum.flat_map(args, &pattern_values/1)
+
+  defp pattern_values({name, _, context}) when is_atom(name) and is_atom(context), do: []
+  defp pattern_values({left, right}), do: pattern_values(left) ++ pattern_values(right)
+  defp pattern_values(list) when is_list(list), do: Enum.flat_map(list, &pattern_values/1)
+
+  defp pattern_values(literal) when is_atom(literal) or is_number(literal) or is_binary(literal),
+    do: []
+
+  defp pattern_values(node), do: [node]
+
+  # The walk skips a guard's call to one of `kernel_calls`, which tests its arguments, such as
+  # `:base_url in keys`, and goes on into the arguments and through each @guard_forms node. It
+  # takes whole every other call: a local macro or a `defguard` one, a `|>`, an `unquote`, an
+  # `unquote_splicing` and a call whose callee is an expression, such as `Kernel.unquote(f)(x)`.
+  defp guard_values(guard, kernel_calls) do
+    {_guard, values} =
+      Macro.prewalk(guard, [], fn
+        {form, _, args} = node, values when form in @guard_forms and is_list(args) ->
+          {node, values}
+
+        {name, _, args} = node, values when is_atom(name) and is_list(args) ->
+          if MapSet.member?(kernel_calls, {name, length(args)}),
+            do: {node, values},
+            else: {nil, [node | values]}
+
+        {_callee, _, args} = node, values when is_list(args) ->
+          {nil, [node | values]}
+
+        node, values ->
+          {node, values}
+      end)
+
+    Enum.reverse(values)
+  end
+
+  # The `Kernel` calls a guard of the source makes: none when the source holds a `use`, an
+  # `import` or a `require`, written plain, qualified such as `Kernel.use Foo` or piped such as
+  # `Foo |> use()` or `Foo |> use`, since each lets a macro of another module run in the source,
+  # and that macro can import a macro in place of a `Kernel` name. Any node of one of those names
+  # counts, a variable included.
+  defp kernel_calls(ast) do
+    {_ast, imports?} =
+      Macro.prewalk(ast, false, fn
+        {call, _, _} = node, imports? ->
+          {node, imports? or call_name(call) in [:use, :import, :require]}
+
+        node, imports? ->
+          {node, imports?}
+      end)
+
+    if imports?, do: MapSet.new(), else: @kernel_calls
+  end
 
   defp fail_whole(acc, node, meta) do
     failure = {Keyword.get(meta, :line), Macro.to_string(node)}
