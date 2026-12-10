@@ -638,6 +638,12 @@ defmodule Cinder.Settings do
     end
   end
 
+  @doc """
+  The keys of form `params` that `save_form/1` would reject, in `/settings` render order, without
+  saving anything: `[]` when it would save them all.
+  """
+  def invalid_form_keys(params), do: invalid_values(params)
+
   # Only a validated definition can reject a value, so every rejected key has the group, label and
   # message `describe/1` promises.
   defp invalid_values(params) do

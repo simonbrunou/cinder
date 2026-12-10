@@ -82,12 +82,24 @@ defmodule CinderWeb.SettingsIndexerSourceTest do
       # The source lines read the saved source, not the select's unsaved value.
       assert has_element?(lv, "#indexer_source-help", @searches_line)
 
-      # The rule compares with the stored source again, not with the form the refusal kept.
-      submit(lv, %{"indexer_source" => "native", "tmdb_token" => "new-token"})
+      # The rule compares with the stored source again, not with the form the refusal kept. The
+      # refusal also marks the submit's other rejected values (#1822).
+      submit(lv, %{
+        "indexer_source" => "native",
+        "tmdb_token" => "new-token",
+        "movies_min_size" => "-5"
+      })
 
       assert source_error?(lv)
+      assert has_element?(lv, "#movies_min_size-error")
+      assert has_element?(lv, ~s(#movies_min_size[aria-invalid="true"]))
+      assert has_element?(lv, ~s(#settings-group-releases[data-force-open="true"]))
+      assert flash_error?(lv, @refusal <> " Not saved. Check: Movies: Min size (GB).")
+      assert_push_event(lv, "focus-invalid", %{id: "indexer_source"})
+      refute has_element?(lv, "#flash-info")
       assert Settings.get("indexer_source") == "prowlarr"
       assert Settings.get("tmdb_token") == nil
+      assert Settings.get("movies_min_size") == nil
     end
   end
 

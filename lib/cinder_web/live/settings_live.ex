@@ -18,6 +18,8 @@ defmodule CinderWeb.SettingsLive do
   The Indexers group starts with the "Indexer source" select, a field of the form. Each save
   first asks `Cinder.Indexers.check_source_switch/2`: a switch to Built-in while no enabled
   indexer passes the gate is refused whole, with the refusal under the select and in the flash.
+  The same render marks each other value of the submit that `Cinder.Settings.save_form/1` would
+  reject, and the flash names those fields after the refusal.
   A saved submit makes the indexers table read its rows again, since Delete's warning names the
   saved source.
   """
@@ -128,7 +130,8 @@ defmodule CinderWeb.SettingsLive do
   defp open_group(_params), do: nil
 
   # The source switch rule runs first and compares with the stored source, never with the form
-  # assign, which keeps a refused value. A refusal saves nothing, as a rejected value does. Each
+  # assign, which keeps a refused value. A refusal saves nothing, as a rejected value does, and
+  # marks the submit's other rejected values in the same render as the refusal. Each
   # outcome replaces the last save's banner, since `Phoenix.LiveView.put_flash/3` of one kind
   # keeps the other.
   defp save_settings(params, socket) do
@@ -152,15 +155,16 @@ defmodule CinderWeb.SettingsLive do
     else
       {:error, :no_working_indexer} ->
         message = source_refusal()
+        invalid_keys = Settings.invalid_form_keys(params)
 
         {:noreply,
          socket
          |> assign(
-           form: Settings.form_state(params, ["indexer_source"]),
+           form: Settings.form_state(params, ["indexer_source" | invalid_keys]),
            indexer_source: indexer_source_state(message)
          )
          |> push_event("focus-invalid", %{id: "indexer_source"})
-         |> put_flash(:error, message)}
+         |> put_flash(:error, refusal_flash(message, invalid_keys))}
 
       {:error, invalid_keys} ->
         {:noreply,
@@ -173,6 +177,11 @@ defmodule CinderWeb.SettingsLive do
          |> put_flash(:error, invalid_band_message(invalid_keys))}
     end
   end
+
+  defp refusal_flash(message, []), do: message
+
+  defp refusal_flash(message, invalid_keys),
+    do: message <> " " <> invalid_band_message(invalid_keys)
 
   defp source_refusal,
     do:
