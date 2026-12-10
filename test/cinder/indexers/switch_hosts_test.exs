@@ -11,7 +11,7 @@ defmodule Cinder.Indexers.SwitchHostsTest do
 
   alias Cinder.Acquisition.Indexer.Cardigann
   alias Cinder.Indexers
-  alias Cinder.Indexers.{ConfiguredIndexer, Definitions, Secrets}
+  alias Cinder.Indexers.{CardigannSettings, ConfiguredIndexer, Definitions, Secrets}
 
   @url "https://{{ .Config.k }}.x.invalid/"
 
@@ -97,10 +97,13 @@ defmodule Cinder.Indexers.SwitchHostsTest do
 
   # Reads the host list, then runs the save on the same input, and checks the list against what
   # the adapter sends after the save that it did not send before: the same set of hosts, each
-  # shown as its template when a secret fills it.
+  # shown as its template when a secret fills it. A secret value equal to the running or the new
+  # copy's default for its key is public text, so a host it fills may show (#1792).
   defp check_switch!(row, newer, input, secret_input) do
     row = Repo.get!(ConfiguredIndexer, row.id)
     {:in_mirror, %{definition: definition}} = Definitions.import_copy("newer.yml")
+    {:ok, running} = Definitions.running_definition(row.id)
+    public = &[CardigannSettings.default(running, &1), CardigannSettings.default(definition, &1)]
 
     attrs = %{
       definition: "newer.yml",
@@ -126,7 +129,7 @@ defmodule Cinder.Indexers.SwitchHostsTest do
         assert MapSet.new(listed, &elem(&1, 0)) == expected
 
         {:ok, secrets} = Secrets.open(Repo.get!(ConfiguredIndexer, row.id))
-        filled = for {_key, value} <- secrets, value != "", do: value
+        filled = for {key, value} <- secrets, value not in ["" | public.(key)], do: value
 
         for {host, form} <- listed do
           refute form != host and not match?({:unknown, "https://{{ .Config." <> _}, form) and
@@ -167,8 +170,9 @@ defmodule Cinder.Indexers.SwitchHostsTest do
 
       replace!(newer)
 
+      # `new` is the new copy's public default, so its host shows (#1792).
       assert {:ok, listed, _before} = check_switch!(row, newer, %{}, %{})
-      assert {"new.x.invalid", {:unknown, "https://{{ .Config.mirror }}.x.invalid"}} in listed
+      assert {"new.x.invalid", "new.x.invalid"} in listed
     end
   end
 

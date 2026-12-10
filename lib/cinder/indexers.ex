@@ -74,7 +74,7 @@ defmodule Cinder.Indexers do
   alias Cinder.Acquisition.IndexerSource.Native.IndexerState
   alias Cinder.Audit
   alias Cinder.Indexers.{CardigannSettings, ConfiguredIndexer, Definitions, Secrets}
-  alias Cinder.Indexers.Definitions.CredentialHosts
+  alias Cinder.Indexers.Definitions.{CredentialHosts, Hold}
   alias Cinder.Repo
   alias Cinder.Settings
   alias Cinder.Settings.Registry
@@ -544,7 +544,10 @@ defmodule Cinder.Indexers do
 
   - The new side is each pair `CredentialHosts.shown/3` gives for the values the save writes
     (`switch_build/4`, the save's own builder): the new copy, the base URL its changeset holds,
-    and its plain settings and secret values, each secret key standing as its template.
+    and its plain settings and secret values. Each secret value that is not empty and differs
+    from the new copy's default and, when the running copy parses, from its default too
+    (`Hold.secret_keys/2`) stands as its template in `shown`, as in Accept's confirm
+    (`Cinder.Indexers.Definitions.held_hosts/1`).
   - The old side is the set of hosts the indexer's search and grab send a credential to today,
     read through the adapter as a grab reads the row (`fetch_with_secrets/1`, so a disabled row
     counts, and `Cinder.Acquisition.Indexer.Cardigann.copy/1`). It is empty when the row sends
@@ -583,9 +586,11 @@ defmodule Cinder.Indexers do
     }
 
     old = sent_today(row.id)
+    new = built.pinned.definition
+    copies = [new | for({:ok, running} <- [Definitions.running_definition(row.id)], do: running)]
 
-    built.pinned.definition
-    |> CredentialHosts.shown(stored, Map.keys(built.values))
+    new
+    |> CredentialHosts.shown(stored, Hold.secret_keys(copies, built.values))
     |> Enum.reject(fn {host, _shown} -> MapSet.member?(old, host) end)
     |> Enum.uniq()
     |> Enum.sort()

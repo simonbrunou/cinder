@@ -1144,10 +1144,13 @@ defmodule Cinder.Indexers.Definitions do
   The credential hosts the held copy of the configured indexer `id` names that its running copy
   does not, sorted (`CredentialHosts.hosts/2`), for Accept's confirm. Every host of the held
   copy when the running copy no longer parses, or when the held copy declares a stored secret
-  again (`Hold.declares_again?/3`), since the running copy sent that secret nowhere. The hosts
-  are read with each stored secret standing as its own template, since the confirm renders them:
-  a host a secret fills is `{:unknown, raw}`. Refuses `:not_found` and `:undecryptable` as
-  `accept/3` does, `:stale` with no held copy, and `:fails` for a held copy that does not parse.
+  again (`Hold.declares_again?/3`), since the running copy sent that secret nowhere. The
+  difference reads the filled hosts. Then, since the confirm renders them, a listed host that a
+  stored secret fills reads as `{:unknown, raw}`, and one read from inside such a secret as
+  `{:unknown, "{{ .Config.<key> }}"}`, each listed once. Such a secret is one that is not empty
+  and differs from the held copy's default and, when the running copy parses, from its default
+  too (`Hold.secret_keys/2`). Refuses `:not_found` and `:undecryptable` as `accept/3` does,
+  `:stale` with no held copy, and `:fails` for a held copy that does not parse.
   """
   @spec held_hosts(pos_integer()) ::
           {:ok, [CredentialHosts.host()]}
@@ -1172,11 +1175,15 @@ defmodule Cinder.Indexers.Definitions do
     end
   end
 
+  # The set difference reads the filled hosts, as the hold does. Only then does each host that a
+  # secret of `Hold.secret_keys/2` filled, or read from inside such a secret, take its template
+  # form (`CredentialHosts.shown/3`), since the confirm renders the list.
   defp added_hosts(row, settings, pin, held) do
     with {:ok, held_definition} <- loaded(held) do
-      stored = %{stored_url: row.base_url, settings: shown_values(settings)}
+      stored = %{stored_url: row.base_url, settings: Map.merge(settings.plain, settings.secrets)}
 
       running = Loader.load(Repo.get!(Copy, pin.running_copy_id).bytes)
+      copies = [held_definition | for({:ok, definition} <- [running], do: definition)]
 
       running_hosts =
         if match?({:ok, _}, running) and
@@ -1185,25 +1192,13 @@ defmodule Cinder.Indexers.Definitions do
            else: MapSet.new()
 
       held_definition
-      |> CredentialHosts.hosts(stored)
-      |> MapSet.difference(running_hosts)
+      |> CredentialHosts.shown(stored, Hold.secret_keys(copies, settings.secrets))
+      |> Enum.reject(fn {host, _shown} -> MapSet.member?(running_hosts, host) end)
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.uniq()
       |> Enum.sort()
       |> then(&{:ok, &1})
     end
-  end
-
-  # The stored values the confirms' hosts are read under. The pages render those hosts, so each
-  # stored secret stands as its own template: a host it fills reads as `{:unknown, raw}`, and a
-  # secret that holds a URL as `{:unknown, "{{ .Config.<key> }}"}` (`CredentialHosts.hosts/2`).
-  # Hold's rules still read the real values.
-  defp shown_values(settings) do
-    masked =
-      Map.new(settings.secrets, fn {key, value} ->
-        template = "{{ .Config.#{key} }}"
-        {key, if(is_binary(value) and value =~ "://", do: "https://" <> template, else: template)}
-      end)
-
-    Map.merge(settings.plain, masked)
   end
 
   defp held_any(%Pin{held_copy_id: nil}), do: {:error, :stale}

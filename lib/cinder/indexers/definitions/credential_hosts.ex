@@ -32,7 +32,8 @@ defmodule Cinder.Indexers.Definitions.CredentialHosts do
   (#1671) and its grab (#1672) check with `hosts/2`; the hold rules compare a candidate copy's set
   with the running copy's (`Cinder.Indexers.Definitions.Hold`). `shown/3` walks the same URLs and
   pairs each host with the form a page shows it in, for the Switch form's list
-  (`Cinder.Indexers.switch_hosts/4`), so `hosts/2` is the set of its first elements.
+  (`Cinder.Indexers.switch_hosts/4`) and Accept's confirm
+  (`Cinder.Indexers.Definitions.held_hosts/1`), so `hosts/2` is the set of its first elements.
   """
 
   @type host :: String.t() | {:unknown, String.t()}

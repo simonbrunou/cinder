@@ -6,7 +6,8 @@
   the value of, and the new copy's first address; otherwise it says the replacing definition
   can't be used. Above the fields, the form lists each host the save would send the indexer's
   credentials to that the indexer does not send them to today, read again as you change the
-  address, a setting or a secret, with a host that a secret fills shown as its template. An
+  address, a setting or a secret, with a host that a secret fills shown as its template, unless
+  that secret holds a definition's own default (#1792). An
   indexer that holds no credential it sends today lists every such host. Saving moves the
   indexer to the new definition and keeps each stored secret whose setting the new copy declares
   as text or password, unless you type a new value or tick its Clear box. A save whose host list

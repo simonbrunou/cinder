@@ -161,13 +161,30 @@ defmodule Cinder.Indexers.Definitions.Hold do
 
   def credentials?({:ok, definition}, settings), do: credential_keys(definition, settings) != []
 
+  @doc """
+  The keys of the stored `secrets` whose filled hosts Accept's confirm and the Switch form show
+  as templates (#1792): each key whose value is not nil or empty and differs from the default
+  of each of the `definitions` for it, declared or not, a missing default reading as empty
+  text. Unlike `credentials?/2`, it counts a key no copy declares, since a template can still
+  name it, and leaves out an empty value.
+  """
+  @spec secret_keys([map()], map()) :: [String.t()]
+  def secret_keys(definitions, secrets) do
+    for {key, value} <- secrets,
+        value not in [nil, ""],
+        Enum.all?(definitions, &differs?(&1, key, value)),
+        do: key
+  end
+
   # The stored secrets of declared settings that differ from the running copy's default.
   defp credential_keys(definition, %{secrets: secrets}) do
     for {key, value} <- secrets,
         setting(definition, key) != nil,
-        value != default(definition, key),
+        differs?(definition, key, value),
         do: key
   end
+
+  defp differs?(definition, key, value), do: value != default(definition, key)
 
   defp default(definition, key), do: CardigannSettings.default(definition, key)
 
