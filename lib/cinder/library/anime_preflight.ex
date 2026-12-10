@@ -35,6 +35,7 @@ defmodule Cinder.Library.AnimePreflight do
     inventory
     |> build_state({parser_context, snapshot["mappings"]})
     |> infer_lone_file(episodes, snapshot["reserved_episode_ids"])
+    |> ignore_film_extras(parser_context.titles, snapshot["reserved_episode_ids"])
     |> validate(authoritative_ids(episodes), snapshot["reserved_episode_ids"])
     |> result()
   end
@@ -126,6 +127,89 @@ defmodule Cinder.Library.AnimePreflight do
       end)
 
     %{state | files: updated_files}
+  end
+
+  # A batch such as `[YakuboEncodes] Cowboy Bebop - 01 ~ 26 + Movie` holds a film of the series
+  # beside its episodes (#2110). Once every episode the frozen snapshot reserved has a file, after
+  # lone-file inference, a file is ignored as a film extra when all of these hold:
+  #
+  #   * it is not already ignored, maps to no episode, parses no coordinate and carries neither
+  #     `invalid_coordinate` nor `blocked_coordinate`;
+  #   * its base name holds the snapshot's title or one of its aliases;
+  #   * a film word stands in its base name outside every title and alias it holds, or is the
+  #     whole name of one of the folders of its relative path, such as `Movie/`.
+  #
+  # Names are compared lowercased, after NFKC, with each run of spaces, dots, underscores and
+  # dashes read as one space. A title or film word counts only where no letter or digit touches
+  # it, so `劇場版カウボーイビバップ`, written with no space, holds neither. Titles are removed
+  # longest first, so an alias such as `Cowboy Bebop The Movie` takes its own `Movie` with it.
+  # A folder named like the batch, such as `Cowboy Bebop 01~26 + Movie/`, is no film folder.
+  # Every other file that is not ignored and maps to no episode still holds the grab.
+  @film_words ~w(movie film gekijouban 劇場版)
+  @film_word ~r/(?<![\p{L}\p{N}])(?:#{Enum.join(@film_words, "|")})(?![\p{L}\p{N}])/u
+
+  defp ignore_film_extras(state, titles, reserved_episode_ids) do
+    reserved = MapSet.new(reserved_episode_ids || [])
+
+    if MapSet.subset?(reserved, assigned_ids(state.files)) do
+      title_patterns = film_extra_title_patterns(titles)
+      %{state | files: Enum.map(state.files, &maybe_ignore_film_extra(&1, title_patterns))}
+    else
+      state
+    end
+  end
+
+  defp film_extra_title_patterns(titles) do
+    titles
+    |> Enum.map(&film_name_form/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.sort_by(&String.length/1, :desc)
+    |> Enum.map(&~r/(?<![\p{L}\p{N}])#{Regex.escape(&1)}(?![\p{L}\p{N}])/u)
+  end
+
+  defp maybe_ignore_film_extra(file, title_patterns) do
+    if film_extra?(file, title_patterns),
+      do: %{file | ignored: true, evidence: %{resolution: :film_extra}},
+      else: file
+  end
+
+  defp film_extra?(
+         %{ignored: false, episode_ids: [], parsed: %{coordinates: []} = parsed} = file,
+         title_patterns
+       ) do
+    Map.get(parsed, :invalid_coordinate) != true and
+      Map.get(parsed, :blocked_coordinate) != true and
+      film_name?(file.relative_path, title_patterns)
+  end
+
+  defp film_extra?(_file, _title_patterns), do: false
+
+  defp film_name?(relative_path, title_patterns) do
+    [base | folders] = relative_path |> AnimeParser.sanitize() |> Path.split() |> Enum.reverse()
+
+    case strip_titles(base |> Path.rootname() |> film_name_form(), title_patterns) do
+      {_rest, false} ->
+        false
+
+      {rest, true} ->
+        Regex.match?(@film_word, rest) or
+          Enum.any?(folders, &(film_name_form(&1) in @film_words))
+    end
+  end
+
+  defp strip_titles(name, title_patterns) do
+    Enum.reduce(title_patterns, {name, false}, fn pattern, {rest, found?} ->
+      if Regex.match?(pattern, rest),
+        do: {Regex.replace(pattern, rest, " "), true},
+        else: {rest, found?}
+    end)
+  end
+
+  defp film_name_form(name) do
+    name
+    |> TitleAlias.normalize()
+    |> String.replace(~r/[\s._\-–—]+/u, " ")
+    |> String.trim()
   end
 
   defp automatic_decision(entry, {context, mappings}, largest_size) do

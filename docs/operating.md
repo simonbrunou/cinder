@@ -743,9 +743,20 @@ pure extra never is.
 Cinder will not import a downloaded anime batch until every file in it is certainly mapped to one
 wanted episode. If a file is ambiguous, unidentifiable, a duplicate claim, or doesn't belong to what
 was actually grabbed, the *whole* download holds on `/activity` as **Needs mapping**, with the
-reason shown inline. One narrow exception (issue #123): exactly one non-ignored video that parses
-no episode markers, for a grab that reserved exactly one episode, is inferred to be that episode
-instead of holding.
+reason shown inline. Two narrow exceptions:
+
+- Issue #123: exactly one non-ignored video that parses no episode markers, for a grab that
+  reserved exactly one episode, is inferred to be that episode instead of holding.
+- Issue #2110: once every episode the grab reserved has its file, any other video that parses no
+  episode markers is skipped as a film of the series when its name holds the series' title or an
+  alias, and the word `Movie`, `Film`, `Gekijouban` or `劇場版` stands outside that title or is the
+  whole name of a folder the video sits in. So a batch such as `Cowboy Bebop - 01 ~ 26 + Movie`
+  imports its 26 episodes past `Cowboy Bebop - Movie.mkv` or
+  `Movie/Cowboy Bebop Tengoku no Tobira.mkv`, and Cinder imports that film nowhere; `junk.mkv` or
+  `Cowboy Bebop - Extras.mkv` still holds the download. The one video that #123 infers to be the
+  grab's one episode is imported as that episode, even when its name holds a film word.
+
+To clear a hold:
 
 - Fix the files on disk (rename an ambiguous file to the episode it actually is, remove a stray
   extra, etc.), then click **Retry import** — Cinder re-runs the same exact-mapping check against

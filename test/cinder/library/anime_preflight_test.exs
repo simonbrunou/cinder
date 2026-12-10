@@ -280,6 +280,110 @@ defmodule Cinder.Library.AnimePreflightTest do
     end
   end
 
+  describe "a film file beside a batch's episodes (#2110)" do
+    # Prod's Cowboy Bebop batch `... - 01 ~ 26 + Movie ...`: 26 episode files and one film file.
+    # Each row is {extra file, parser context overrides}. A film row is ignored once every
+    # reserved episode has its file; a hold row keeps the grab on `unresolved_file`.
+    @film_rows [
+      {"[YakuboEncodes] Cowboy Bebop - Movie [BD 1080p].mkv", %{}},
+      {"[YakuboEncodes] Cowboy Bebop The Movie - Knockin' on Heaven's Door [BD 1080p].mkv", %{}},
+      {"Movie/[YakuboEncodes] Cowboy Bebop Tengoku no Tobira [BD 1080p].mkv", %{}},
+      {"Cowboy.Bebop.The.Movie.2001.1080p.BluRay.x264.mkv", %{}},
+      {"[YakuboEncodes] Cowboy Bebop - Film [BD 1080p].mkv", %{}},
+      {"[X] Gekijouban Cowboy Bebop [BD 1080p].mkv", %{}},
+      {"劇場版 カウボーイビバップ 天国の扉.mkv", %{"aliases" => ["カウボーイビバップ"]}},
+      {"Cowboy Bebop - Movie \xFF.mkv", %{}}
+    ]
+
+    @hold_rows [
+      # No title.
+      {"junk.mkv", %{}},
+      {"Movie/junk.mkv", %{}},
+      {"[YakuboEncodes] Other Show - Movie [BD 1080p].mkv", %{}},
+      # A blank title after separators matches no name.
+      {"[YakuboEncodes] Other Show - Movie [BD 1080p].mkv", %{"aliases" => ["-"]}},
+      # Title, no film word.
+      {"[YakuboEncodes] Cowboy Bebop - Extras [BD 1080p].mkv", %{}},
+      # A folder named like the batch is no film folder.
+      {"[YakuboEncodes] Cowboy Bebop 01~26 + Movie/[YakuboEncodes] Cowboy Bebop - Extras.mkv",
+       %{}},
+      # The film word only inside an alias.
+      {"[YakuboEncodes] Cowboy Bebop The Movie [BD 1080p].mkv",
+       %{"aliases" => ["Cowboy Bebop The Movie"]}},
+      # A coordinate no mapping reads, a coordinate the parser cannot read, a blocked title. The
+      # parser sets `blocked_coordinate` only with `invalid_coordinate`, so only the blocked check
+      # has no row of its own; `- Movie 27` carries `invalid_coordinate` alone.
+      {"[YakuboEncodes] Cowboy Bebop - 27 Movie [BD 1080p].mkv", %{}},
+      {"[YakuboEncodes] Cowboy Bebop - Movie 27 [BD 1080p].mkv", %{}},
+      {"[YakuboEncodes] Cowboy Bebop 2 - Movie [BD 1080p].mkv",
+       %{"blocked_titles" => ["Cowboy Bebop 2"]}}
+    ]
+
+    for {extra, overrides} <- @film_rows do
+      test "26 episode files and #{inspect(extra)} assign the episodes and ignore the film" do
+        extra = unquote(extra)
+        fixture = bebop_fixture(1..26, extra, unquote(Macro.escape(overrides)))
+
+        assert {:ok, result} = run_fixture(fixture)
+        assert length(result.assignments) == 26
+        refute Enum.any?(result.assignments, &(&1.relative_path == extra))
+
+        film = Enum.find(result.decisions["files"], &(&1["relative_path"] == extra))
+        assert film["ignored"] == true
+        assert film["episode_ids"] == []
+        assert film["evidence"] == %{"resolution" => "film_extra"}
+      end
+    end
+
+    for {extra, overrides} <- @hold_rows do
+      test "26 episode files and #{inspect(extra)} under #{inspect(overrides)} hold on the extra" do
+        extra = unquote(extra)
+        fixture = bebop_fixture(1..26, extra, unquote(Macro.escape(overrides)))
+
+        assert {:needs_mapping, result} = run_fixture(fixture)
+        assert result.issue["reason"] == "unresolved_file"
+        assert result.issue["relative_paths"] == [extra]
+      end
+    end
+
+    test "a film file holds while a reserved episode has no file" do
+      extra = "[YakuboEncodes] Cowboy Bebop - Movie [BD 1080p].mkv"
+      fixture = bebop_fixture(1..26, extra, %{}, 1..25)
+
+      assert {:needs_mapping, result} = run_fixture(fixture)
+      assert result.issue["reason"] == "unresolved_file"
+      assert result.issue["relative_paths"] == [extra]
+    end
+
+    test "lone-file inference still gives a film-named lone file the one reserved episode" do
+      extra = "[YakuboEncodes] Cowboy Bebop - Movie [BD 1080p].mkv"
+      fixture = bebop_fixture(1..1, extra, %{}, [])
+
+      assert {:ok, result} = run_fixture(fixture)
+      assert assignment_map(result.assignments) == %{extra => [1001]}
+      assert [%{"source" => "release_inference", "ignored" => false}] = result.decisions["files"]
+    end
+
+    test "an NCOP file that names a film keeps the parser's extra evidence" do
+      extra = "[YakuboEncodes] Cowboy Bebop - Movie NCOP [BD 1080p].mkv"
+
+      assert {:ok, result} = run_fixture(bebop_fixture(1..26, extra, %{}))
+      assert length(result.assignments) == 26
+      ncop = Enum.find(result.decisions["files"], &(&1["relative_path"] == extra))
+      assert ncop["ignored"] == true
+      assert ncop["evidence"] == %{"evidence" => %{"parser" => "anime_v1"}, "role" => "extra"}
+    end
+
+    test "a file named only by a series title that holds Movie stays unresolved" do
+      extra = "[YakuboEncodes] Bebop the Movie [BD 1080p].mkv"
+      fixture = bebop_fixture(1..26, extra, %{"title" => "Bebop the Movie"})
+
+      assert {:needs_mapping, result} = run_fixture(fixture)
+      assert result.issue["reason"] == "unresolved_file"
+      assert result.issue["relative_paths"] == [extra]
+    end
+  end
+
   test "historical frozen replay preserves typed specials for numeric titles and dates" do
     fixture = %{
       "snapshot_version" => 2,
@@ -533,6 +637,55 @@ defmodule Cinder.Library.AnimePreflightTest do
 
     assert {:needs_mapping, malicious_result} = run_fixture(malicious_fixture)
     assert malicious_result.issue["reason"] == "invalid_snapshot"
+  end
+
+  # Season 1's episodes as #1953 maps them: absolute `n` is episode `n`, ids 1001 up. The files
+  # are named by the parser context's title; `file_numbers` picks which episodes have one.
+  defp bebop_fixture(reserved, extra, overrides, file_numbers \\ nil) do
+    parser_context =
+      Map.merge(
+        %{"title" => "Cowboy Bebop", "aliases" => [], "blocked_titles" => [], "year" => 1998},
+        overrides
+      )
+
+    episode_files =
+      for n <- file_numbers || reserved do
+        number = n |> Integer.to_string() |> String.pad_leading(2, "0")
+        "[YakuboEncodes] #{parser_context["title"]} - #{number} [BD 1080p].mkv"
+      end
+
+    %{
+      "snapshot_version" => 3,
+      "parser_context" => parser_context,
+      "mappings" =>
+        Enum.map(reserved, fn n ->
+          %{
+            "identity" => %{
+              "source" => "cinder",
+              "scheme" => "absolute",
+              "namespace" => "single_season",
+              "canonical_value" => Integer.to_string(n)
+            },
+            "precedence" => "inferred",
+            "episode_ids" => [1000 + n],
+            "evidence" => %{"kind" => "single_season_absolute"}
+          }
+        end),
+      "inventory" =>
+        (episode_files ++ [extra])
+        |> Enum.with_index()
+        |> Enum.map(fn {path, index} ->
+          %{
+            "relative_path" => path,
+            "size" => 1_000_000_000,
+            "major_device" => 1,
+            "inode" => 300 + index,
+            "mtime" => 100
+          }
+        end),
+      "episodes" =>
+        Enum.map(reserved, &%{"id" => 1000 + &1, "season_number" => 1, "episode_number" => &1})
+    }
   end
 
   defp snapshot_from_fixture(fixture) do

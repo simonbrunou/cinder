@@ -604,6 +604,44 @@ defmodule Cinder.Download.TvPollerTest do
     assert Repo.get!(Episode, episode2.id).file_path =~ "S01E02"
   end
 
+  # #2110: a batch such as `[YakuboEncodes] Cowboy Bebop - 01 ~ 26 + Movie` holds the film beside
+  # the episodes. The preflight ignores the film file, the episodes import and the film stays in
+  # the download folder.
+  @tag :tmp_dir
+  test "a batch of 26 episode files and a film file imports the episodes", %{tmp_dir: tmp} do
+    %{downloads: downloads, tv: tv} = use_real_tv_library(tmp)
+    {_series, season} = series_tree()
+    episodes = Enum.map(1..26, &episode(season, &1))
+    release_dir = Path.join(downloads, "Show.Batch")
+    File.mkdir_p!(Path.join(release_dir, "Movie"))
+    for n <- 1..26, do: File.write!(Path.join(release_dir, "Show.S01E#{pad2(n)}.mkv"), "ep")
+    film = Path.join(release_dir, "Movie/Show.The.Movie.mkv")
+    File.write!(film, "film")
+
+    snapshot = %{
+      anime_standard_snapshot(hd(episodes))
+      | "mappings" => Enum.flat_map(episodes, &anime_standard_snapshot(&1)["mappings"])
+    }
+
+    grab = downloaded_snapshot_grab(episodes, release_dir, snapshot)
+    stub(Cinder.Library.MediaServerMock, :scan, fn :tv -> :ok end)
+
+    start_supervised!({TvPoller, interval: 60_000})
+    assert :ok = TvPoller.poll()
+
+    assert get_in(Repo.get(Grab, grab.id), [Access.key(:mapping_issue)]) == nil
+    refute Repo.get(Grab, grab.id)
+
+    for episode <- episodes do
+      assert Repo.get!(Episode, episode.id).file_path =~ "S01E#{pad2(episode.episode_number)}"
+    end
+
+    assert File.read!(film) == "film"
+    imported = Path.wildcard(Path.join(tv, "**/*.mkv"))
+    assert length(imported) == 26
+    refute Enum.any?(imported, &(&1 =~ "Movie"))
+  end
+
   test "an unavailable episodic policy probe holds the tenth attempt without losing evidence" do
     enable_policy_probe()
     Cinder.TestNotifier.subscribe()

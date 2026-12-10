@@ -8,6 +8,7 @@ defmodule Cinder.Catalog.SingleSeasonAbsoluteTest do
 
   alias Cinder.Acquisition.{Anime, Release}
   alias Cinder.Catalog
+  alias Cinder.Download.Intent
 
   @single "[SubsPlease] Cowboy Bebop - 05 (1080p) [ABCDEF12].mkv"
   @batch "[YakuboEncodes] Cowboy Bebop  - 01 ~ 26 [BD 1080p 10bit][x265 HEVC][Dual Audio 5.1]"
@@ -74,6 +75,20 @@ defmodule Cinder.Catalog.SingleSeasonAbsoluteTest do
       candidate(series, "[SubsPlease] Cowboy Bebop - 01 (1080p)", ids ++ specials_ids)
 
     assert first_release.resolved_episode_ids == [first.id]
+  end
+
+  # #2110: the batch that adds the film is still a candidate for the 26 episodes; the import
+  # preflight ignores its film file.
+  test "a numbered batch that adds a film resolves to season 1's episodes" do
+    %{series: series, ids: ids} = bebop()
+
+    title =
+      "[YakuboEncodes] Cowboy Bebop  - 01 ~ 26 + Movie [BD 1080p 10bit][x265 HEVC][Dual Audio 5.1]"
+
+    release = candidate(series, title, ids)
+
+    assert release.resolved_episode_ids == ids
+    assert Intent.valid_mapping_snapshot?(release.mapping_snapshot, :episode, ids)
   end
 
   test "a second regular season derives nothing" do
