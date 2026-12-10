@@ -28,9 +28,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   On an HTML or XML page, `search.preprocessingfilters` run first over the decoded text, in the
   definition's charset, as Prowlarr's `ParseResponse` runs them (#1679). A regex limit or the
   filter-chain cap there reads as a page with no rows, partial with that kind; any other failure
-  is `:definition_error`. A text longer than that cap, 64 KiB, gets no filter and reads as
-  partial `:filter_output_cap`: a regex filter runs in the search process, and over a whole
-  page its time grows with the square of the page's size.
+  is `:definition_error`. The chain runs in the search process under a budget of
+  `(length(filters) + 1) * max(byte_size(text), Template.output_cap())`, where `text` is the
+  decoded text. Each `re_replace` in it ends before its runs check more than (64 KiB)²,
+  4,294,967,296 bytes of UTF-8 (`BoundedRegex.replace/5`), and the page then reads as partial
+  `:regex_limit` (#1902).
 
   ## Selectors that read `.Result`
 
@@ -143,7 +145,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
   alias Cinder.Acquisition.Indexer.Newznab.Items
   alias Cinder.Indexers.{ParserWorker, Selector}
 
-  @preprocess_cap Template.output_cap()
+  # The bytes one preprocessing `re_replace` may check, (64 KiB)². A scan over a text of 64 KiB
+  # or less checks at most n(n+1)/2 bytes, under it, so no scan the 64 KiB guard let through
+  # before #1902 fails.
+  @preprocess_checked_bytes 65_536 * 65_536
 
   @worker_ms 30_000
   @max_result_rounds 3
@@ -250,25 +255,25 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     end
   end
 
-  # `search.preprocessingfilters` over the decoded HTML or XML text, under the filter chain's
-  # output cap, as Prowlarr's `ParseResponse` runs them before it parses (#1679). A limit reads
-  # as a page with no rows and that partial kind, as a field's limit does, so the call goes on;
-  # any other failure is `:definition_error`. A text past that cap gets no filter: `BoundedRegex`
-  # re-checks the UTF-8 from each match to the text's end, so a regex that matches often takes
-  # time that grows with the square of the text's size.
-  defp preprocess(text, %{search: %{preprocessingfilters: [_ | _]}}, _variables, _request)
-       when byte_size(text) > @preprocess_cap,
-       do: {:error, {:preprocessing, :filter_output_cap}}
-
+  # `search.preprocessingfilters` over the decoded HTML or XML text, as Prowlarr's
+  # `ParseResponse` runs them before it parses (#1679). A limit reads as a page with no rows and
+  # that partial kind, as a field's limit does, so the call goes on; any other failure is
+  # `:definition_error`. The chain's budget is one more than its filters' count times the larger
+  # of the text's size and the output cap, and each `re_replace` ends before its runs check
+  # more than `@preprocess_checked_bytes` (#1902).
   defp preprocess(
          text,
          %{search: %{preprocessingfilters: [_ | _] = filters}} = definition,
          variables,
          request
        ) do
-    charset = Charset.of_definition(definition)
+    opts = [
+      encoding: Charset.of_definition(definition),
+      max_bytes: (length(filters) + 1) * max(byte_size(text), Template.output_cap()),
+      max_checked_bytes: @preprocess_checked_bytes
+    ]
 
-    case Filters.apply(text, filters, variables, request.now, encoding: charset) do
+    case Filters.apply(text, filters, variables, request.now, opts) do
       {:ok, text} -> {:ok, text}
       {:error, reason} -> preprocessing_failure(Query.failure(reason))
     end

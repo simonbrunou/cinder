@@ -56,6 +56,30 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.FiltersTest do
     end
   end
 
+  describe "the budget and the checked-bytes bound" do
+    test ":max_bytes sets the chain's budget, the output cap by default" do
+      double = [f("re_replace", ["(a{100})", "$1$1"])]
+      text = String.duplicate("a", 40_000)
+      assert run(text, double) == {:error, :filter_output_cap}
+
+      assert Filters.apply(text, double, %{}, @now, max_bytes: 80_004) ==
+               {:ok, String.duplicate("a", 80_000)}
+
+      assert Filters.apply(text, double, %{}, @now, max_bytes: 80_003) ==
+               {:error, :filter_output_cap}
+    end
+
+    # 96 KiB of `a` checks 98,304 * 98,305 / 2 bytes over its runs, past (64 KiB)².
+    test "only a chain given :max_checked_bytes bounds its re_replace" do
+      text = String.duplicate("a", 98_304)
+      strip = [f("re_replace", ["a", ""])]
+      assert run(text, strip) == {:ok, ""}
+
+      assert Filters.apply(text, strip, %{}, @now, max_checked_bytes: 4_294_967_296) ==
+               {:error, :regex_limit}
+    end
+  end
+
   describe "each filter" do
     test "split outside the parts, or with a bad argument, is an error tag" do
       assert run("a=b", [f("split", ["=", "2"])]) == {:error, :split_index}

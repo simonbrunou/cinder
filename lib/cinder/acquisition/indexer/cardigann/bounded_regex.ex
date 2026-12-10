@@ -18,6 +18,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.BoundedRegex do
   - every match runs as `:re.run/3` with an explicit `{:match_limit, match_limit()}` and
     `:report_errors`, and a limit hit is `{:error, :regex_limit}`, never `:nomatch`. A
     `(*LIMIT_MATCH=...)` at the start of a pattern can only lower that limit;
+  - `replace/5` can also bound the bytes its runs check: `:re.run/3` checks the subject's UTF-8
+    from each run's offset to the subject's end, so a scan that matches often costs time that
+    grows with the square of the subject's size. Past the bound the scan is
+    `{:error, :regex_limit}` (#1902);
   - replacements and splits are built here from the matches `:re.run/3` returns, one call per
     match, so no `:re.replace`, `:re.split`, `Regex.replace` or `Regex.split` runs: those return
     their input unchanged on a limit hit, or ignore the limit;
@@ -101,22 +105,32 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.BoundedRegex do
   @doc """
   `subject` with every match of `pattern` replaced by `replacement` in .NET syntax. Stops with
   `{:error, :filter_output_cap}` as soon as the output passes `max_bytes`.
+
+  `opts` takes `:max_checked_bytes`, a bound on the bytes the scan's runs check, none when nil
+  or left out. Erlang has no option to skip `:re.run/3`'s UTF-8 check. Each run adds the bytes
+  from its offset to the subject's end, and a run that would take the sum past the bound does
+  not start: the scan ends with `{:error, :regex_limit}`.
   """
-  @spec replace(String.t(), String.t(), String.t(), non_neg_integer()) ::
+  @spec replace(String.t(), String.t(), String.t(), non_neg_integer(), keyword()) ::
           {:ok, String.t()} | {:error, error()}
-  def replace(pattern, subject, replacement, max_bytes)
-      when is_binary(replacement) and is_integer(max_bytes) do
+  def replace(pattern, subject, replacement, max_bytes, opts \\ [])
+
+  def replace(pattern, subject, replacement, max_bytes, opts)
+      when is_binary(replacement) and is_integer(max_bytes) and is_list(opts) do
+    bound = Keyword.get(opts, :max_checked_bytes) || :none
+
     with {:ok, mp} <- compile(pattern),
          :ok <- unnamed(mp),
          {:ok, count} <- groups(mp),
          {:ok, parts} <- parse_replacement(replacement, count, []),
          :ok <- valid_subject(subject),
-         {:ok, matches} <- scan(mp, subject) do
+         {:ok, matches} <- scan(mp, subject, bound) do
       build(matches, subject, parts, max_bytes)
     end
   end
 
-  def replace(_pattern, _subject, _replacement, _max_bytes), do: {:error, :replacement_invalid}
+  def replace(_pattern, _subject, _replacement, _max_bytes, _opts),
+    do: {:error, :replacement_invalid}
 
   @doc """
   The text between the matches of `pattern`. A pattern with a capture group is
@@ -344,23 +358,32 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.BoundedRegex do
   end
 
   # Every match from the start, each a list of `{start, length}` per group, in .NET's order.
-  defp scan(mp, subject), do: scan(mp, subject, 0, [])
+  # `checked` is the bytes the runs so far checked, each from its offset to the subject's end.
+  defp scan(mp, subject, bound \\ :none), do: scan(mp, subject, 0, [], {0, bound})
 
-  defp scan(_mp, subject, offset, acc) when offset > byte_size(subject),
+  defp scan(_mp, subject, offset, acc, _checked) when offset > byte_size(subject),
     do: {:ok, Enum.reverse(acc)}
 
-  defp scan(mp, subject, offset, acc) do
-    case run(mp, subject, offset) do
-      {:ok, nil} ->
-        {:ok, Enum.reverse(acc)}
+  defp scan(mp, subject, offset, acc, {checked, bound}) do
+    checked = checked + byte_size(subject) - offset
 
-      {:ok, [{start, len} | _] = match} ->
-        scan(mp, subject, next(subject, start, len), [match | acc])
+    with :ok <- within(checked, bound) do
+      case run(mp, subject, offset) do
+        {:ok, nil} ->
+          {:ok, Enum.reverse(acc)}
 
-      {:error, _} = error ->
-        error
+        {:ok, [{start, len} | _] = match} ->
+          scan(mp, subject, next(subject, start, len), [match | acc], {checked, bound})
+
+        {:error, _} = error ->
+          error
+      end
     end
   end
+
+  defp within(_checked, :none), do: :ok
+  defp within(checked, bound) when checked <= bound, do: :ok
+  defp within(_checked, _bound), do: {:error, :regex_limit}
 
   defp next(subject, start, 0) when start >= byte_size(subject), do: start + 1
 

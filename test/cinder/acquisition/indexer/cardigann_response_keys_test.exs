@@ -59,43 +59,82 @@ defmodule Cinder.Acquisition.Indexer.CardigannResponseKeysTest do
   end
 
   describe "preprocessingfilters" do
-    test "a filter whose output passes the chain's cap fails the indexer with its tag and starts no backoff" do
-      grow = [%{"name" => "re_replace", "args" => ["(.)", "$1$1$1$1$1$1$1$1$1$1"]}]
-      indexer = nyaa!(&preprocessing(&1, grow))
-      page = nyaa_page(frieren(20))
-      # The page fits the cap, so only the filter's output passes it.
-      assert byte_size(page) <= Template.output_cap()
-      assert byte_size(page) * 10 > Template.output_cap()
+    # One filter on a page under 64 KiB has a budget of (1 + 1) * 64 KiB, 131,072 bytes. The
+    # filter repeats each run of 100 `~` in the page's comment, so 4 copies stay under that
+    # budget and 5 pass it. 4 copies also pass 64 KiB, the budget of every other chain, and twice
+    # the page's own size.
+    test "a filter whose output passes the chain's budget fails the indexer with its tag and starts no backoff" do
+      tildes = 31_000
+      page = nyaa_page(frieren(2)) <> "<!-- " <> String.duplicate("~", tildes) <> " -->"
+      assert byte_size(page) < Template.output_cap()
+      assert byte_size(page) + 3 * tildes <= 131_072
+      assert byte_size(page) + 3 * tildes > 2 * byte_size(page)
+      assert byte_size(page) + 4 * tildes > 131_072
       route(%{"nyaa.test" => fn _conn, _query -> page end})
 
-      assert {[], outcomes} = search_answer(search())
-      assert outcomes == %{indexer.id => {:failed, :filter_output_cap}}
+      for {copies, rows, outcome} <- [{4, 2, :asked}, {5, 0, {:failed, :filter_output_cap}}] do
+        Repo.delete_all(Cinder.Indexers.ConfiguredIndexer)
+        Repo.delete_all(IndexerStatus)
+        grow = [%{"name" => "re_replace", "args" => ["(~{100})", String.duplicate("$1", copies)]}]
+        indexer = nyaa!(&preprocessing(&1, grow))
+
+        {found, outcomes} = search_answer(search())
+        assert {copies, length(found), outcomes} == {copies, rows, %{indexer.id => outcome}}
+      end
 
       # Recorded as a partial page, as a field's limit is, not as a failure.
+      [indexer] = Repo.all(Cinder.Indexers.ConfiguredIndexer)
       status = IndexerStatus.read([indexer])[indexer.id]
       assert status.backoff == :none
       assert {status.last_partial, status.last_partial_at} == {:filter_output_cap, @now}
       assert status.last_failure == nil
     end
 
-    # A regex filter's time grows with the square of the text's size, so a long page gets none.
-    test "a page past the chain's cap is not filtered and reads as a partial page" do
-      # The filter would strip the padding back under the cap, so only a page that never reaches
-      # the filter reads as a partial page.
-      strip = [%{"name" => "re_replace", "args" => ["~+", ""]}]
-      indexer = nyaa!(&preprocessing(&1, strip))
+    # The budget counts the decoded text: under `utf8` each 0xFF byte decodes to U+FFFD, 3 bytes,
+    # so the page's text is nearly three times its bytes, past the 2 MiB fetch cap.
+    test "a page whose decoded text is past twice its bytes runs its filter and reads its rows" do
+      keep = [%{"name" => "re_replace", "args" => ["zz-no-match", ""]}]
+      indexer = nyaa!(&preprocessing(&1, keep))
+      ff = :binary.copy(<<0xFF>>, 720_000)
+      page = nyaa_page(frieren(2)) <> "<!-- " <> ff <> " -->"
+      assert byte_size(page) < 2 * 1_048_576
+      assert 2 * byte_size(page) < 3 * byte_size(ff)
+      route(%{"nyaa.test" => fn _conn, _query -> page end})
+
+      assert {rows, outcomes} = search_answer(search())
+      assert {length(rows), outcomes} == {2, %{indexer.id => :asked}}
+    end
+
+    # Each run of a scan checks the text's UTF-8 from its offset to the end, so a scan checks at
+    # most (64 KiB)², 4,294,967,296 bytes. A page of 65,536 bytes checks at most 65,536 * 65,537
+    # / 2 = 2,147,516,416 and reads its rows; one of 96 KiB or one byte over 1 MiB passes the
+    # bound.
+    test "a preprocessing re_replace past the checked-bytes bound reads a partial page with no backoff" do
+      every = [%{"name" => "re_replace", "args" => ["[\\s\\S]", "$0"]}]
+      indexer = nyaa!(&preprocessing(&1, every))
       small = nyaa_page(frieren(2))
-      refute small =~ "~"
-      padded = small <> "<!-- " <> String.duplicate("~", Template.output_cap()) <> " -->"
 
-      # The control: the page under the cap reads its rows through the same filter.
-      route(%{"nyaa.test" => fn _conn, _query -> small end})
-      assert {:ok, [_, _], _report} = search()
+      padded = fn size ->
+        small <> "<!--" <> String.duplicate("a", size - byte_size(small) - 7) <> "-->"
+      end
 
-      Repo.delete_all(IndexerStatus)
-      route(%{"nyaa.test" => fn _conn, _query -> padded end})
-      assert {[], outcomes} = search_answer(search())
-      assert outcomes == %{indexer.id => {:failed, :filter_output_cap}}
+      for {size, rows, outcome} <- [
+            {65_536, 2, :asked},
+            {96 * 1024, 0, {:failed, :regex_limit}},
+            {1_048_576 + 1, 0, {:failed, :regex_limit}}
+          ] do
+        Repo.delete_all(IndexerStatus)
+        page = padded.(size)
+        assert byte_size(page) == size
+        route(%{"nyaa.test" => fn _conn, _query -> page end})
+
+        {found, outcomes} = search_answer(search())
+        assert {size, length(found), outcomes} == {size, rows, %{indexer.id => outcome}}
+      end
+
+      status = IndexerStatus.read([indexer])[indexer.id]
+      assert status.backoff == :none
+      assert {status.last_partial, status.last_failure} == {:regex_limit, nil}
     end
 
     test "a filter argument that names a secret setting drops the magnet rows, as a field's does" do

@@ -57,9 +57,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
   wrong shape, is `{:error, {:filter_args, name}}`, and anything that is not a filter record,
   a name that is not a string included, is `{:error, :filter_invalid}`.
 
-  One chain has one byte budget, `Cinder.Acquisition.Indexer.Cardigann.Template.output_cap/0`:
-  each step's output and each template a step evaluates count against it, and passing it ends
-  the chain with `{:error, :filter_output_cap}`. A `re_replace`, a `replace` or a
+  One chain has one byte budget, `Cinder.Acquisition.Indexer.Cardigann.Template.output_cap/0`
+  unless the `:max_bytes` option sets another: each step's output and each template a step
+  evaluates count against it, and passing it ends the chain with `{:error, :filter_output_cap}`.
+  A template stays capped at `output_cap/0` whatever the budget. A `re_replace`, a `replace` or a
   `jsonjoinarray` that would build past the budget stops before it builds; the other steps
   build their output and the chain then checks it. Every function is pure, and no error holds a
   value, a pattern or a replacement.
@@ -106,10 +107,14 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
   def supported, do: @supported
 
   @doc """
-  Runs `filters` in order on `input`, under one byte budget. `opts` takes `:encoding`, the
-  definition's `Cinder.Acquisition.Indexer.Cardigann.Charset` that `urlencode` and `urldecode`
-  read, `:utf8` by default; any value outside `Charset.charsets/0` is
-  `{:error, :encoding_invalid}`.
+  Runs `filters` in order on `input`, under one byte budget. `opts` takes:
+
+  - `:encoding`, the definition's `Cinder.Acquisition.Indexer.Cardigann.Charset` that
+    `urlencode` and `urldecode` read, `:utf8` by default; any value outside `Charset.charsets/0`
+    is `{:error, :encoding_invalid}`;
+  - `:max_bytes`, the chain's byte budget, `Template.output_cap/0` by default;
+  - `:max_checked_bytes`, the bound each `re_replace` passes to `BoundedRegex.replace/5`, none
+    by default.
   """
   @spec apply(String.t(), [filter()], Template.variables(), DateTime.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
@@ -118,17 +123,18 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
   def apply(input, filters, variables, %DateTime{} = now, opts)
       when is_binary(input) and is_list(filters) and is_map(variables) and is_list(opts) do
     encoding = Keyword.get(opts, :encoding, :utf8)
+    cap = Keyword.get(opts, :max_bytes, Template.output_cap())
+    checked = Keyword.get(opts, :max_checked_bytes)
+    env = %{vars: variables, now: now, encoding: encoding, checked: checked}
 
     if encoding in Charset.charsets(),
-      do: run(input, filters, %{vars: variables, now: now, encoding: encoding}),
+      do: run(input, filters, env, cap),
       else: {:error, :encoding_invalid}
   end
 
   def apply(_input, _filters, _variables, _now, _opts), do: {:error, :filter_invalid}
 
-  defp run(input, filters, env) do
-    cap = Template.output_cap()
-
+  defp run(input, filters, env, cap) do
     Enum.reduce_while(filters, {:ok, input, 0}, fn filter, {:ok, data, spent} ->
       case step(filter, data, env, cap - spent) do
         {:ok, out, template_bytes} -> account(out, spent + template_bytes + byte_size(out), cap)
@@ -154,7 +160,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Filters do
        when is_binary(pattern) and is_binary(replacement) do
     with {:ok, rendered} <- template(replacement, env, left, modifier: &escape_dollar/1),
          left = left - byte_size(rendered),
-         {:ok, out} <- BoundedRegex.replace(pattern, data, rendered, max(left, 0)) do
+         {:ok, out} <-
+           BoundedRegex.replace(pattern, data, rendered, max(left, 0),
+             max_checked_bytes: env.checked
+           ) do
       {:ok, out, byte_size(rendered)}
     end
   end

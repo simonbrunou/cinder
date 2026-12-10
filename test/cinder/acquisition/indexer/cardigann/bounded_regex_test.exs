@@ -148,6 +148,32 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.BoundedRegexTest do
       assert BoundedRegex.replace("(a)", "aaaa", "$1$1", 7) == {:error, :filter_output_cap}
       assert BoundedRegex.replace("x", "abcd", "x", 3) == {:error, :filter_output_cap}
     end
+
+    # Each run checks the subject from its offset to the end: on `aaaa` the runs at 0 to 4 check
+    # 4 + 3 + 2 + 1 + 0 = 10 bytes.
+    test "a scan past max_checked_bytes is the limit tag, and one at it reads" do
+      assert BoundedRegex.replace("a", "aaaa", "b", @cap, max_checked_bytes: 10) == {:ok, "bbbb"}
+
+      assert BoundedRegex.replace("a", "aaaa", "b", @cap, max_checked_bytes: 9) ==
+               {:error, :regex_limit}
+
+      # A scan that ends on no match checks only up to that run.
+      assert BoundedRegex.replace("a", "aabb", "b", @cap, max_checked_bytes: 9) == {:ok, "bbbb"}
+    end
+
+    # (64 KiB)², the bound the preprocessing filters run with. 64 KiB of `a` checks
+    # 65,536 * 65,537 / 2 = 2,147,516,416 bytes; 128 KiB passes the bound at about 92 KiB.
+    test "an all-match scan reads at 64 KiB under (64 KiB)² checked bytes, and not at 128 KiB" do
+      bound = [max_checked_bytes: 4_294_967_296]
+
+      assert {:ok, out} =
+               BoundedRegex.replace("a", String.duplicate("a", 65_536), "b", @cap, bound)
+
+      assert out == String.duplicate("b", 65_536)
+
+      assert BoundedRegex.replace("a", String.duplicate("a", 131_072), "b", 2 * @cap, bound) ==
+               {:error, :regex_limit}
+    end
   end
 
   describe "first_group/2" do
