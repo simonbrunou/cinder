@@ -68,11 +68,12 @@ defmodule Cinder.Indexers.ParityRun do
   5. Reads each indexer's kinds and whether its TV search takes a TVDB id
      (`Cinder.Indexers.ParityRun.IndexerSet.caps/3`), runs its link check
      (`Cinder.Indexers.ParityRun.LinkCheck`), then reads Prowlarr's history over the run and
-     compares. Each indexer first waits for its spacing, the deadline at most. A stopped
-     indexer, and every indexer whose turn comes once the deadline has passed, gets no link
-     check, and `IndexerSet.local_caps/2` in place of `caps/3` (#1939): a Cardigann indexer
-     whose running copy runs gets its kinds and TVDB answer from that copy, with no request;
-     any other indexer, and a copy that does not run, keeps every kind and no TVDB answer.
+     compares. Each indexer the run did not stop first waits for its spacing, the deadline at
+     most; a stopped one waits for nothing (#1978). A stopped indexer, and every indexer whose
+     turn comes once the deadline has passed, gets no link check, and `IndexerSet.local_caps/2`
+     in place of `caps/3` (#1939): a Cardigann indexer whose running copy runs gets its kinds
+     and TVDB answer from that copy, with no request; any other indexer, and a copy that does
+     not run, keeps every kind and no TVDB answer.
   6. Runs each search the engine lists in `retry` once more, through both sides, once
      `retry_spacing_s` has passed since its first try ended, reads the history again and
      compares the two tries. A stop in a retry makes the indexer inconclusive from that search
@@ -116,9 +117,11 @@ defmodule Cinder.Indexers.ParityRun do
   - Within one side, requests go out as the source sends them: Native's at its lease's spacing,
     Prowlarr's with none from Cinder, as an anime search's alias queries or a season's two TV
     queries. Spacing each of those would make an anime search wait once per alias query.
-  - Each indexer waits once for its spacing before its step 5 reads, the deadline at most, and
-    its spacing starts again when those reads sent it a request. Between its two reads there is
-    no wait: a caps fetch and the link check's fetch can go out back to back.
+  - Each indexer the run did not stop waits once for its spacing before its step 5 reads, the
+    deadline at most, and its spacing starts again when those reads sent it a request. A
+    stopped indexer is sent nothing at step 5, so it waits for nothing there (#1978). Between
+    its two reads there is no wait: a caps fetch and the link check's fetch can go out back to
+    back.
   - The spacing is per configured indexer: two indexers on one host, and Cinder's live pollers,
     are not spaced from each other.
 
@@ -613,13 +616,17 @@ defmodule Cinder.Indexers.ParityRun do
   # read that sends no request (#1939); any other, and a Cardigann one whose copy does not run,
   # keeps every kind, and its `tvdb_search` is nil (`IndexerSet.local_caps/2`).
   #
-  # Each indexer first waits for its spacing, the deadline at most ("Spacing" in the moduledoc),
-  # and its spacing starts again when these reads sent it a request.
+  # Each indexer the run did not stop first waits for its spacing, the deadline at most
+  # ("Spacing" in the moduledoc), and its spacing starts again when these reads sent it a
+  # request. A stopped one waits for nothing, since it is sent nothing (#1978). The stop is read
+  # before the wait and the deadline after it, so a wait that reaches the deadline sends nothing.
   defp engine_indexers(searches, ctx) do
     fetch_opts = Keyword.get(ctx.opts, :fetch_opts, [])
 
     Enum.map_reduce(ctx.indexers, ctx, fn indexer, ctx ->
-      wait_until(wait_at([indexer.id], ctx), ctx)
+      unless Map.has_key?(ctx.stopped, indexer.id),
+        do: wait_until(wait_at([indexer.id], ctx), ctx)
+
       spent = Budget.spent(ctx.budget, indexer.id)
 
       {caps, link_check} =
