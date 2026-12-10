@@ -639,8 +639,10 @@ defmodule Cinder.Acquisition do
   # One copy of each release, in first-seen order: the bridged seasons' queries can each return it,
   # and one `IndexerSource.search_tv/3` call can return a link once per query origin.
   # `IndexerSource.Native` gives each row one origin; `IndexerSource.Prowlarr` merges its own two
-  # queries' copies only for a TVDB id, when both queries answer `{:ok, _}`. The copy kept carries
-  # every copy's query origins (`merge_query_origins/2`), because the title guard reads them.
+  # queries' copies only for a TVDB id, when both queries answer `{:ok, _}`, by link or by one
+  # indexer's guid, since its two copies of one release carry different links. The copy kept
+  # carries every copy's query origins (`merge_query_origins/2`), because the title guard reads
+  # them.
   #
   # One copy is kept per link and indexer (`Release.per_indexer_rows/3`), and each indexer's
   # result carries the query origins of every copy of the link, whichever indexer sent it. A link

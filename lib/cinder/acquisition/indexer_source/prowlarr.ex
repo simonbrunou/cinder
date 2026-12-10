@@ -17,8 +17,10 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
   `search_movie/3`), `search_ebook/3` and `search_audiobook/3`, and `[:free_text]` on
   `search_movie_query/2`, `search_tv_query/2`, `search_ebook_query/2` and
   `search_audiobook_query/2`. On `search_tv/3` a row carries the origin of the query that returned
-  it, `[:id_scoped]` for the TVDB id query and `[:free_text]` for the title query, and a link both
-  queries returned carries both.
+  it, `[:id_scoped]` for the TVDB id query and `[:free_text]` for the title query. A row stands
+  for its link's first copy from its indexer and carries the origins of every copy of its link.
+  The rows of one indexer that stand for copies with one guid become one row with the origins of
+  all of them, since Prowlarr gives each query's copy of a release a link of its own (#1929).
 
   `search_tv/3` is the TV sibling: `type=tvsearch`, unioning a `{TvdbId:...}{Season:...}`
   token query with a free-text title + `{Season:...}` query (see `search_tv/3` for why
@@ -98,8 +100,8 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
 
   # Text-scraper indexers (1337x & co.) return nothing for a {TvdbId:...} token —
   # Prowlarr does no id→title resolution for them — so the id query alone hides every
-  # release they carry. Union both shapes (id results first, deduped by download_url and indexer);
-  # one side failing degrades to the other so a flaky scraper can't sink the search.
+  # release they carry. Union both shapes (id results first, merged as `merge_query_origins/1`
+  # says); one side failing degrades to the other so a flaky scraper can't sink the search.
   # Keep per-result provenance so callers can title-guard the free-text half without
   # rejecting AKA-titled releases that genuinely came from the TVDB-scoped query.
   def search_tv(tvdb_id, title, season) do
@@ -108,9 +110,9 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
     case {search_query(by_id), search_query(by_title)} do
       {{:ok, by_id}, {:ok, by_title}} ->
         releases =
-          tag_query_origin(by_id, :id_scoped) ++ tag_query_origin(by_title, :free_text)
+          put_query_origin(by_id, :id_scoped) ++ put_query_origin(by_title, :free_text)
 
-        {:ok, merge_query_origins(releases)}
+        {:ok, releases |> merge_query_origins() |> without_guid()}
 
       {{:ok, by_id}, _error} ->
         {:ok, tag_query_origin(by_id, :id_scoped)}
@@ -123,21 +125,65 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
     end
   end
 
+  # Every row leaves this module without the `guid` that `normalize/1` reads: only
+  # `merge_query_origins/1` uses it.
   defp tag_query_origin(releases, origin),
+    do: releases |> put_query_origin(origin) |> without_guid()
+
+  defp without_guid(releases), do: Enum.map(releases, &Map.delete(&1, :guid))
+
+  defp put_query_origin(releases, origin),
     do: Enum.map(releases, &Map.put(&1, :query_origins, [origin]))
 
-  # One result per link and indexer (`Release.per_indexer_rows/3`). A link is a `download_url`.
-  # The merge is the link's first copy with the query origins of every copy of the link.
+  # Two steps. First, one result per link and indexer (`Release.per_indexer_rows/3`), where a link
+  # is a `download_url` and each result is the link's first copy with the query origins of every
+  # copy of the link. Second, the results of one indexer that stand for copies with one guid
+  # (`row_guid_key/2`) become the first of them, which takes the query origins of all of them
+  # (#1929). So the second step gives a result no origin its indexer's results did not already
+  # carry. A result whose copy has no guid or no indexer id takes no part in it. Prowlarr proxies
+  # each result's link and encrypts the indexer's own link again on each search
+  # (`SearchController.MapReleases` at `b0b5774`), so the two queries' copies of one release carry
+  # different links. It passes the guid through, and keys a release on its indexer id and guid
+  # itself (`SearchController.GetCacheKey`).
   defp merge_query_origins(releases) do
     by_url =
       Enum.reduce(releases, %{}, fn release, by_url ->
         Map.update(by_url, release.download_url, release, fn kept ->
-          %{kept | query_origins: Enum.uniq(kept.query_origins ++ release.query_origins)}
+          %{kept | query_origins: merged_origins(kept, release.query_origins)}
         end)
       end)
 
-    Release.per_indexer_rows(releases, & &1.download_url, by_url)
+    rows =
+      releases
+      |> Release.per_indexer_rows(& &1.download_url, by_url)
+      |> Enum.with_index(fn row, index -> {row_guid_key(row, releases) || {:row, index}, row} end)
+
+    origins =
+      Enum.group_by(rows, fn {key, _row} -> key end, fn {_key, row} -> row.query_origins end)
+
+    rows
+    |> Enum.uniq_by(fn {key, _row} -> key end)
+    |> Enum.map(fn {key, row} ->
+      %{row | query_origins: origins |> Map.fetch!(key) |> Enum.concat() |> Enum.uniq()}
+    end)
   end
+
+  defp merged_origins(release, origins), do: Enum.uniq(release.query_origins ++ origins)
+
+  # The guid key of the copy a row stands for: its link's first copy from its indexer. A row's
+  # other fields are its link's first copy's, from any indexer (`Release.put_provenance/2`).
+  defp row_guid_key(%{indexer_id: id, download_url: url}, releases) when is_integer(id) do
+    releases
+    |> Enum.find(&(&1.download_url == url and &1.indexer_id == id))
+    |> guid_key()
+  end
+
+  defp row_guid_key(_row, _releases), do: nil
+
+  defp guid_key(%{indexer_id: id, guid: guid}) when is_integer(id) and is_binary(guid),
+    do: {id, guid}
+
+  defp guid_key(_release), do: nil
 
   @doc """
   Free-text movie search (`type=search`), scoped to the movie category unless `opts` names
@@ -419,7 +465,8 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
           indexer_id: integer_or_nil(result["indexerId"]),
           indexer_source: "prowlarr",
           indexer_name: indexer_name(result["indexer"]),
-          published_at: published_at(result["publishDate"])
+          published_at: published_at(result["publishDate"]),
+          guid: guid(result["guid"])
         }
         |> put_if_present(:tvdb_id, positive_integer_or_nil(result["tvdbId"]))
       ]
@@ -436,6 +483,12 @@ defmodule Cinder.Acquisition.IndexerSource.Prowlarr do
   # Prowlarr's `indexer` field, the indexer's display name: a blank or non-string one is no name.
   defp indexer_name(name) when is_binary(name), do: Util.blank_to_nil(name)
   defp indexer_name(_name), do: nil
+
+  # Prowlarr's `guid`: the indexer item's own guid when it carries one, else a value Prowlarr
+  # fills in, such as a random one on each search for a Newznab or Torznab item with no `<guid>`
+  # element (`RssParser.GetGuid`). A blank or non-string one is no guid.
+  defp guid(guid) when is_binary(guid), do: Util.blank_to_nil(guid)
+  defp guid(_guid), do: nil
 
   defp positive_integer_or_nil(value) when is_integer(value) and value > 0, do: value
   defp positive_integer_or_nil(_value), do: nil

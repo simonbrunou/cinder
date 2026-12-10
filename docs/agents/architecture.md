@@ -208,7 +208,8 @@ The facade stays, and callers keep going through it (the maintainer's decision o
 
 Up to two functions collapse the copies of one release link that a TV search returns. The first
 is `merge_query_origins/1` in `Cinder.Acquisition.IndexerSource.Prowlarr`, which runs only when both
-of `search_tv/3`'s queries, the TVDB-scoped and the free-text one, succeed. The second is
+of `search_tv/3`'s queries, the TVDB-scoped and the free-text one, succeed, and also merges one
+indexer's copies that carry one guid under its first copy's link. The second is
 `deduplicate_tv_releases/1` in `Cinder.Acquisition` for a standard series, or `deduplicate/2` in
 `Cinder.Acquisition.Anime` for anime. Each builds its own link key and its own merge of a link's
 copies, which the comment above it describes, and hands both to `Release.per_indexer_rows/3`, the

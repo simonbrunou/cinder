@@ -271,9 +271,10 @@ defmodule Cinder.Indexers.Parity.Rows do
   merged rows run out.
 
   Native's `search_tv/3` returns a link once per query that found it. Prowlarr's adapter merges
-  the copies of one link into one row with both origins, and returns copies whose links differ
-  as rows of their own. On prod (#1914) it merged none of the Usenet releases both its queries
-  found: each copy carried a link of its own. A merged row stands for each indexer that returned
+  into one row with both origins the copies of one link, and the copies from one indexer that
+  carry one guid. It returns the other copies as rows of their own. Before the guid rule
+  (#1929), on prod (#1914) it merged none of the Usenet releases both its queries found: each
+  copy carried a link of its own. A merged row stands for each indexer that returned
   a copy of its link (`Release.per_indexer_rows/3`), so its origins can include one its own
   indexer never answered; it counts once, never once per origin.
   """
