@@ -519,9 +519,9 @@ kind passes on broken code or fails on correct code.
 - `Native.Lease` runs once per test process, one per partition of a bare `mix test`, and keys
   each slot by indexer id. A test's sandbox rollback lets the next test's first indexer take the
   same id. A test that leaves a spacing longer than the test config's `spacing_ms` on an indexer
-  restarts the lease in `on_exit`, from an `async: false` module, with
-  `Supervisor.terminate_child(Cinder.Supervisor, Native.Lease)` and then
-  `Supervisor.restart_child/2`, so no test of another module asks the lease meanwhile. On #1671
+  restarts the lease and `Native.Lease.Carry` in `on_exit`, from an `async: false` module, as
+  `Cinder.Acquisition.Indexer.CardigannRetryDelayTest` does, so no test of another module asks
+  the lease meanwhile. A lease restarted alone carries the gap (#1771). On #1671
   (PR #1836) a test of a 60 s `requestDelay` left that gap behind, and the next test with an
   indexer of that id timed out at 60 s.
 

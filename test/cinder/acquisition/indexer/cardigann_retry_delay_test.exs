@@ -20,9 +20,12 @@ defmodule Cinder.Acquisition.Indexer.CardigannRetryDelayTest do
     ConfigCase.put_env(Native, clock: fn -> @now end)
 
     # The lease keeps the slot's `requestDelay` gap for this indexer id, which the next test's
-    # indexer reuses: a fresh lease starts with none.
+    # indexer reuses, and a restart of the lease alone carries it (#1771): a fresh lease over a
+    # fresh carry starts with none.
     on_exit(fn ->
       :ok = Supervisor.terminate_child(Cinder.Supervisor, Native.Lease)
+      :ok = Supervisor.terminate_child(Cinder.Supervisor, Native.Lease.Carry)
+      {:ok, _carry} = Supervisor.restart_child(Cinder.Supervisor, Native.Lease.Carry)
       {:ok, _lease} = Supervisor.restart_child(Cinder.Supervisor, Native.Lease)
     end)
   end

@@ -6,9 +6,12 @@ defmodule Cinder.Acquisition.IndexerSource.Native.LeaseTest do
   # decides when each request ends.
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   @moduletag :capture_log
 
   alias Cinder.Acquisition.IndexerSource.Native.Lease
+  alias Cinder.Acquisition.IndexerSource.Native.Lease.Carry
 
   setup do
     %{clock: start_supervised!({Agent, fn -> 0 end})}
@@ -245,6 +248,325 @@ defmodule Cinder.Acquisition.IndexerSource.Native.LeaseTest do
 
       assert_receive {:done, :waiter, {:not_run, {:skipped, :deadline}}}
       refute_received {:running, :waiter}
+    end
+  end
+
+  # A named lease the test supervisor restarts, so a kill hands its carried state to the next
+  # process (#1771). Each test gets its own name: the module is async.
+  defp lease_name, do: :"#{inspect(__MODULE__)}.#{System.unique_integer([:positive])}"
+
+  defp start_named_lease(clock, config, name \\ lease_name()) do
+    on_exit(fn -> :ets.delete(Carry.table(), name) end)
+
+    start_supervised!(
+      {Lease, name: name, clock: fn -> Agent.get(clock, & &1) end, config: fn -> config end}
+    )
+
+    name
+  end
+
+  defp restart(lease) do
+    old = GenServer.whereis(lease)
+    monitor = Process.monitor(old)
+    Process.exit(old, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^old, :killed}
+    await_restart(lease, old)
+  end
+
+  defp await_restart(lease, old, rounds \\ 200) do
+    case GenServer.whereis(lease) do
+      pid when is_pid(pid) and pid != old -> pid
+      _not_yet when rounds > 0 -> Process.sleep(5) && await_restart(lease, old, rounds - 1)
+      _never -> flunk("#{inspect(lease)} never restarted")
+    end
+  end
+
+  # A process that runs one request like `holder/4`, then stays alive: on `:again` it asks once
+  # more for the same indexer, tells the test `{:running, {tag, :again}}` once granted and holds
+  # that slot until the next `:finish`.
+  defp lingering_holder(lease, key, tag) do
+    test_pid = self()
+    run = &Lease.run(lease, key, [deadline_at: far_deadline()], &1)
+
+    pid =
+      start_supervised!(
+        {Task,
+         fn ->
+           answer =
+             run.(fn ->
+               send(test_pid, {:running, tag})
+
+               receive do
+                 :finish -> tag
+               end
+             end)
+
+           send(test_pid, {:done, tag, answer})
+
+           receive do
+             :again ->
+               run.(fn ->
+                 send(test_pid, {:running, {tag, :again}})
+
+                 receive do
+                   :finish -> tag
+                 end
+               end)
+           end
+
+           receive do
+             :never -> :ok
+           end
+         end},
+        id: make_ref()
+      )
+
+    await_seen(lease, pid)
+    pid
+  end
+
+  # Waits until `pid` no longer holds `key`'s slot: the lease reads a holder's death from its own
+  # monitor, which no message of the test orders.
+  defp await_freed(lease, key, pid, rounds \\ 200) do
+    cond do
+      holder_pid(lease, key) != pid -> :ok
+      rounds > 0 -> Process.sleep(5) && await_freed(lease, key, pid, rounds - 1)
+      true -> flunk("#{inspect(pid)} still holds #{inspect(key)}")
+    end
+  end
+
+  # Waits until a call sits in the mailbox of the suspended process `pid`.
+  defp await_queued_call(pid, rounds \\ 200) do
+    case Process.info(pid, :messages) do
+      {:messages, [_call | _rest]} -> :ok
+      _empty when rounds > 0 -> Process.sleep(5) && await_queued_call(pid, rounds - 1)
+      _never -> flunk("no call reached #{inspect(pid)}")
+    end
+  end
+
+  describe "a lease that restarts" do
+    test "a request the old process granted keeps its slot, and the next one waits for its end and the spacing",
+         %{clock: clock} do
+      lease = start_named_lease(clock, spacing_ms: 5_000)
+      first = lingering_holder(lease, 1, :first)
+      assert_receive {:running, :first}
+
+      restart(lease)
+      _second = holder(lease, 1, :second)
+      assert holder_pid(lease, 1) == first
+
+      # The release reaches the new process: the first holder stays alive after it.
+      set_clock(clock, 1_000)
+      finish(first, :first)
+      set_clock(clock, 5_999)
+      assert holder_pid(lease, 1) == nil
+
+      set_clock(clock, 6_000)
+      check(lease)
+      assert_receive {:running, :second}
+    end
+
+    test "a request that ended before the restart keeps its spacing", %{clock: clock} do
+      lease = start_named_lease(clock, spacing_ms: 60_000)
+      first = holder(lease, 1, :first)
+      assert_receive {:running, :first}
+      finish(first, :first)
+
+      restart(lease)
+      _second = holder(lease, 1, :second)
+      set_clock(clock, 59_999)
+      assert holder_pid(lease, 1) == nil
+
+      set_clock(clock, 60_000)
+      check(lease)
+      assert_receive {:running, :second}
+    end
+
+    test "a holder that releases after the restart and asks again gets the slot after the spacing",
+         %{clock: clock} do
+      lease = start_named_lease(clock, spacing_ms: 5_000)
+      first = lingering_holder(lease, 1, :first)
+      assert_receive {:running, :first}
+
+      restart(lease)
+      finish(first, :first)
+      send(first, :again)
+      await_seen(lease, first)
+      set_clock(clock, 4_999)
+      assert holder_pid(lease, 1) == nil
+
+      set_clock(clock, 5_000)
+      check(lease)
+      assert_receive {:running, {:first, :again}}
+    end
+
+    test "a holder of the old process that dies frees the slot, with the spacing from its death",
+         %{clock: clock} do
+      lease = start_named_lease(clock, spacing_ms: 5_000)
+      first = holder(lease, 1, :first)
+      assert_receive {:running, :first}
+
+      restart(lease)
+      _second = holder(lease, 1, :second)
+      set_clock(clock, 1_000)
+      Process.exit(first, :kill)
+      await_freed(lease, 1, first)
+      set_clock(clock, 5_999)
+      assert holder_pid(lease, 1) == nil
+
+      set_clock(clock, 6_000)
+      check(lease)
+      assert_receive {:running, :second}
+    end
+
+    test "a release the old process dies with goes again to the process that carried the slot",
+         %{clock: clock} do
+      lease = start_named_lease(clock, spacing_ms: 5_000)
+      first = lingering_holder(lease, 1, :first)
+      assert_receive {:running, :first}
+
+      old = GenServer.whereis(lease)
+      :erlang.suspend_process(old)
+      send(first, :finish)
+      await_queued_call(old)
+      restart(lease)
+      assert_receive {:done, :first, {:ran, :first}}, 2_000
+
+      _second = holder(lease, 1, :second)
+      set_clock(clock, 4_999)
+      assert holder_pid(lease, 1) == nil
+
+      set_clock(clock, 5_000)
+      check(lease)
+      assert_receive {:running, :second}
+    end
+
+    test "a waiter the old process carried as the holder before its grant went out frees the slot unused",
+         %{clock: clock} do
+      name = lease_name()
+      on_exit(fn -> :ets.delete(Carry.table(), name) end)
+      config = fn -> [spacing_ms: 5_000] end
+      spec = {Lease, name: name, clock: fn -> Agent.get(clock, & &1) end, config: config}
+      old = start_supervised!(Supervisor.child_spec(spec, id: :old, restart: :temporary))
+
+      first = holder(name, 1, :first)
+      assert_receive {:running, :first}
+      waiter = lingering_holder(name, 1, :waiter)
+      finish(first, :first)
+
+      # The old process granted the waiter, carried it and died before the grant went out.
+      %{^waiter => ref} =
+        :sys.get_state(old).indexers[1].background
+        |> :queue.to_list()
+        |> Map.new(fn {pid, ref, _monitor, _delay} -> {pid, ref} end)
+
+      :erlang.suspend_process(waiter)
+      stop_supervised!(:old)
+      :ets.insert(Carry.table(), {name, %{1 => {{waiter, ref, 0}, nil}}})
+      start_supervised!(Supervisor.child_spec(spec, id: :new))
+      assert holder_pid(name, 1) == waiter
+      :erlang.resume_process(waiter)
+
+      assert_receive {:done, :waiter, {:not_run, {:skipped, :deadline}}}
+      _next = holder(name, 1, :next)
+      assert_receive {:running, :next}
+    end
+
+    test "a holder whose release the restart lost frees its slot, as used, when it asks again",
+         %{clock: clock} do
+      name = lease_name()
+      test_pid = self()
+
+      asker =
+        start_supervised!(
+          {Task,
+           fn ->
+             receive do
+               :ask ->
+                 answer = Lease.run(name, 1, [deadline_at: far_deadline()], fn -> :asked end)
+                 send(test_pid, {:done, :asker, answer})
+             end
+           end},
+          id: make_ref()
+        )
+
+      # What a release sent while no lease was registered leaves: the slot carried as held.
+      :ets.insert(Carry.table(), {name, %{1 => {{asker, make_ref(), 0}, nil}}})
+      lease = start_named_lease(clock, [spacing_ms: 5_000], name)
+      assert holder_pid(lease, 1) == asker
+
+      send(asker, :ask)
+      await_freed(lease, 1, asker)
+      set_clock(clock, 4_999)
+      assert holder_pid(lease, 1) == nil
+
+      set_clock(clock, 5_000)
+      check(lease)
+      assert_receive {:done, :asker, {:ran, :asked}}
+    end
+
+    # Its own supervisor, since the test supervisor allows any number of restarts: three crashes
+    # in 5 s end this one, as they would end `Cinder.Supervisor`.
+    test "a lease that crashes freeing a carried holder restarts once, without that holder", %{
+      clock: clock
+    } do
+      name = lease_name()
+      on_exit(fn -> :ets.delete(Carry.table(), name) end)
+      config = fn -> raise "the spacing cannot be read" end
+      spec = {Lease, name: name, clock: fn -> Agent.get(clock, & &1) end, config: config}
+
+      supervisor =
+        start_supervised!(%{
+          id: :supervisor,
+          start: {Supervisor, :start_link, [[spec], [strategy: :one_for_one]]},
+          type: :supervisor
+        })
+
+      first = holder(name, 1, :first)
+      assert_receive {:running, :first}
+      old = GenServer.whereis(name)
+      set_clock(clock, 1_000)
+      Process.exit(first, :kill)
+      await_restart(name, old)
+
+      # The default spacing still counts from the holder's death.
+      _next = holder(name, 1, :next)
+      set_clock(clock, 2_999)
+      assert holder_pid(name, 1) == nil
+
+      set_clock(clock, 3_000)
+      check(name)
+      assert_receive {:running, :next}
+      assert Process.alive?(supervisor)
+    end
+
+    test "a release to a named lease that stays down ends after its retries", %{clock: clock} do
+      name = lease_name()
+      on_exit(fn -> :ets.delete(Carry.table(), name) end)
+      spec = {Lease, name: name, clock: fn -> Agent.get(clock, & &1) end, config: fn -> [] end}
+      start_supervised!(Supervisor.child_spec(spec, id: :lease, restart: :temporary))
+      first = holder(name, 1, :first)
+      assert_receive {:running, :first}
+
+      # The ten retries sleep 100 ms in all, and a release with no cap never ends.
+      stop_supervised!(:lease)
+      send(first, :finish)
+      assert_receive {:done, :first, {:ran, :first}}, 10_000
+    end
+
+    test "a carried row the new process cannot read leaves it empty, with one warning", %{
+      clock: clock
+    } do
+      name = lease_name()
+      :ets.insert(Carry.table(), {name, %{1 => :not_an_entry}})
+
+      {lease, log} = with_log(fn -> start_named_lease(clock, [spacing_ms: 5_000], name) end)
+
+      assert [_one] = Regex.scan(~r/cannot read its carried state/, log)
+      assert log =~ inspect(name)
+      assert :sys.get_state(lease).indexers == %{}
+      _next = holder(lease, 1, :next)
+      assert_receive {:running, :next}
     end
   end
 end

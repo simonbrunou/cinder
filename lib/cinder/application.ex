@@ -54,7 +54,10 @@ defmodule Cinder.Application do
         # search past its deadline or its heap is killed without touching the caller.
         {Task.Supervisor, name: Cinder.Acquisition.IndexerSource.Native.TaskSupervisor},
         # One request at a time to each configured indexer, spaced 2 s apart, manual searches
-        # first (#1655). A search process that dies holding a slot frees it.
+        # first (#1655). A search process that dies holding a slot frees it. The carry, started
+        # first, keeps each indexer's holder and spacing across a restart of the lease, but not
+        # its waiters (#1771).
+        Cinder.Acquisition.IndexerSource.Native.Lease.Carry,
         Cinder.Acquisition.IndexerSource.Native.Lease,
         # Owns each per-indexer Test a page starts, so closing the page does not cancel it, and
         # the runner that holds each running Test's mark (#1660).
