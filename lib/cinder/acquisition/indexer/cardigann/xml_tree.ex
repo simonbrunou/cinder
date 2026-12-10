@@ -153,6 +153,95 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlTree do
   end
 
   @doc """
+  The tree of element `root` and its descendants, leaving out each descendant numbered in
+  `removed` with its own descendants (#1904). The kept elements are numbered again in document
+  order from 0, so a kept element whose number is below every number in `removed` gets its old
+  number minus `root`'s. The text is `text/3` of `root` with the same `removed`. Each element's
+  previous sibling is its nearest earlier sibling that stays, and `root` has neither a parent
+  nor a previous sibling. Every number in `removed` is one of `root`'s descendants.
+  """
+  @spec subtree(t(), non_neg_integer(), [non_neg_integer()]) :: t()
+  def subtree(tree, root, removed) do
+    {_name, _attributes, _parent, _previous, base, root_last, _stop} = element(tree, root)
+    cuts = cuts(tree, Enum.sort(removed))
+    numbers = sums(cuts, fn {first, last, _start, _stop} -> {last, last - first + 1} end)
+    bytes = sums(cuts, fn {_first, _last, start, stop} -> {stop, stop - start} end)
+    firsts = MapSet.new(cuts, &elem(&1, 0))
+    new = fn id -> id - root - below(numbers, id) end
+
+    elements =
+      for id <- kept_ids(root, root_last, cuts, []) do
+        {name, attributes, parent, previous, start, last, stop} = element(tree, id)
+
+        {parent, previous} =
+          if id == root,
+            do: {-1, -1},
+            else: {new.(parent), kept_previous(tree, previous, firsts, new)}
+
+        {name, attributes, parent, previous, start - base - below(bytes, start), new.(last),
+         stop - base - below(bytes, stop)}
+      end
+
+    %__MODULE__{elements: List.to_tuple(elements), text: text(tree, root, removed)}
+  end
+
+  # The outermost removed elements, each `{first, last, text_start, text_stop}`, in document
+  # order: a removed element inside another is cut with it.
+  defp cuts(tree, sorted), do: cuts(tree, sorted, -1, [])
+
+  defp cuts(_tree, [], _skip, acc), do: Enum.reverse(acc)
+  defp cuts(tree, [id | rest], skip, acc) when id <= skip, do: cuts(tree, rest, skip, acc)
+
+  defp cuts(tree, [id | rest], _skip, acc) do
+    {_name, _attributes, _parent, _previous, start, last, stop} = element(tree, id)
+    cuts(tree, rest, last, [{id, last, start, stop} | acc])
+  end
+
+  # The kept numbers from `id` to `last`, skipping each cut range.
+  defp kept_ids(id, last, _cuts, acc) when id > last, do: Enum.reverse(acc)
+
+  defp kept_ids(id, last, [{id, cut_last, _start, _stop} | rest], acc),
+    do: kept_ids(cut_last + 1, last, rest, acc)
+
+  defp kept_ids(id, last, cuts, acc), do: kept_ids(id + 1, last, cuts, [id | acc])
+
+  # Each cut's key (its last number, or its text stop), with the running total of what the cuts
+  # up to it take out, as a tuple sorted by key: the cuts are disjoint and in document order.
+  defp sums(cuts, key_size) do
+    cuts
+    |> Enum.map_reduce(0, fn cut, total ->
+      {key, size} = key_size.(cut)
+      {{key, total + size}, total + size}
+    end)
+    |> elem(0)
+    |> List.to_tuple()
+  end
+
+  # What the cuts whose key is at most `at` take out.
+  defp below(sums, at), do: below(sums, at, 0, tuple_size(sums))
+
+  defp below(sums, at, low, high) when low < high do
+    mid = div(low + high, 2)
+
+    if elem(elem(sums, mid), 0) <= at,
+      do: below(sums, at, mid + 1, high),
+      else: below(sums, at, low, mid)
+  end
+
+  defp below(_sums, _at, 0, _high), do: 0
+  defp below(sums, _at, low, _high), do: elem(elem(sums, low - 1), 1)
+
+  # A kept element's previous sibling past every removed one, renumbered, or -1. A removed
+  # sibling is the first of its cut, since their parent stays.
+  defp kept_previous(_tree, -1, _firsts, _new), do: -1
+
+  defp kept_previous(tree, previous, firsts, new) do
+    if MapSet.member?(firsts, previous),
+      do: kept_previous(tree, elem(element(tree, previous), 3), firsts, new),
+      else: new.(previous)
+  end
+
+  @doc """
   Each marker's needle size and the sorted offsets where the needle starts in the tree's text,
   overlapping ones included, for `select/3`. An empty needle starts nowhere: every element holds
   it, as AngleSharp's `:contains("")` matches every one.

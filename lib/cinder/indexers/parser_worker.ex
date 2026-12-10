@@ -96,11 +96,16 @@ defmodule Cinder.Indexers.ParserWorker do
   its first descendant, as Prowlarr's `dom.Matches(sel) ? dom : QuerySelector(dom, sel)` does;
   `attribute` nil reads the text, with every descendant that a `remove` selector matches taken out
   first; a non-empty `case` reports the first of its selectors that matches the element or a
-  descendant, as `{:case, selector}`, or nil. Every selector first goes through
-  `Cinder.Indexers.Selector.compile/2`, whose `:contains()` rewrite the worker applies: it gives
-  the marker attribute to every element whose text holds the needle. `run/3` runs each selector
-  whole: the parts `compile/2` splits off are for the load check, so a `:has()` lexbor cannot
-  parse ends the worker, as `td:has(b[border=1])` does.
+  descendant, as `{:case, selector}`, or nil. A field with both matches its `case` keys once
+  those descendants are gone, as Prowlarr's `HandleSelector` does (#1904), on a copy of the row
+  without them, where the keys' own `:contains()` markers are given again on the text left. A
+  key there sees the element's ancestors and siblings up to the row and nothing outside it,
+  where Prowlarr's sees the whole page; a `dateheader` field's row is the element it tries. With
+  no such descendant, the keys match the element as the page has it. Every selector first goes
+  through `Cinder.Indexers.Selector.compile/2`, whose `:contains()` rewrite the worker applies:
+  it gives the marker attribute to every element whose text holds the needle. `run/3` runs each
+  selector whole: the parts `compile/2` splits off are for the load check, so a `:has()` lexbor
+  cannot parse ends the worker, as `td:has(b[border=1])` does.
 
   Tests point `config :cinder, :parser_worker_erl` at a stub in place of `erl_path/0`.
   """
@@ -175,7 +180,7 @@ defmodule Cinder.Indexers.ParserWorker do
   answers the same once the worker queries it. The worker skips each selector a row never
   reaches: every field selector when no row matches, a field's `case` keys and `remove` selectors
   when its selector found nothing, the `case` keys after one that matched, and `remove` selectors
-  on a field with a `case` key or an attribute. A selector that crashes lexbor answers `:crash`.
+  on a field with an attribute and no `case` key. A selector that crashes lexbor answers `:crash`.
 
   The plan's optional keys are #1679's. `after: n` above 0 reads each group of a row and the `n`
   rows below it as one row: the group's later rows are emptied into the first, which is read on
@@ -384,7 +389,8 @@ defmodule Cinder.Indexers.ParserWorker do
         selector.selector,
         field.attribute,
         Enum.map(removes, & &1.selector),
-        Enum.map(cases, & &1.selector)
+        Enum.map(cases, & &1.selector),
+        marks(cases)
       }
 
       {:ok, {worker_field, [selector | removes ++ cases]}}
@@ -1178,13 +1184,30 @@ defmodule Cinder.Indexers.ParserWorker do
     ArgumentError -> throw({__MODULE__, :refused, where})
   end
 
-  defp field_value(row, {selector, attribute, removes, cases}, number_attribute, where) do
+  defp field_value(
+         row,
+         {selector, attribute, removes, cases, case_marks},
+         number_attribute,
+         where
+       ) do
     case field_element(row, selector, where) do
-      nil -> nil
-      element when cases != [] -> case_value(element, cases, where)
-      element when attribute != nil -> element |> LazyHTML.attribute(attribute) |> List.first()
-      element when removes != [] -> text_without(element, removes, number_attribute, where)
-      element -> LazyHTML.text(element)
+      nil ->
+        nil
+
+      element when cases != [] and removes != [] ->
+        removed_case_value(row, element, {removes, cases, case_marks}, number_attribute, where)
+
+      element when cases != [] ->
+        case_value(element, cases, where)
+
+      element when attribute != nil ->
+        element |> LazyHTML.attribute(attribute) |> List.first()
+
+      element when removes != [] ->
+        text_without(element, removes, number_attribute, where)
+
+      element ->
+        LazyHTML.text(element)
     end
   end
 
@@ -1204,9 +1227,53 @@ defmodule Cinder.Indexers.ParserWorker do
     end
   end
 
-  # `LazyHTML.query/2` also matches the element itself, which `remove` leaves in place: Prowlarr removes
-  # what `QuerySelectorAll` on the element finds, its descendants.
+  # `remove` with `case` (#1904): Prowlarr's `HandleSelector` takes the removed descendants out
+  # first, then matches the case keys. With nothing removed the keys match the element as the
+  # page has it. Otherwise they match on a copy of the row: the removed descendants and their
+  # subtrees left out, and the keys' `:contains()` markers given again on the text that is left.
+  # A key matches in the row's context only: the copy holds nothing outside the row.
+  defp removed_case_value(row, element, {removes, cases, marks}, number_attribute, where) do
+    {own, removed} = removed(element, removes, number_attribute, where)
+
+    if MapSet.size(removed) == 0 do
+      case_value(element, cases, where)
+    else
+      names = MapSet.new(marks, &elem(&1, 0))
+      pruned = row |> LazyHTML.to_tree() |> pruned(number_attribute, removed, names)
+      {marked, _text, _next} = mark_nodes(pruned, marks, nil, 0)
+      copy = LazyHTML.from_tree(marked)
+      copy |> query("[#{number_attribute}=\"#{own}\"]", where) |> case_value(cases, where)
+    end
+  end
+
+  # The nodes without the elements numbered in `removed`, and without the marker attributes
+  # in `names`.
+  defp pruned(nodes, number_attribute, removed, names) do
+    Enum.flat_map(nodes, fn
+      {tag, attributes, children} when is_binary(tag) ->
+        {_name, number} = List.keyfind(attributes, number_attribute, 0, {nil, nil})
+
+        if MapSet.member?(removed, number) do
+          []
+        else
+          attributes = Enum.reject(attributes, &MapSet.member?(names, elem(&1, 0)))
+          [{tag, attributes, pruned(children, number_attribute, removed, names)}]
+        end
+
+      other ->
+        [other]
+    end)
+  end
+
   defp text_without(element, removes, number_attribute, where) do
+    {_own, removed} = removed(element, removes, number_attribute, where)
+    element |> LazyHTML.to_tree() |> tree_text(number_attribute, removed) |> IO.iodata_to_binary()
+  end
+
+  # The element's number, and the numbers of the descendants its `remove` selectors match.
+  # `LazyHTML.query/2` also matches the element itself, which `remove` leaves in place: Prowlarr
+  # removes what `QuerySelectorAll` on the element finds, its descendants.
+  defp removed(element, removes, number_attribute, where) do
     [own] = LazyHTML.attribute(element, number_attribute)
 
     removed =
@@ -1215,7 +1282,7 @@ defmodule Cinder.Indexers.ParserWorker do
       |> MapSet.new()
       |> MapSet.delete(own)
 
-    element |> LazyHTML.to_tree() |> tree_text(number_attribute, removed) |> IO.iodata_to_binary()
+    {own, removed}
   end
 
   defp tree_text(nodes, number_attribute, removed) when is_list(nodes),

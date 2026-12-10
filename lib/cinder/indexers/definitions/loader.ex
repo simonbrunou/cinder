@@ -109,6 +109,10 @@ defmodule Cinder.Indexers.Definitions.Loader do
     which every v11 `cookie` login declares.
   - #1681: a `login.captcha` of `type: image` on a `form` login, which the admin solves in the
     indexer form. Another type, or a captcha on another method, reads `login_captcha`.
+  - #1904: a selector block that sets both `remove` and `case` (`selector_remove_case`). A
+    search field and a `rows.dateheaders` block match their case keys after the removal, within
+    the row (for `dateheaders`, within the element the block tries)
+    (`Cinder.Indexers.ParserWorker`, `Cinder.Acquisition.Indexer.Cardigann.XmlRows`).
 
   Every other flag is off: `{:login, "oneurl"}` and `login_captcha` among them. Some codes that
   are off are reported only for some uses:
@@ -117,7 +121,6 @@ defmodule Cinder.Indexers.Definitions.Loader do
     know, so the nine legacy charsets and UTF-8 load;
   - `rows_after` (`rows.after` above 0) and `rows_dateheaders` only on a search with an XML
     path, since #1679 reads them on HTML pages only;
-  - `selector_remove_case` for a selector block that sets both `remove` and `case`;
   - `download_before_pathselector` for a `before.pathselector`, and
     `download_before_queryseparator` for a `before.queryseparator` other than `&`. No v11
     definition at Prowlarr/Indexers `56b20b19` sets either.
@@ -154,7 +157,8 @@ defmodule Cinder.Indexers.Definitions.Loader do
   #     six of them (#1839).
   # 14: the definitions store keeps the category names of each copy that parses with its result
   #     (#2151), which the boot re-check fills in for every stored copy.
-  @revision 14
+  # 15: a selector block with both `remove` and `case` loads (#1904).
+  @revision 15
 
   @field_filters ~w(querystring timeparse dateparse regexp re_replace split replace trim prepend
                     append tolower toupper base64decode base64encode urldecode urlencode
@@ -288,7 +292,7 @@ defmodule Cinder.Indexers.Definitions.Loader do
               rows_dateheaders: false,
               selector_case: true,
               selector_remove: true,
-              selector_remove_case: false,
+              selector_remove_case: true,
               field_modifier: false
             ] ++
               Enum.map(@row_filters, &{{:row_filter, &1}, &1 in @built_row_filters}) ++
@@ -968,7 +972,7 @@ defmodule Cinder.Indexers.Definitions.Loader do
   defp walk(_value, _path), do: []
 
   # A selector block with `remove` and `case`: Prowlarr matches the case keys after the removal,
-  # which Cinder does not build (#1679), so it stays off.
+  # which a search field does since #1904. The code stays listed, as every built feature is.
   defp remove_case_use(%{remove: remove, case: [_ | _]}) when is_binary(remove),
     do: [:selector_remove_case]
 

@@ -1,6 +1,6 @@
 defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRowsTest do
   # `XmlRows.values/4` on a feed that fills the fetch cap, inside the search processes' heap cap
-  # (#1870).
+  # (#1870), and on a row whose `remove` and `case` field reads its keys on a subtree (#1904).
   use ExUnit.Case, async: true
 
   import Cinder.CardigannFixtures
@@ -49,5 +49,25 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRowsTest do
            }
 
     assert List.last(rows)["title"] == "Dune.2021.x1080p-G1000"
+  end
+
+  # A field with `remove` and `case` matches its keys on the row's `XmlTree.subtree/3` (#1904),
+  # whose root has no parent. A `~` step from the root of a row that is not its parent's first
+  # child reads that parent, and a root that kept a parent number raised there.
+  test "a remove and case field reads a row after a sibling without raising" do
+    field = %{"selector" => "c", "remove" => "i", "case" => obj([{"r ~ z", "1"}, {"b", "2"}])}
+
+    definition =
+      rss_like(fn definition ->
+        definition
+        |> put_in(["search", "rows"], %{"selector" => "r"})
+        |> put_in(["search", "fields"], obj([{"title", %{"selector" => "c"}}, {"k", field}]))
+      end)
+
+    {:ok, definition} = Loader.load(bytes(definition))
+    feed = "<rss><z/><r><c><i>x</i><b>y</b></c></r></rss>"
+
+    assert XmlRows.values(feed, definition, %{}, ~U[2026-12-10 12:00:00Z]) ==
+             {:ok, [%{"title" => "xy", "k" => {:case, "b"}}]}
   end
 end

@@ -20,7 +20,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
   3. the rows selector and each field's selector and `case` keys are rendered with the search
      variables and pass `Cinder.Acquisition.Indexer.Cardigann.XmlSelector.compile/2`; a template
      that does not render, or a rendering the gate refuses, is `{:error, :definition_error}`;
-  4. `XmlTree.select/3` runs each once on all the elements, where an element's name is matched
+  4. `XmlTree.select/3` runs each once on all the elements (step 5 runs some `case` keys again
+     on one row), where an element's name is matched
      by its local part (`attr` for `torznab:attr`, as a CSS type selector reads an XML element)
      and its case (`pubDate`), and a `:contains` marker matches each element whose text content
      holds its needle. No Floki call runs (#1870): Floki's `HTMLTree` for a selector such as
@@ -31,7 +32,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
      when it matches, else the row's first matching descendant: its `attribute`, nil when the
      element has none, or else its text content, every descendant text node joined. A field with
      `case` gives `{:case, key}` for the first key that matches the field's element or one of its
-     descendants, and nil when none does, as an HTML field does.
+     descendants, and nil when none does, as an HTML field does. When a `remove` selector also
+     matches a descendant of the element, the keys match once those descendants are gone, as
+     Prowlarr's `HandleSelector` does (#1904): `XmlTree.select/3` runs them again on that row's
+     `XmlTree.subtree/3` without the removed descendants, with their `:contains` markers found
+     in its text. A key there sees the element's ancestors and siblings up to the row and
+     nothing outside it, where Prowlarr's sees the whole page.
 
   Every marker name holds a random token, so a page cannot write one.
   """
@@ -85,13 +91,7 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
          {:ok, planned} <- plan_fields(fields, variables, now, token) do
       selectors = [rows | Enum.flat_map(planned, &[&1.selector | &1.cases ++ &1.removes])]
 
-      marks =
-        for s <- selectors,
-            s != nil,
-            {needle, n} <- Enum.with_index(s.needles),
-            do: {marker(s.token, n), needle}
-
-      {:ok, %{rows: rows, fields: planned, marks: marks}}
+      {:ok, %{rows: rows, fields: planned, marks: needle_marks(selectors)}}
     end
   end
 
@@ -194,9 +194,36 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
   defp value(field, row, tree) do
     case within(field.found, row, XmlTree.last(tree, row)) do
       nil -> nil
-      id when field.keys != [] -> case_key(field, id, XmlTree.last(tree, id))
+      id when field.keys != [] -> case_key(field, row, id, tree)
       id -> read(tree, id, field.attribute, removed(field, id, tree))
     end
+  end
+
+  # `remove` with `case` (#1904): Prowlarr's `HandleSelector` takes the removed descendants out
+  # first, then matches the case keys. With nothing removed the keys match the element as the
+  # page has it. Otherwise they match on the row's `XmlTree.subtree/3` without the removed
+  # descendants, with the keys' `:contains` markers found again in its text: in the row's
+  # context only.
+  defp case_key(field, row, id, tree) do
+    case removed(field, id, tree) do
+      [] ->
+        first_key(field.keys, field.case_found, id, XmlTree.last(tree, id))
+
+      removed ->
+        subtree = XmlTree.subtree(tree, row, removed)
+        marks = XmlTree.marks(subtree, needle_marks(field.cases))
+        found = Enum.map(field.cases, &matches(subtree, &1, marks))
+        at = id - row
+        first_key(field.keys, found, at, XmlTree.last(subtree, at))
+    end
+  end
+
+  # Each compiled selector's `:contains` markers with their needles.
+  defp needle_marks(selectors) do
+    for s <- selectors,
+        s != nil,
+        {needle, n} <- Enum.with_index(s.needles),
+        do: {marker(s.token, n), needle}
   end
 
   # `remove` (#1679): the numbers of the element's descendants a `remove` selector matches,
@@ -230,9 +257,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
     if low < tuple_size(ids) and elem(ids, low) <= last, do: elem(ids, low)
   end
 
-  defp case_key(field, id, last) do
-    field.keys
-    |> Enum.zip(field.case_found)
+  defp first_key(keys, case_found, id, last) do
+    keys
+    |> Enum.zip(case_found)
     |> Enum.find_value(fn {key, found} -> if within(found, id, last), do: {:case, key} end)
   end
 

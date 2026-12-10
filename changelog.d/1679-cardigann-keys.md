@@ -21,6 +21,5 @@
   `{:cardigann_grab, kind}`, and a refusal from the address or secret check keeps that check's
   failure. An `infohash` that finds no hash is `{:cardigann_grab, :infohash_not_found}` and a header
   Cinder cannot send `{:cardigann_grab, :bad_headers}`, each a capped retry. `before.pathselector`,
-  a `before.queryseparator` other than `&`, `remove` beside `case`, and `rows.after` or
-  `rows.dateheaders` on a search with an XML path still read as not supported. The loader raised its
-  revision to 7.
+  a `before.queryseparator` other than `&`, and `rows.after` or `rows.dateheaders` on a search with
+  an XML path still read as not supported. The loader raised its revision to 7.
