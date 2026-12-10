@@ -559,7 +559,7 @@ defmodule Cinder.Subtitles.SyncTest do
     end)
 
     task = Task.async(fn -> Sync.analyze_video(video) end)
-    assert_receive {:engine_started, engine}, 5_000
+    assert_receive {:engine_started, engine}, DiskTask.timeout_ms()
     File.write!(path, external)
     send(engine, :release)
 
