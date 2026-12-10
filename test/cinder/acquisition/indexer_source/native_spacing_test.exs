@@ -306,7 +306,9 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
   describe "an indexer that answered before its next query was held back" do
     # A TV search on one warmed indexer: its id query answers one row, and while it holds the
     # slot the test queues `holder` ahead of the text query. `holder` runs inside the slot.
-    defp answered_then_held(holder) do
+    # `deadline_ms`, when given, applies to the TV search alone: the warm-up runs at Native's
+    # default deadline, since Native reads the deadline when each search starts.
+    defp answered_then_held(holder, deadline_ms \\ nil) do
       indexer = indexer!(:newznab, "one.example")
       test_pid = self()
 
@@ -331,6 +333,10 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
       })
 
       {:ok, [], _report} = Native.search("tt9999999")
+
+      if deadline_ms,
+        do: ConfigCase.put_env(Native, clock: fn -> @now end, deadline_ms: deadline_ms)
+
       search = Task.async(fn -> Native.search_tv(81_189, "Show", 1) end)
       assert_receive {:id_query, stub}, 5_000
 
@@ -354,14 +360,18 @@ defmodule Cinder.Acquisition.IndexerSource.NativeSpacingTest do
     end
 
     test "a text query the deadline cut keeps the id query's rows and reads as asked" do
-      ConfigCase.put_env(Native, clock: fn -> @now end, deadline_ms: 1_000)
-
+      # The text query waits out the whole deadline behind the holder. The id query, one request
+      # on the warmed indexer plus the holder's setup, has to answer inside it: 2 s is headroom
+      # for a loaded host. At 1 s a 1.1 s id query missed it and the search read as all skipped.
       {indexer, answer} =
-        answered_then_held(fn _indexer ->
-          receive do
-            :finish -> :ok
-          end
-        end)
+        answered_then_held(
+          fn _indexer ->
+            receive do
+              :finish -> :ok
+            end
+          end,
+          2_000
+        )
 
       assert {:ok, [%{title: "Show S01E01"}], report} = answer
       assert outcomes(report) == %{indexer.id => :asked}
