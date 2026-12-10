@@ -51,8 +51,11 @@ defmodule Cinder.Indexers.Parity do
     `prowlarr_map`. A configured indexer with no Prowlarr id, or with two, has its cells
     uncovered; a Prowlarr id in a row with no entry, and an entry naming no checked indexer, are
     reported by id and keep the verdict from pass.
-  - **Timing cut** (point 10). Per try, rows published after the first seam call of either side
-    started are dropped on both sides; a row with no publication time stays.
+  - **Timing cut** (point 10). Per try, the cut time is the start of the first seam call of
+    either side. In each aligned call pair, a row of either side published after it drops every
+    row of its configured indexer, title and size from both sides, whatever their own times
+    (`Rows.cut/3`, #1970). A row of a Prowlarr indexer the map does not name keys by its
+    Prowlarr id instead. A row with no publication time drops no other row.
   - **Rows left out.** A Native report that leaves an indexer `{:not_asked, _}` in a call (the
     structured book search) drops that indexer's rows from that call on both sides. In a
     `:movie_imdb` search, every indexer without `:movie_imdb` in `kinds` and with no id-scoped
@@ -712,6 +715,7 @@ defmodule Cinder.Indexers.Parity do
 
     pairs
     |> Rows.apply_differences(subset, ctx.map)
+    |> Enum.map(&Rows.cut(&1, cut, ctx.map))
     |> Enum.map(fn {p, n} ->
       not_asked =
         for {{"native", cid}, %{outcome: {:not_asked, _}}} <- Rows.report(n.outcome).indexers,
@@ -723,7 +727,7 @@ defmodule Cinder.Indexers.Parity do
           call
           | outcome:
               Rows.map_rows(call.outcome, fn rows ->
-                rows |> cut_rows(cut) |> Rows.drop_cids(side, not_asked, ctx.map)
+                Rows.drop_cids(rows, side, not_asked, ctx.map)
               end)
         }
       end
@@ -732,9 +736,6 @@ defmodule Cinder.Indexers.Parity do
     end)
     |> Enum.unzip()
   end
-
-  defp cut_rows(rows, nil), do: rows
-  defp cut_rows(rows, cut), do: Rows.cut(rows, cut)
 
   defp total(counts), do: counts |> Map.values() |> Enum.sum()
 

@@ -57,7 +57,8 @@ defmodule Cinder.Indexers.Parity.Text do
     "Native stops asking an indexer whose credentials are rejected (#1619).",
     "Native has no admin caps, spaces requests per indexer, and retries once, not twice (#1619).",
     "A grab-time limit backs a Native indexer off (#1619).",
-    "Prowlarr drops a second copy of a release across indexers by its guid; Native rows carry none."
+    "Prowlarr drops a second copy of a release across indexers by its guid; Native rows carry none.",
+    "Native reads a date with no zone as UTC; Prowlarr reads it on its host's clock, so a pick that ranks or waits by publication time can differ (#1970)."
   ]
 
   @doc """

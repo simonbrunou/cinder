@@ -41,6 +41,24 @@ defmodule Cinder.Indexers.Parity.Rows do
   that the indexer answers Prowlarr's id query and Native asks it by text, `:order` leaves the
   call's free-text Native rows in Native's order behind its id-scoped ones, and `:row_cap` never
   caps that indexer's Prowlarr rows, since Native has no id-scoped row of it to count.
+
+  ## The timing cut
+
+  `cut/3` runs on each aligned call pair after the known differences and before the rows left
+  out. It takes the rows of either side published after the cut time and their keys: the
+  configured indexer and the `{title, size}` that `count_keys/1` counts. A row of a Prowlarr
+  indexer the map does not name keys by its own Prowlarr id instead, so it matches no other
+  indexer's row. It then drops every row of that key from both sides, whatever its own
+  publication time. A row with no publication time marks no key, so it goes only when a copy of
+  its key is dated after the cut. A call that returned an error keeps its outcome and marks no
+  key.
+
+  The two sources can date one row on different clocks (#1970). Native reads a date with no zone
+  as UTC (`Cinder.Acquisition.Indexer.Cardigann.DotnetDate`). Prowlarr's `dateparse` filter
+  writes a time read with no zone at its host's UTC offset (`CardigannBase.ApplyFilters` at
+  `b0b5774`), so a `dd/MM/yyyy` date is midnight on Prowlarr's host clock. A cut that dropped
+  each side's late rows alone would drop one copy of a row both sides returned and report a row
+  difference that only the clocks make.
   """
 
   alias Cinder.Acquisition.IndexerSource.Prowlarr
@@ -234,13 +252,41 @@ defmodule Cinder.Indexers.Parity.Rows do
 
   # --- the cut and the rows left out ---
 
-  @doc "Drops each row published after `cut`; a row with no publication time stays."
-  @spec cut([map()], DateTime.t()) :: [map()]
-  def cut(rows, cut) do
-    Enum.reject(rows, fn row ->
-      match?(%DateTime{}, Map.get(row, :published_at)) and
-        DateTime.after?(row.published_at, cut)
-    end)
+  @doc """
+  The timing cut on one aligned call pair: drops, from both sides, every row whose configured
+  indexer (`cid/3`, or the Prowlarr id of an indexer the map does not name) and `{title, size}`
+  (the key `count_keys/1` counts) match a row of either side published after `cut`. See the
+  moduledoc. An error outcome stays as it is; a `nil` cut drops nothing.
+  """
+  @spec cut({map(), map()}, DateTime.t() | nil, map()) :: {map(), map()}
+  def cut(pair, nil, _map), do: pair
+
+  def cut({p, n}, cut, map) do
+    late =
+      for {side, call} <- [prowlarr: p, native: n],
+          row <- rows(call.outcome) || [],
+          late?(row, cut),
+          into: MapSet.new(),
+          do: cut_key(side, row, map)
+
+    {%{p | outcome: map_rows(p.outcome, &drop_late_keys(&1, :prowlarr, late, map))},
+     %{n | outcome: map_rows(n.outcome, &drop_late_keys(&1, :native, late, map))}}
+  end
+
+  defp drop_late_keys(rows, side, late, map),
+    do: Enum.reject(rows, &MapSet.member?(late, cut_key(side, &1, map)))
+
+  defp late?(row, cut),
+    do:
+      match?(%DateTime{}, Map.get(row, :published_at)) and DateTime.after?(row.published_at, cut)
+
+  # A row of a Prowlarr indexer the map does not name has no configured indexer: it keys by its
+  # own Prowlarr id, apart from every other indexer's rows.
+  defp cut_key(side, row, map) do
+    case cid(side, row, map) do
+      nil -> {{side, Map.get(row, :indexer_id)}, count_key(row)}
+      cid -> {cid, count_key(row)}
+    end
   end
 
   @doc "Drops the rows whose configured indexer is in `cids`."
