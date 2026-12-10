@@ -241,15 +241,27 @@ defmodule Cinder.Acquisition.Anime do
   """
   def episode_candidates(releases, context, wanted_ids) do
     titles = titles(context)
+    season_one = season_one_episodes(context)
 
     Enum.map(releases, fn release ->
-      parsed = parse_anime_release(release, context, titles)
+      parsed = parse_anime_release(release, context, titles, season_one)
 
       case resolve_release(parsed, context, wanted_ids, titles) do
         [resolved] -> freeze_mapping(parsed, resolved, context, titles)
         [] -> parsed
       end
     end)
+  end
+
+  # The episode numbers of the context's season 1, sorted, each once.
+  defp season_one_episodes(context) do
+    numbers =
+      for %{season_number: 1, episode_number: number} <- Map.get(context, :episodes, []),
+          is_integer(number),
+          uniq: true,
+          do: number
+
+    Enum.sort(numbers)
   end
 
   defp freeze_mapping(parsed, resolved, context, titles) do
@@ -321,7 +333,7 @@ defmodule Cinder.Acquisition.Anime do
     }
   end
 
-  defp parse_anime_release(release, context, titles) do
+  defp parse_anime_release(release, context, titles, season_one) do
     parser_context = %{
       kind: :series,
       titles: titles.parser_titles,
@@ -329,9 +341,11 @@ defmodule Cinder.Acquisition.Anime do
       allow_unscoped_standard: allow_unscoped_standard?(release, context),
       year: context.year,
       scene_titles: titles.scene_titles,
-      # A release title gets the `S01 01-26` reading Nyaa.si's inserted `S01` needs (#1951).
-      # The mapping snapshot leaves it out, so the import preflight never reads it.
-      read_season_one_range: true
+      # A release title gets the `S01 01-26` reading Nyaa.si's inserted `S01` needs (#1951), and
+      # the bare `S01` reading over season 1's episode numbers (#1952). The mapping snapshot
+      # leaves both keys out, so the import preflight never reads them.
+      read_season_one_range: true,
+      season_one_episodes: season_one
     }
 
     # A parity compare parses an episode release's title and context once, however many times it

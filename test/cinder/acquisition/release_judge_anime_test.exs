@@ -4,7 +4,8 @@ defmodule Cinder.Acquisition.ReleaseJudgeAnimeTest do
   import Cinder.AnimeFixtures, only: [neutral_anime_policy: 1]
   import Cinder.IndexerStubs, only: [anime_sweep_pick: 4]
 
-  alias Cinder.Acquisition.{Release, ReleaseJudge}
+  alias Cinder.Acquisition.{Anime, Release, ReleaseJudge}
+  alias Cinder.Download.Intent
 
   @gb 1_000_000_000
   @now ~U[2026-07-13 12:00:00Z]
@@ -510,6 +511,82 @@ defmodule Cinder.Acquisition.ReleaseJudgeAnimeTest do
       assert {:ok, %{assignments: [assignment], waiting: waiting}} = ReleaseJudge.pick(judged)
       assert assignment.episode_ids == [11]
       assert waiting == %{episode_ids: [12], retry_at: ~U[2026-07-14 12:00:00Z]}
+    end
+  end
+
+  # Nyaa.si's definition can insert ` S01 ` into a whole-season batch name with no episode number,
+  # and the release-title parse reads it as every season 1 episode of the series (#1952). The
+  # names are four that #1687's prod search judged at `:role`.
+  describe "a season batch named `<title> S01`" do
+    @bebop_ids Enum.to_list(101..126)
+
+    @bebop %{
+      kind: :series,
+      title: "Cowboy Bebop",
+      year: 1998,
+      tvdb_id: 76_885,
+      aliases: [],
+      # A season 0 special numbered past season 1's last episode, which the batch never covers.
+      episodes:
+        Enum.map(1..26, &%{id: 100 + &1, season_number: 1, episode_number: &1}) ++
+          [%{id: 200, season_number: 0, episode_number: 27}],
+      mappings:
+        Enum.map(1..26, fn number ->
+          %{
+            identity: %{
+              source: "cinder",
+              scheme: "standard",
+              namespace: "canonical",
+              canonical_value: "S01E" <> String.pad_leading(Integer.to_string(number), 2, "0")
+            },
+            precedence: :manual,
+            episode_ids: [100 + number],
+            evidence: %{"kind" => "canonical_standard"}
+          }
+        end)
+    }
+
+    @batches [
+      "[Polarwindz] Cowboy Bebop S01 (BD 1080p HEVC Opus)",
+      "[NRN] Cowboy Bebop S01 1080p 10Bit X265 BDRip AAC 5.1 Dual Audio",
+      "[Yūrei] Cowboy Bebop S01 [BD 1080p x265 10bit Opus 5.1 Dual Audio]",
+      "[Shiniori-Raws] Cowboy Bebop S01 (BD 960x720 x264 Hi10P AAC)"
+    ]
+
+    defp batch_releases, do: Enum.map(@batches, &episode_release(&1, size: 30 * @gb))
+
+    test "covers the 26 wanted episodes and is kept with verdict :ok" do
+      releases = batch_releases()
+
+      for release <- Anime.episode_candidates(releases, @bebop, @bebop_ids) do
+        assert %Release{role: :story, resolved_episode_ids: @bebop_ids} = release
+        assert Intent.valid_mapping_snapshot?(release.mapping_snapshot, :episode, @bebop_ids)
+      end
+
+      # No resolution preference, since the household default (1080p, 720p) gives the 960x720
+      # batch `{:rejected, :wrong_resolution}`.
+      judged =
+        ReleaseJudge.judge(releases, {:anime_episodes, @bebop, @bebop_ids},
+          anime_policy: policy(),
+          preferred_resolutions: [],
+          now: @now
+        )
+
+      assert Enum.map(judged.rows, &{&1.release.title, &1.dropped_at, &1.verdict}) ==
+               Enum.map(@batches, &{&1, nil, :ok})
+    end
+
+    test "is dropped at :mapping when one of the 26 episodes is not wanted" do
+      wanted = List.delete(@bebop_ids, 126)
+
+      judged =
+        ReleaseJudge.judge(batch_releases(), {:anime_episodes, @bebop, wanted},
+          anime_policy: policy(),
+          now: @now
+        )
+
+      assert Enum.map(judged.rows, &{&1.release.title, &1.dropped_at}) ==
+               Enum.map(@batches, &{&1, :mapping})
     end
   end
 end

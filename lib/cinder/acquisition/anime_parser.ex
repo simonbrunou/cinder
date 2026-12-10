@@ -19,6 +19,14 @@ defmodule Cinder.Acquisition.AnimeParser do
   scene numbering group carries the alias's name and that name points at one season. When the
   scene title is the matched title, a bare number the parser accepts after it is an episode of
   that season, and a range after its `S01` reads nothing.
+
+  Two decisions cover a name with no episode number (#1952). In a context with
+  `read_season_one_range: true`, `<title> S01` reads as every season 1 episode the context's
+  `season_one_episodes` lists, for any series, within the limits the comment on
+  `season_one_batch_coordinates/3` gives; `S02` or a later season token reads nothing. A name
+  with no season token and no episode number, such as "[X] Cowboy Bebop (BD 1080p)", reads
+  nothing, for a single-season series too: a movie, a soundtrack, an artbook and a whole-series
+  batch can all have that name.
   """
 
   alias Cinder.Catalog.TitleAlias
@@ -405,7 +413,7 @@ defmodule Cinder.Acquisition.AnimeParser do
 
     coordinates =
       standard_coordinates_for_match(title, remainder, direct_only?, context) ||
-        season_one_range_coordinates(remainder, scene_title_won?, context)
+        season_one_coordinates(remainder, scene_title_won?, context)
 
     if direct_only? and is_nil(coordinates) and standard_coordinates(remainder, context, false),
       do: :blocked,
@@ -427,6 +435,11 @@ defmodule Cinder.Acquisition.AnimeParser do
   defp maybe_unscoped_standard_coordinates(title, context) do
     if Map.get(context, :allow_unscoped_standard, false),
       do: unscoped_standard_coordinates(title, context)
+  end
+
+  defp season_one_coordinates(remainder, scene_title_won?, context) do
+    season_one_range_coordinates(remainder, scene_title_won?, context) ||
+      season_one_batch_coordinates(remainder, scene_title_won?, context)
   end
 
   # Nyaa.si's definition can insert ` S01 ` after the title of a batch name, so
@@ -481,11 +494,95 @@ defmodule Cinder.Acquisition.AnimeParser do
   defp season_one_range_years?(_year_before, _year_after, _context), do: false
 
   defp season_one_range_tail_refused?(remainder, matched) do
-    tail_start = byte_size(matched)
-    tail = binary_part(remainder, tail_start, byte_size(remainder) - tail_start)
+    tail = tail_after(remainder, matched)
 
     Regex.match?(~r/(?<![\p{L}\p{N}])S[0-9]{1,3}(?![\p{L}\p{N}])/iu, tail) or
       typed_special(tail) != nil
+  end
+
+  # With its Sonarr-compatibility option on, Nyaa.si's definition can also insert ` S01 ` into a
+  # whole-season batch name that holds no episode number, so "[X] Show (BD 1080p)" can arrive as
+  # "[X] Show S01 (BD 1080p)" (#1952). It inserts it only into an anime-category name with no
+  # season token, no ` - 01 [` episode token and no `Movie`, `Movies`, `OVA` or `OAV` word, so a
+  # movie named "[X] Show (Subtitle)" can arrive as "[X] Show S01 (Subtitle)". This fallback reads
+  # such a name as every season 1 episode in `season_one_episodes`, the episode numbers of the
+  # series' season 1 that `Cinder.Acquisition.Anime` puts in the release-title context, as
+  # #1952's triage decided. The `S01` follows a title which is no scene title, with only
+  # separators between them, and may be followed by the series' own year in brackets
+  # (`S01 (1998)`, from "[X] Show (1998) (BD 1080p)"); a year before the `S01` reads nothing, as
+  # the triage decided. It reads nothing when the list is empty or longer than 100, or when any
+  # of these follows the `S01`: another coordinate, a season token, a typed special, a
+  # four-digit number such as a year (`S01 2019-2020`), a part of the season (`Part 1`, `Vol.2`,
+  # `Batch 001`, `Cour II`, `Part Two`, `2nd Part`, but not `Batch 1080p`), one episode (`EP05`,
+  # `第05話`), a later season, several seasons or a half of one named in words (`2nd Season`,
+  # `Season II`, `Season I+II`, `Seasons`, `1st Cour`, but not `1st Season`), or one of the words
+  # `Movie`, `Movies`, `Film`, `Films`, `Gekijouban`, `OVA`, `OVAs`, `OAV`, `OAVs`, `OAD`, `OADs`,
+  # `ONA`, `ONAs`, `Special`, `Specials`, `OST`, `Soundtrack` and `Soundtracks`. The import
+  # preflight's frozen context carries neither `read_season_one_range` nor the list, so it never
+  # reads it.
+  defp season_one_batch_coordinates(
+         remainder,
+         false = _scene_title_won?,
+         %{read_season_one_range: true, season_one_episodes: episodes} = context
+       )
+       when is_binary(remainder) and is_list(episodes) and episodes != [] and
+              length(episodes) <= @max_range do
+    with [matched | year] <- Regex.run(season_one_batch_pattern(), remainder),
+         true <- Enum.all?(episodes, &(is_integer(&1) and &1 >= 0)),
+         true <- season_one_batch_read?(remainder, matched, year, context) do
+      values = Enum.map(episodes, &standard_value("1", Integer.to_string(&1)))
+      [coordinate("standard", values)]
+    else
+      _refused -> nil
+    end
+  end
+
+  defp season_one_batch_coordinates(_remainder, _scene_title_won?, _context), do: nil
+
+  defp season_one_batch_read?(remainder, matched, year, context) do
+    season_one_batch_year?(year, context) and
+      not malformed_coordinate_tail?(remainder, matched, context) and
+      not season_one_range_tail_refused?(remainder, matched) and
+      not season_one_batch_tail_refused?(remainder, matched)
+  end
+
+  defp season_one_batch_pattern,
+    do: ~r/^[\s._\-–—]*S01(?![\p{L}\p{N}])(?:\s+(?|\(\s*([0-9]{4})\s*\)|\[\s*([0-9]{4})\s*\]))?/iu
+
+  defp season_one_batch_year?([], _context), do: true
+  defp season_one_batch_year?([year], context), do: own_year?(year, context)
+
+  # `malformed_coordinate_tail?/3` reads a year, `Part 1`, `Vol.2`, `Disc 1` and `Batch 01` as
+  # metadata and no `EP05` or `第05話` as a coordinate, so "S01 2019-2020", "S01 Part 1",
+  # "S01 EP05" and "S01 (2nd Season)" each pass it.
+  defp season_one_batch_tail_refused?(remainder, matched) do
+    tail = tail_after(remainder, matched)
+    Enum.any?(season_one_batch_tail_refusals(), &Regex.match?(&1, tail))
+  end
+
+  defp season_one_batch_tail_refusals,
+    do: [
+      ~r/(?<![\p{L}\p{N}])[0-9]{4}(?![\p{L}\p{N}])/u,
+      ~r/(?<![\p{L}\p{N}])(?:movies?|films?|gekijouban|ovas?|oavs?|oads?|onas?|specials?|ost|soundtracks?)(?![\p{L}\p{N}])/iu,
+      # A part of the season: `Part 1`, `Vol.2`, `Batch 001`, `Cour II`, `Part XI`, `Part Two`. A
+      # resolution such as `Batch 1080p`, `Batch 480i` or `Batch 960x720` is no part.
+      ~r/(?<![\p{L}\p{N}])(?:vol(?:ume)?|disc|disk|part|cour|batch)[\s._-]*(?:[0-9]{1,3}(?![0-9pix])|(?:x{0,2}(?:i{1,3}|iv|vi{0,3}|ix)|x{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?![\p{L}\p{N}]))/iu,
+      # One episode: `EP05`, `Ep.05`, `第05話`, but no resolution such as `EP 1080p` or `EP 480i`.
+      ~r/(?<![\p{L}\p{N}])ep\.?\s*[0-9]{1,4}(?![0-9pix])|第\s*[0-9]+\s*[话話集]/iu,
+      # A later season named in words, or several: `2nd Season`, `The Final Season`, `Season Two`,
+      # `Season II`, `Seasons One and Two`.
+      ~r/(?<![\p{L}\p{N}])(?:(?!1st)[0-9]+(?:st|nd|rd|th)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|final)[\s._-]+season/iu,
+      ~r/(?<![\p{L}\p{N}])season[\s._-]+(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|x{0,2}(?:i{2,3}|iv|vi{0,3}|ix)|x{1,2}i?)(?![\p{L}\p{N}])/iu,
+      ~r/(?<![\p{L}\p{N}])seasons(?![\p{L}\p{N}])/iu,
+      ~r/(?<![\p{L}\p{N}])season[\s._-]+(?:i|one)[\s._-]*(?:\+|&|and|-|–|—|~|〜|・|\||,|\/|to|thru|through|plus)[\s._-]*(?:(?:[2-9]|1[0-2]|ten)(?![\s._-]*bit|\.[0-9](?![0-9]))|two|three|four|five|six|seven|eight|nine|eleven|twelve|x{0,2}(?:i{2,3}|iv|vi{0,3}|ix)|x{1,2}i?)(?![\p{L}\p{N}])/iu,
+      # A half or a part of a season named by its order: `1st Cour`, `Second Cour`, `2nd Part`.
+      ~r/(?<![\p{L}\p{N}])(?:[0-9]+(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|final)[\s._-]+(?:cour|part)(?![\p{L}\p{N}])/iu
+    ]
+
+  # What follows `matched`, the anchored match at the start of `remainder`.
+  defp tail_after(remainder, matched) do
+    tail_start = byte_size(matched)
+    binary_part(remainder, tail_start, byte_size(remainder) - tail_start)
   end
 
   defp unscoped_standard_coordinates(title, context) do

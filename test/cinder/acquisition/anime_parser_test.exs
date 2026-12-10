@@ -679,14 +679,6 @@ defmodule Cinder.Acquisition.AnimeParserTest do
                %{group: "Erai-raws", role: :unknown, coordinates: [], invalid_coordinate: true}
     end
 
-    test "keeps a bare S01 with no range unread", %{bebop: context} do
-      assert AnimeParser.parse("[Polarwindz] Cowboy Bebop S01 (BD 1080p HEVC Opus)", context) ==
-               %{group: "Polarwindz", role: :unknown, coordinates: []}
-
-      assert AnimeParser.parse("[Erai-raws] Cowboy Bebop S01 [1080p][BATCH]", context) ==
-               %{group: "Erai-raws", role: :unknown, coordinates: []}
-    end
-
     test "keeps a range wider than 100 episodes unread" do
       context = %{
         kind: :series,
@@ -1018,6 +1010,279 @@ defmodule Cinder.Acquisition.AnimeParserTest do
     end
   end
 
+  # A batch named `<title> S01` with no episode number covers every season 1 episode the context
+  # lists (#1952). With its Sonarr-compatibility option on, Nyaa.si's definition can insert that
+  # `S01` into a name with no season token.
+  describe "a bare S01 with no episode number" do
+    setup do
+      %{
+        bebop: %{
+          kind: :series,
+          titles: ["Cowboy Bebop"],
+          year: 1998,
+          allow_unscoped_standard: true,
+          read_season_one_range: true,
+          season_one_episodes: Enum.to_list(1..26)
+        }
+      }
+    end
+
+    # The four names #1687's prod search judged at `:role`, and a name #1951's tests kept unread.
+    @bare_season_names [
+      "[Polarwindz] Cowboy Bebop S01 (BD 1080p HEVC Opus)",
+      "[NRN] Cowboy Bebop S01 1080p 10Bit X265 BDRip AAC 5.1 Dual Audio",
+      "[Yūrei] Cowboy Bebop S01 [BD 1080p x265 10bit Opus 5.1 Dual Audio]",
+      "[Shiniori-Raws] Cowboy Bebop S01 (BD 960x720 x264 Hi10P AAC)",
+      "[Erai-raws] Cowboy Bebop S01 [1080p][BATCH]"
+    ]
+
+    test "reads each name as season 1 episodes 1 to 26", %{bebop: context} do
+      for title <- @bare_season_names do
+        assert %{role: :story, coordinates: [%{scheme: "standard", values: values}]} =
+                 AnimeParser.parse(title, context)
+
+        assert values == season_one_codes(1..26), title
+      end
+    end
+
+    test "reads the episode numbers the context lists, not a count", %{bebop: context} do
+      context = %{context | season_one_episodes: [1, 2, 5]}
+
+      assert %{role: :story, coordinates: [%{scheme: "standard", values: values}]} =
+               AnimeParser.parse("[X] Cowboy Bebop S01 [BD 1080p]", context)
+
+      assert values == ["S01E01", "S01E02", "S01E05"]
+    end
+
+    # Nyaa.si's definition writes `S01 (1998)` from `(1998) (BD 1080p)`. #1952's brief refuses a
+    # year between the title and `S01`.
+    test "reads S01 followed by the series' own year, and no year before S01", %{bebop: context} do
+      for title <- [
+            "[X] Cowboy Bebop S01 (1998) [BD 1080p]",
+            "[X] Cowboy Bebop S01 [1998] [BD 1080p]"
+          ] do
+        assert %{role: :story, coordinates: [%{values: values}]} =
+                 AnimeParser.parse(title, context)
+
+        assert length(values) == 26, title
+      end
+
+      for title <- [
+            "[X] Cowboy Bebop (1998) S01 [BD 1080p]",
+            "[X] Cowboy Bebop [1998] S01 [BD 1080p]",
+            "[X] Cowboy Bebop 1998 S01 [BD 1080p]",
+            "[X] Cowboy Bebop - 1998 - S01 [BD 1080p]",
+            "[X] Cowboy Bebop (2001) S01 [BD 1080p]",
+            "[X] Cowboy Bebop 2001 S01 [BD 1080p]",
+            "[X] Cowboy Bebop S01 (2001) [BD 1080p]",
+            "[X] Cowboy Bebop S01 [2001] [BD 1080p]",
+            "[X] Cowboy Bebop S01 [BD 1080p] 2001",
+            "[X] Cowboy Bebop S01 [BD 1080p] (1998)"
+          ] do
+        assert_unread(title, context)
+      end
+
+      assert_unread("[X] Cowboy Bebop S01 (1998) [BD 1080p]", %{context | year: nil})
+    end
+
+    test "reads nothing when season 1 lists no episode or more than 100", %{bebop: context} do
+      title = "[X] Cowboy Bebop S01 [BD 1080p]"
+
+      assert %{coordinates: [%{values: values}]} =
+               AnimeParser.parse(title, %{context | season_one_episodes: Enum.to_list(1..100)})
+
+      assert length(values) == 100
+
+      for episodes <- [[], Enum.to_list(1..101)] do
+        assert_unread(title, %{context | season_one_episodes: episodes})
+      end
+    end
+
+    test "reads nothing in a context without read_season_one_range or the episode list", %{
+      bebop: context
+    } do
+      for context <- [
+            Map.delete(context, :read_season_one_range),
+            Map.delete(context, :season_one_episodes)
+          ],
+          title <- @bare_season_names do
+        assert %{role: :unknown, coordinates: []} = AnimeParser.parse(title, context)
+      end
+    end
+
+    test "reads nothing after a scene title, or when a word sits before S01" do
+      context = %{
+        kind: :series,
+        titles: ["Cowboy Bebop", "Bebop Arc"],
+        year: 1998,
+        allow_unscoped_standard: true,
+        read_season_one_range: true,
+        season_one_episodes: Enum.to_list(1..26)
+      }
+
+      # An alias with no scene title counts as the series' own name (#1958).
+      assert %{role: :story} = AnimeParser.parse("[X] Bebop Arc S01 [BD 1080p]", context)
+
+      scene_context =
+        Map.put(context, :scene_titles, [
+          %{title: "Bebop Arc", season: 2, source: "tvdb", namespace: "default"}
+        ])
+
+      assert_unread("[X] Bebop Arc S01 [BD 1080p]", scene_context)
+      assert_unread("[X] Cowboy Bebop Complete S01 [BD 1080p]", context)
+      assert_unread("[X] Cowboy Bebop (1998) Foo S01 [BD 1080p]", context)
+    end
+
+    test "reads nothing when a coordinate, a season token or a typed special follows S01", %{
+      bebop: context
+    } do
+      for title <- [
+            "[X] Cowboy Bebop S01 [BD 1080p] 05",
+            "[X] Cowboy Bebop S01 E05 [BD 1080p]",
+            "[X] Cowboy Bebop S01 + S02 [BD 1080p]",
+            "[X] Cowboy Bebop S01 Recap [BD 1080p]",
+            "[X] Cowboy Bebop S01 2019-2020 [BD 1080p]",
+            "[X] Cowboy Bebop S01 - 001 ~ 366 [BD 1080p]"
+          ] do
+        assert_unread(title, context)
+      end
+    end
+
+    # Nyaa.si's definition inserts no `S01` into a name holding Movie, Movies, OVA or OAV, so it
+    # can write a movie whose name lacks those words as `<title> S01 (<subtitle>)`.
+    test "reads nothing when a movie, special or soundtrack word follows S01", %{bebop: context} do
+      assert %{role: :story} =
+               AnimeParser.parse("[X] Cowboy Bebop S01 (Ovation Filmed Movies4K) [BD]", context)
+
+      assert_unread("[X] Cowboy Bebop S01 (Knockin on Heavens Door Movie) [BD]", context)
+
+      for word <-
+            ~w(Movie Movies Film Films Gekijouban OVA OVAs OAV OAVs OAD OADs ONA ONAs Special
+            Specials OST Soundtrack Soundtracks movie SPECIALS) do
+        assert_unread("[X] Cowboy Bebop S01 (#{word}) [BD]", context)
+      end
+
+      assert_unread("[X] Cowboy Bebop S01_Film [BD]", context)
+    end
+
+    # `malformed_coordinate_tail?/3` reads `Part 1` and `Vol.2` as metadata and no `EP05` as a
+    # coordinate, so a part of the season, one episode or a later season named in words would read
+    # as the whole season 1.
+    test "reads nothing when a part, an episode or a season in words follows S01", %{
+      bebop: context
+    } do
+      for tail <- [
+            "Part 1",
+            "(Part 2)",
+            "- Part 2",
+            "Vol 1",
+            "Vol.2",
+            "Volume 3",
+            "Disc 1",
+            "[BD Disk 3]",
+            "Cour 2",
+            "Cour II",
+            "- Part II",
+            "- Part Two",
+            "Vol. IV",
+            "Disc One",
+            "Part XI",
+            "Cour XII",
+            "Part Seven",
+            "Batch 01",
+            "Batch 001",
+            "Vol 100",
+            "EP05",
+            "Ep.05",
+            "第05話",
+            "第 5 集",
+            "(2nd Season)",
+            "Second Season",
+            "The Final Season",
+            "3rd_Season",
+            "(Last Season)",
+            "(Season Two)",
+            "(1st Cour)",
+            "(2nd Cour)",
+            "(Second Cour)",
+            "(Fifth Cour)",
+            "(2nd Part)",
+            "(Second Part)",
+            "(Sixth Season)",
+            "(Twelfth Season)",
+            "(Season II)",
+            "(Season XI)",
+            "(Season Seven)",
+            "(Seasons One and Two)",
+            "(Season I+II)",
+            "(Season One and Two)",
+            "(Season I-II)",
+            "(Season I~II)",
+            "(Season One to Three)",
+            "(Season I - Season II)",
+            "(Season I – II)",
+            "(Season I 〜 II)",
+            "(Season One through Three)",
+            "(Season I — II)",
+            "(Season I・II)",
+            "(Season I | II)",
+            "(Season One thru Two)",
+            "(Season I+2.1080p)"
+          ] do
+        assert_unread("[X] Cowboy Bebop S01 #{tail} [BD 1080p]", context)
+      end
+
+      assert_unread(
+        "[AriesArtist] Pokemon S01 (1997) EP018 Beauty and The Beach [EA0D0AC6]",
+        %{context | titles: ["Pokemon"], year: 1997}
+      )
+
+      # The same words inside longer ones, a resolution such as `1080p` after them, `Season` with
+      # no ordinal and `1st Season` read as season 1.
+      for tail <- [
+            "(Partial Dub)",
+            "[Volcano]",
+            "(Discord)",
+            "(Episodes)",
+            "(Seasoned)",
+            "[Batch 1080p]",
+            "(BD Batch 720p)",
+            "(BD Batch 480p)",
+            "(BD Batch 480i)",
+            "(BD Batch 960x720)",
+            "(EP 480i)",
+            "(EP 960x720)",
+            "[3rd Party Subs]",
+            "(Last Party)",
+            "(Season Island)",
+            "(Season One + Extras)",
+            "(Season I, Dual Audio)",
+            "(Season One - 10-bit)",
+            "(Season One - 5.1)",
+            "(Season One - Ten Bit)",
+            "(Season One)",
+            "(Season I)",
+            "(Counterpart I)",
+            "(Apart X)",
+            "(EP 1080p)",
+            "[Vol 1080p]",
+            "Batch x265",
+            "(1st Season)",
+            "(First Season)"
+          ] do
+        assert %{role: :story} =
+                 AnimeParser.parse("[X] Cowboy Bebop S01 #{tail} [BD 1080p]", context),
+               tail
+      end
+    end
+
+    # A season-less name can be a movie, a soundtrack, an artbook or a whole-series batch.
+    test "reads nothing from a name with no season token", %{bebop: context} do
+      assert AnimeParser.parse("[Group] Cowboy Bebop (BD 1080p)", context) ==
+               %{group: "Group", role: :unknown, coordinates: []}
+    end
+  end
+
   # #2090: a digit that NFKC folds to ASCII reads as that digit. Any other decimal digit is a
   # letter in a year's place, and in a coordinate's place the name gives no coordinate and carries
   # `invalid_coordinate: true`. Before the fix `parse/2` raised `ArgumentError` under the plain
@@ -1304,6 +1569,19 @@ defmodule Cinder.Acquisition.AnimeParserTest do
     assert base == suffixed
     assert base == suffixed_with_extension
   end
+
+  # A bare `S01` refusal keeps the parse the same name gets with no season 1 episode list.
+  defp assert_unread(title, context) do
+    parsed = AnimeParser.parse(title, context)
+
+    assert parsed == AnimeParser.parse(title, Map.delete(context, :season_one_episodes)),
+           "#{title}: #{inspect(parsed)}"
+
+    assert parsed.role == :unknown, title
+  end
+
+  defp season_one_codes(numbers),
+    do: Enum.map(numbers, &"S01E#{String.pad_leading(Integer.to_string(&1), 2, "0")}")
 
   defp assert_season_one_range(title, context) do
     expected = Enum.map(1..26, &"S01E#{String.pad_leading(Integer.to_string(&1), 2, "0")}")
