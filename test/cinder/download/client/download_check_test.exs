@@ -5,6 +5,16 @@ defmodule Cinder.Download.Client.DownloadCheckTest do
   # `@origin`, and `other.example` is another host.
   use ExUnit.Case, async: true
 
+  # 12 tests here start parser workers, one after another within a test, each worker under
+  # `DownloadCheck`'s default `:login_deadline_ms` of 30,000 ms. Six start three to seven, so their
+  # deadlines add up past ExUnit's 60 s default. The worst, "a password input is read in any case,
+  # after other tags and inputs, to its tag's end", starts one per page: seven, 210 s. A worker
+  # start that finds no paths kept, such as the VM's first, also asks the code server for them
+  # under no deadline (`ParserWorker.system_paths/0`). On a loaded host that test ran out the 60 s
+  # default with its stack in such a call (#2067). 300 s is headroom over the 210 s, not a bound a
+  # loaded host cannot miss.
+  @moduletag timeout: 300_000
+
   alias Cinder.Download.Client.DownloadCheck
   alias Cinder.Download.Client.Fetch
   alias Cinder.NzbFixture
