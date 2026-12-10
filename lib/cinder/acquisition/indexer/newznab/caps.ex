@@ -4,12 +4,13 @@ defmodule Cinder.Acquisition.Indexer.Newznab.Caps do
   with string keys, the same before and after a JSON round trip, so
   `Cinder.Acquisition.IndexerSource.Native.IndexerCaps` stores them as they are:
 
-    * `"modes"`: each search mode the caps mark `available="yes"`, in any case (`search`,
-      `tv-search`, `movie-search`, `audio-search`, `book-search`), with its `supportedParams`
-      split on commas, trimmed and lowercased. A mode with no `supportedParams` lists `q`, as
-      Prowlarr's `NewznabCapabilitiesProvider` reads it (Prowlarr `b0b5774`). A mode that is
-      missing, or whose `available` reads anything but `yes`, lists nothing. `music-search`,
-      which Prowlarr's own caps answer lists, is checked and left out.
+    * `"modes"`: each search mode the caps mark `available="yes"` (`search`, `tv-search`,
+      `movie-search`, `audio-search`, `book-search`), with its `supportedParams` split on
+      commas, trimmed and lowercased. A mode with no `supportedParams` lists `q`, as Prowlarr's
+      `NewznabCapabilitiesProvider` reads it (Prowlarr `b0b5774`). A mode that is missing, or
+      whose `available` is anything but exactly `yes`, lists nothing: Prowlarr compares it with
+      `"yes"` exactly, so `available="Yes"` marks no mode either (#1938). `music-search`, which
+      Prowlarr's own caps answer lists, is checked and left out.
     * `"categories"`: each `category` in the caps' order, as `%{"id" => id, "name" => name,
       "subcats" => subcats}`, and each of its `subcat`s in `subcats` as `%{"id" => id, "name" =>
       name}`. An element with no `name` attribute reads as the name `""`.
@@ -189,7 +190,7 @@ defmodule Cinder.Acquisition.Indexer.Newznab.Caps do
 
     cond do
       available == nil -> :error
-      String.downcase(available) != "yes" -> nil
+      available != "yes" -> nil
       params == nil -> ["q"]
       true -> parse_params(params)
     end
