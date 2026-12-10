@@ -407,7 +407,8 @@ defmodule Cinder.Acquisition.Indexer.CardigannJsonXmlTest do
       assert row.title == "[Group] Фрирен - 01 [1080p] Дюна"
     end
 
-    @passkey "Пароль-ключ"
+    # `é` is outside windows-1251: it goes out as .NET's best fit `e` (#1803).
+    @passkey "Пароль-ключ-é"
 
     # No template reads the passkey: the keywords carry it into the query, so only the value
     # check sees it. A host the keywords fill is no credential host, since the definition cannot

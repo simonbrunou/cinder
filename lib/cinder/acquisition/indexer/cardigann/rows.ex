@@ -7,8 +7,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   The page is read in the definition's charset (`Cinder.Acquisition.Indexer.Cardigann.Charset`,
   #1678), whatever its `Content-Type` says, as Prowlarr's `HttpResponse.Content` reads the
-  request's encoding first. A byte the charset cannot read becomes U+FFFD, so one such byte costs
-  no row. The search path's `response.type` picks the reader:
+  request's encoding first. On a UTF-8 page a byte sequence that is not UTF-8 becomes U+FFFD, so
+  one such byte costs no row, and every byte of a legacy charset reads as a character. The search
+  path's `response.type` picks the reader:
 
   - none: an HTML page. Every selector runs in a `Cinder.Indexers.ParserWorker`: the rows
     selector and each field's selector, rendered first with the search variables, go in as one
