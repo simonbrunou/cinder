@@ -27,6 +27,14 @@ defmodule Cinder.Indexers.ParserWorker do
   arguments. Another process of the same OS user can still read the calling VM's environment from
   `/proc`, so the worker isolates crashes, not secrets (#1715).
 
+  `erl_path/0`'s answer, the boot file arguments and the `-pa` paths are kept in
+  `:persistent_term` under `{Cinder.Indexers.ParserWorker, :system_paths}`. An `erl_path/0` or
+  `command_args/1` call that finds none kept there computes them, asking the code server for the
+  root and the library directories, and keeps them: the VM's first call, and each call that starts
+  before the first one has kept them. Every other call sends the code server no message. The code
+  server answers one call at a time, and tests that timed out while starting a worker on a loaded
+  host were waiting in a code server call (#2104).
+
   The page and the plan go in on its stdin as one Erlang external term behind a 4-byte length.
   The answer comes back on file descriptor 3, which the shell that starts `erl` points at the
   pipe the caller reads, while it points the worker's stdout at `/dev/null`. The VM prints to its
@@ -131,14 +139,7 @@ defmodule Cinder.Indexers.ParserWorker do
 
   @doc "The `erl` the worker starts from: the running system's own ERTS."
   @spec erl_path() :: String.t()
-  def erl_path do
-    Path.join([
-      List.to_string(:code.root_dir()),
-      "erts-#{:erlang.system_info(:version)}",
-      "bin",
-      "erl"
-    ])
-  end
+  def erl_path, do: system_paths().erl
 
   @doc """
   Runs `plan` on `html` in a new worker and answers one list of `{name, value}` per row, in plan
@@ -347,22 +348,44 @@ defmodule Cinder.Indexers.ParserWorker do
   # The full argument list `run/3` hands `env`; public for its test.
   @spec command_args(pos_integer()) :: [String.t()]
   def command_args(deadline_ms) do
-    erl = Application.get_env(:cinder, :parser_worker_erl) || erl_path()
+    paths = system_paths()
+    erl = Application.get_env(:cinder, :parser_worker_erl) || paths.erl
     cpu_seconds = div(deadline_ms + 999, 1000) + 2
 
     ["-i", "PATH=" <> System.get_env("PATH", "/usr/bin:/bin"), "ERL_CRASH_DUMP_BYTES=0"] ++
       ["/bin/sh", "-c", @limits, "sh", Integer.to_string(@address_space_kib)] ++
       [Integer.to_string(cpu_seconds), erl] ++
       ["-noshell", "-noinput", "+S", "1:1", "+fnu"] ++
-      boot_args() ++
-      Enum.flat_map([:elixir, :lazy_html, :cinder], &["-pa", ebin(&1)]) ++
+      paths.boot_args ++
+      paths.code_path ++
       ["-run", Atom.to_string(__MODULE__), "child"]
+  end
+
+  # The moduledoc's "The worker" says when these are computed. Callers that race the first call
+  # each compute the same map, and `:persistent_term.put/2` of an equal value does nothing, so
+  # no global garbage collection follows.
+  defp system_paths do
+    case :persistent_term.get({__MODULE__, :system_paths}, nil) do
+      nil ->
+        root = List.to_string(:code.root_dir())
+
+        paths = %{
+          erl: Path.join([root, "erts-#{:erlang.system_info(:version)}", "bin", "erl"]),
+          boot_args: boot_args(root),
+          code_path: Enum.flat_map([:elixir, :lazy_html, :cinder], &["-pa", ebin(&1)])
+        }
+
+        :persistent_term.put({__MODULE__, :system_paths}, paths)
+        paths
+
+      paths ->
+        paths
+    end
   end
 
   defp ebin(app), do: Path.join(List.to_string(:code.lib_dir(app)), "ebin")
 
-  defp boot_args do
-    root = List.to_string(:code.root_dir())
+  defp boot_args(root) do
     otp_boot = Path.join([root, "bin", "no_dot_erlang"])
 
     cond do
