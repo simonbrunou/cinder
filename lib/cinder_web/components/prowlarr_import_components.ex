@@ -1,9 +1,11 @@
 defmodule CinderWeb.ProwlarrImportComponents do
   @moduledoc """
   The Import from Prowlarr dialog's content in `CinderWeb.IndexersComponent` (#1674), for each
-  phase of a `CinderWeb.ProwlarrImportDialog`: the message of a failed preview with Close, the
-  preview's form, and the report. The component renders it inside its `<.portal>` and
-  `<.focus_wrap>`, and handles its events: `import_change`, `import_submit` and `close`.
+  phase of a `CinderWeb.ProwlarrImportDialog`: a loading line with Cancel while the preview
+  reads, the message of a failed preview with Close, the preview's form, and the report. While
+  the commit runs, the form stays with its rows disabled, a loading line in the row of its Cancel
+  and Import buttons, and Import disabled. The component renders it inside its `<.portal>` and `<.focus_wrap>`,
+  and handles its events: `import_change`, `import_submit` and `close`.
 
   Each preview row is a `<fieldset>` named by Prowlarr's name. A tickable row has its tick (a direct
   row's "Import", a through-Prowlarr row's unticked "Add it through Prowlarr"), its name, and, for a
@@ -28,6 +30,17 @@ defmodule CinderWeb.ProwlarrImportComponents do
 
   attr :dialog, :map, required: true
   attr :myself, :any, required: true
+
+  def import_step(%{dialog: %{phase: :loading}} = assigns) do
+    ~H"""
+    <div id="import-dialog-loading" class="space-y-4" phx-mounted={JS.focus_first()}>
+      <.loading_line text={gettext("Loading…")} />
+      <div class="flex justify-end">
+        <.cancel_button myself={@myself} />
+      </div>
+    </div>
+    """
+  end
 
   def import_step(%{dialog: %{phase: :message}} = assigns) do
     ~H"""
@@ -79,7 +92,11 @@ defmodule CinderWeb.ProwlarrImportComponents do
     """
   end
 
-  def import_step(%{dialog: %{phase: :preview}} = assigns) do
+  # The commit's phase renders the same form, so the browser keeps the typed keys of a commit
+  # that comes back refused; its rows and Import are disabled, and Cancel stays enabled.
+  def import_step(%{dialog: %{phase: phase}} = assigns) when phase in [:preview, :importing] do
+    assigns = assign(assigns, importing?: phase == :importing)
+
     ~H"""
     <div id="import-dialog-preview" class="space-y-4" phx-mounted={JS.focus_first()}>
       <.form
@@ -90,45 +107,49 @@ defmodule CinderWeb.ProwlarrImportComponents do
         phx-target={@myself}
         class="space-y-3"
       >
-        <p
-          :if={@dialog.alert}
-          id="import-alert"
-          role="alert"
-          tabindex="-1"
-          class="alert alert-warning text-sm"
-        >
-          {alert_text(@dialog.alert)}
-        </p>
-        <p :if={@dialog.preview.rows == []} id="import-empty" class="text-sm">
-          {gettext("Prowlarr has no indexer.")}
-        </p>
-        <.import_row
-          :for={row <- @dialog.preview.rows}
-          row={row}
-          dialog={@dialog}
-          choice={@dialog.choices[row.prowlarr_id]}
-          errors={Map.get(@dialog.row_errors, row.prowlarr_id, [])}
-        />
-        <fieldset :if={@dialog.flaresolverr_offer} id="import-flaresolverr" class="space-y-1">
-          <legend class="text-sm">
-            {gettext("Prowlarr uses FlareSolverr at %{url}", url: @dialog.flaresolverr_offer)}
-          </legend>
-          <.input
-            type="checkbox"
-            id="import-flaresolverr-save"
-            name="flaresolverr[save]"
-            value={@dialog.flaresolverr_save}
-            label={gettext("Save it as Cinder's FlareSolverr URL")}
+        <fieldset disabled={@importing?} class="contents">
+          <p
+            :if={@dialog.alert}
+            id="import-alert"
+            role="alert"
+            tabindex="-1"
+            class="alert alert-warning text-sm"
+          >
+            {alert_text(@dialog.alert)}
+          </p>
+          <p :if={@dialog.preview.rows == []} id="import-empty" class="text-sm">
+            {gettext("Prowlarr has no indexer.")}
+          </p>
+          <.import_row
+            :for={row <- @dialog.preview.rows}
+            row={row}
+            dialog={@dialog}
+            choice={@dialog.choices[row.prowlarr_id]}
+            errors={Map.get(@dialog.row_errors, row.prowlarr_id, [])}
           />
+          <fieldset :if={@dialog.flaresolverr_offer} id="import-flaresolverr" class="space-y-1">
+            <legend class="text-sm">
+              {gettext("Prowlarr uses FlareSolverr at %{url}", url: @dialog.flaresolverr_offer)}
+            </legend>
+            <.input
+              type="checkbox"
+              id="import-flaresolverr-save"
+              name="flaresolverr[save]"
+              value={@dialog.flaresolverr_save}
+              label={gettext("Save it as Cinder's FlareSolverr URL")}
+            />
+          </fieldset>
         </fieldset>
-        <div class="mt-4 flex flex-wrap justify-end gap-2">
-          <.button type="button" variant="ghost" id="import-close" phx-click={close_js(@myself)}>
-            {gettext("Cancel")}
-          </.button>
+        <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
+          <%!-- At the left end of the buttons' row: above the rows, the line sat out of view once
+          the preview scrolled to its buttons. --%>
+          <div :if={@importing?} class="mr-auto"><.loading_line text={gettext("Importing…")} /></div>
+          <.cancel_button myself={@myself} />
           <.button
             :if={@dialog.choices != %{}}
             type="submit"
             id="import-submit"
+            disabled={@importing?}
             phx-disable-with={gettext("Importing…")}
           >
             {gettext("Import")}
@@ -241,6 +262,27 @@ defmodule CinderWeb.ProwlarrImportComponents do
         </ul>
       </div>
     </fieldset>
+    """
+  end
+
+  attr :text, :string, required: true
+
+  defp loading_line(assigns) do
+    ~H"""
+    <p id="import-loading" role="status" class="flex items-center gap-2 text-sm">
+      <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+      {@text}
+    </p>
+    """
+  end
+
+  attr :myself, :any, required: true
+
+  defp cancel_button(assigns) do
+    ~H"""
+    <.button type="button" variant="ghost" id="import-close" phx-click={close_js(@myself)}>
+      {gettext("Cancel")}
+    </.button>
     """
   end
 

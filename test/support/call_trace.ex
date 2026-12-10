@@ -29,6 +29,9 @@ defmodule Cinder.CallTrace do
   the one `opts`' `pid:` names, such as a LiveView's `view.pid`: for that one, `fun` returns only
   once the calls it waits for have run, as a `render_submit/3` returns after the view's reply,
   and that process must still live then, or turning its trace off raises.
+  With `spawned: true`, each process the traced one spawns while `fun` runs is traced too, with
+  the processes it spawns in turn, such as the tasks a `Task.Supervisor` starts: `fun` returns
+  only once those calls have run.
   Fails the test when `mfa` names no function. A call to another function that a
   trace pattern set elsewhere matches is left out.
   """
@@ -36,6 +39,7 @@ defmodule Cinder.CallTrace do
   def calls({module, _name, _arity} = mfa, fun, opts \\ []) do
     test_pid = self()
     traced = Keyword.get(opts, :pid, test_pid)
+    flags = if opts[:spawned], do: [:call, :set_on_spawn], else: [:call]
     tracer = start_supervised!({Task, fn -> collect(test_pid, mfa, []) end}, id: make_ref())
 
     Code.ensure_loaded!(module)
@@ -43,17 +47,18 @@ defmodule Cinder.CallTrace do
     assert :erlang.trace_pattern(mfa, [{:_, [], [{:exception_trace}]}], [:local]) == 1,
            "#{inspect(mfa)} matches no function"
 
-    :erlang.trace(traced, true, [:call, {:tracer, tracer}])
+    :erlang.trace(traced, true, [{:tracer, tracer} | flags])
 
     result =
       try do
         fun.()
       after
-        :erlang.trace(traced, false, [:call])
+        :erlang.trace(traced, false, flags)
         :erlang.trace_pattern(mfa, false, [:local])
       end
 
-    ref = :erlang.trace_delivered(traced)
+    # A spawned process can be gone by now, so the wait covers every process.
+    ref = :erlang.trace_delivered(if opts[:spawned], do: :all, else: traced)
     assert_receive {:trace_delivered, _pid, ^ref}
     send(tracer, :done)
     assert_receive {:call_trace, ^tracer, messages}

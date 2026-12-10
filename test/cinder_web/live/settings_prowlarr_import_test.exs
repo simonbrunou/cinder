@@ -62,7 +62,15 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
     Enum.any?(nodes, &(text == nil or LazyHTML.text(&1) =~ text))
   end
 
-  defp open_import(lv), do: lv |> element("#indexers-import") |> render_click()
+  # The preview and the commit answer from their own tasks, so each helper that starts one waits
+  # for its answer.
+  defp open_import(lv) do
+    lv |> element("#indexers-import") |> render_click()
+    render_async(lv)
+  end
+
+  # The commit runs in a task of this supervisor, so a test traces its calls there.
+  defp commits, do: [pid: Process.whereis(ProwlarrImport.TaskSupervisor), spawned: true]
 
   defp target(lv), do: with_target(lv, "#indexers")
 
@@ -111,8 +119,10 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
   defp change(lv, typed),
     do: lv |> target() |> render_change("import_change", form_params(lv, typed))
 
-  defp submit(lv, typed),
-    do: lv |> target() |> render_submit("import_submit", form_params(lv, typed))
+  defp submit(lv, typed) do
+    lv |> target() |> render_submit("import_submit", form_params(lv, typed))
+    render_async(lv)
+  end
 
   defp configured, do: Enum.sort_by(Indexers.list(), & &1.id)
 
@@ -294,7 +304,7 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
         CallTrace.calls(
           {ProwlarrImport, :commit, 4},
           fn -> submit(lv, typed) end,
-          pid: lv.pid
+          commits()
         )
 
       assert [_preview, choices, actor, [save_flaresolverr_url: false]] = call.args
@@ -336,8 +346,11 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
       {_html, [call]} =
         CallTrace.calls(
           {ProwlarrImport, :commit, 4},
-          fn -> lv |> target() |> render_submit("import_submit", params) end,
-          pid: lv.pid
+          fn ->
+            lv |> target() |> render_submit("import_submit", params)
+            render_async(lv)
+          end,
+          commits()
         )
 
       assert [_preview, choices, _actor, _opts] = call.args
@@ -513,6 +526,7 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
         "secrets" => "not a map"
       })
 
+      render_async(lv)
       assert for(c <- configured(), do: {c.prowlarr_indexer_id, c.name}) == [{1, "One"}]
       assert Process.alive?(lv.pid)
 
@@ -521,6 +535,7 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
       |> target()
       |> render_submit("import_submit", %{"rows" => %{"3" => %{"ticked" => "true"}}})
 
+      render_async(lv)
       lv |> target() |> render_change("import_change", %{"rows" => %{"3" => %{"name" => "X"}}})
       assert length(configured()) == 1
       assert has_dialog_element?(lv, "#import-dialog-report")
@@ -541,6 +556,7 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
           "secrets" => secrets
         })
 
+        render_async(lv)
         assert has_dialog_element?(lv, "#import-row-1-errors", "Enter the API key as plain text.")
         assert configured() == []
         lv |> target() |> render_click("close")
@@ -555,9 +571,214 @@ defmodule CinderWeb.SettingsProwlarrImportTest do
       |> target()
       |> render_submit("import_submit", %{"rows" => %{"1" => %{"ticked" => "true"}}})
 
+      render_async(lv)
       lv |> target() |> render_change("import_change", %{"rows" => %{}})
       refute has_element?(lv, "#indexer-dialog")
       assert configured() == []
     end
+  end
+
+  # Prowlarr's indexer list answers only once the test sends `:release` to the process reading
+  # it, which first sends the test `{:reading, pid}`. A read never released answers `:timeout`
+  # after 15 s.
+  defp block_indexers(indexers) do
+    test_pid = self()
+
+    stub_api(fn ->
+      send(test_pid, {:reading, self()})
+
+      receive do
+        :release -> {:ok, indexers}
+      after
+        15_000 -> {:error, :timeout}
+      end
+    end)
+  end
+
+  # The enable switch's click answers while a read is blocked, and its row reads disabled. A page
+  # that waits for the read gives no answer within the 2 s.
+  defp switch_answers(lv, indexer) do
+    task = Task.async(fn -> lv |> element("#indexer-#{indexer.id}-enabled") |> render_click() end)
+    assert {:ok, _html} = Task.yield(task, 2_000), "the switch got no answer while the read ran"
+    assert has_element?(lv, "#indexer-#{indexer.id}-enabled[aria-checked=false]")
+  end
+
+  # The page's process waits on nothing while Prowlarr's reads run (#1852): a page that blocked
+  # on them stopped answering every event and live update, for up to three 60 s reads.
+  describe "while Prowlarr's reads run" do
+    # A test that fails with a commit's read still blocked leaves that commit holding the import
+    # lock, which would refuse the next test's commit: each commit still running is killed.
+    setup do
+      on_exit(fn ->
+        supervisor = ProwlarrImport.TaskSupervisor
+        for pid <- Task.Supervisor.children(supervisor), do: Process.exit(pid, :kill)
+      end)
+    end
+
+    test "the page answers, Close drops the preview, and only the newest open counts",
+         %{conn: conn} do
+      indexer = Cinder.NewznabFixtures.indexer!(:newznab, "nzb.example")
+      block_indexers([newznab(1, name: "One")])
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      lv |> element("#indexers-import") |> render_click()
+      assert_receive {:reading, first}
+      assert has_dialog_element?(lv, "#import-loading[role=status]", "Loading…")
+      assert has_dialog_element?(lv, "#import-close", "Cancel")
+      switch_answers(lv, indexer)
+
+      # Close, then open again: the first read's answer is dropped, the second one's shown.
+      lv |> target() |> render_click("close", %{})
+      lv |> element("#indexers-import") |> render_click()
+      assert_receive {:reading, second}
+      released(lv, first)
+      assert has_dialog_element?(lv, "#import-loading")
+
+      send(second, :release)
+      render_async(lv)
+      assert has_dialog_element?(lv, "#import-row-1")
+
+      # Close with the read blocked: no dialog. Then Add: it stays as it was.
+      lv |> target() |> render_click("close", %{})
+      lv |> element("#indexers-import") |> render_click()
+      assert_receive {:reading, third}
+      lv |> target() |> render_click("close", %{})
+      released(lv, third)
+      refute has_element?(lv, "#indexer-dialog")
+
+      lv |> element("#indexers-import") |> render_click()
+      assert_receive {:reading, fourth}
+      lv |> target() |> render_click("close", %{})
+      lv |> element("#indexers-add") |> render_click()
+      add = dialog(lv)
+      released(lv, fourth)
+      assert dialog(lv) == add
+      refute has_dialog_element?(lv, "#indexer-import-form")
+      refute has_dialog_element?(lv, "#import-message")
+    end
+
+    test "the page answers while a commit runs, holds no typed key, and a closed dialog still gets the rows",
+         %{conn: conn} do
+      indexer = Cinder.NewznabFixtures.indexer!(:newznab, "nzb.example")
+      stub_api([newznab(1, name: "One")])
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      open_import(lv)
+      params = form_params(lv, %{"secrets[1][api_key]" => @key})
+
+      block_indexers([newznab(1, name: "One")])
+      lv |> target() |> render_submit("import_submit", params)
+      assert_receive {:reading, reader}
+      assert_push_event(lv, "focus-invalid", %{id: "import-close"})
+      assert has_dialog_element?(lv, "#import-loading[role=status]", "Importing…")
+      assert has_dialog_element?(lv, "#import-close", "Cancel")
+      assert has_dialog_element?(lv, "#import-submit[disabled]")
+      assert has_dialog_element?(lv, "#indexer-import-form fieldset[disabled] #import-row-1")
+      refute view_state(lv) =~ @key
+      switch_answers(lv, indexer)
+
+      # A second submit, and a change, while the commit runs leave the dialog as it is.
+      lv |> target() |> render_submit("import_submit", params)
+      lv |> target() |> render_change("import_change", %{"rows" => %{"1" => %{"name" => "X"}}})
+      assert has_dialog_element?(lv, "#import-loading", "Importing…")
+      assert has_dialog_element?(lv, "#import-row-1-name[value=One]")
+
+      lv |> target() |> render_click("close", %{})
+
+      {_html, calls} =
+        CallTrace.calls(
+          {CinderWeb.SettingsLive, :handle_info, 2},
+          fn ->
+            send(reader, :release)
+            render_async(lv)
+            # The notice the answer's handler sends the page itself.
+            render(lv)
+          end,
+          pid: lv.pid
+        )
+
+      notice = {CinderWeb.IndexersComponent, :indexers_changed}
+      assert Enum.any?(calls, &match?(%{args: [^notice, _socket]}, &1))
+      refute has_element?(lv, "#indexer-dialog")
+      assert [%{id: id}, %{prowlarr_indexer_id: 1} = one] = configured()
+      assert id == indexer.id
+      assert has_element?(lv, "#indexer-#{one.id}")
+      assert {:ok, %{secrets: %{"api_key" => @key}}} = Indexers.fetch_with_secrets(one.id)
+    end
+
+    test "a commit runs to its end when the page's process stops", %{conn: conn} do
+      stub_api([newznab(1, name: "One", api_key: nil)])
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+      open_import(lv)
+
+      block_indexers([newznab(1, name: "One", api_key: nil)])
+      lv |> target() |> render_submit("import_submit", form_params(lv, %{}))
+      assert_receive {:reading, reader}
+      reading = Process.monitor(reader)
+
+      # A closed tab stops the page's process with `{:shutdown, :closed}`, which stops its linked
+      # tasks at once. A test's page waits up to 5 s for them first, since only
+      # `Phoenix.LiveViewTest`'s proxy sets `await_asyncs_on_graceful_shutdown`, so the test kills
+      # it, which stops them at once too.
+      Process.flag(:trap_exit, true)
+      page = Process.monitor(lv.pid)
+      Process.exit(lv.pid, :kill)
+      assert_receive {:DOWN, ^page, :process, _pid, :killed}
+      assert Process.alive?(reader)
+      send(reader, :release)
+      assert_receive {:DOWN, ^reading, :process, ^reader, _reason}, 5_000
+
+      assert [%{prowlarr_indexer_id: 1, name: "One"}] = configured()
+      assert :global.set_lock({ProwlarrImport, self()}, [node()], 0)
+      :global.del_lock({ProwlarrImport, self()}, [node()])
+    end
+
+    test "a preview or a commit task that crashes shows the failure text, and the page lives",
+         %{conn: conn} do
+      indexer = Cinder.NewznabFixtures.indexer!(:newznab, "nzb.example")
+      stub_api(fn -> raise "Prowlarr stub crash" end)
+      {:ok, lv, _html} = live(conn, ~p"/settings")
+
+      ExUnit.CaptureLog.capture_log(fn -> open_import(lv) end)
+
+      assert has_dialog_element?(
+               lv,
+               "#import-message[role=alert]",
+               "The import failed. Try again."
+             )
+
+      lv |> element("#indexer-#{indexer.id}-enabled") |> render_click()
+      assert has_element?(lv, "#indexer-#{indexer.id}-enabled[aria-checked=false]")
+
+      lv |> target() |> render_click("close", %{})
+      stub_api([newznab(1, name: "One")])
+      open_import(lv)
+      # A commit can crash after it wrote, so the page reads the rows again: the stub writes a
+      # row, as a commit would, then raises.
+      stub_api(fn ->
+        Cinder.NewznabFixtures.indexer!(:newznab, "late.example", %{name: "Written"})
+        raise "Prowlarr stub crash"
+      end)
+
+      log = ExUnit.CaptureLog.capture_log(fn -> submit(lv, %{"secrets[1][api_key]" => @key}) end)
+      # The crash's own report is logged, and the typed key is in none of its lines.
+      assert log =~ "Prowlarr stub crash"
+      refute log =~ @key
+
+      assert has_dialog_element?(lv, "#import-alert[role=alert]", "The import failed. Try again.")
+      assert has_dialog_element?(lv, "#import-row-1")
+      assert has_dialog_element?(lv, "#import-submit:not([disabled])")
+      assert [%{id: id}, %{name: "Written"} = written] = configured()
+      assert id == indexer.id
+      assert has_element?(lv, "#indexer-#{written.id}")
+    end
+  end
+
+  # Releases the blocked read of `reader` and waits for its task to end, then for the page to
+  # handle the answer the task sent before it ended.
+  defp released(lv, reader) do
+    ref = Process.monitor(reader)
+    send(reader, :release)
+    assert_receive {:DOWN, ^ref, :process, ^reader, _reason}
+    render(lv)
   end
 end

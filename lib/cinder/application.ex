@@ -64,6 +64,9 @@ defmodule Cinder.Application do
         {Task.Supervisor,
          name: Cinder.Acquisition.IndexerSource.Native.TestRunner.TaskSupervisor},
         Cinder.Acquisition.IndexerSource.Native.TestRunner,
+        # Owns each commit of the Import from Prowlarr dialog, so a closed page never cuts an
+        # import between its writes (#1852).
+        {Task.Supervisor, name: Cinder.Indexers.ProwlarrImport.TaskSupervisor},
         # Owns notifier deliveries so a slow transport (e.g. SMTP) runs off the emitting pipeline's
         # critical path instead of wedging a poller tick (Cinder.Notifier.Dispatcher).
         {Task.Supervisor, name: Cinder.Notifier.TaskSupervisor},

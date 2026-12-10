@@ -60,12 +60,17 @@ defmodule CinderWeb.IndexersComponent do
   smaller set reads the refused commit from the store, accepts it and starts a run.
 
   "Import from Prowlarr" opens the import dialog (#1674) in the same portal, wider: its state is
-  a `CinderWeb.ProwlarrImportDialog`, its content `CinderWeb.ProwlarrImportComponents`. Opening
-  it and submitting it read Prowlarr in the event handler, `ProwlarrImport.preview/0` and
-  `commit/3`, so the page waits for those reads. Each typed API key goes from the submit's params
-  to the commit and never into an assign. After a commit, the rows are read again and the host
-  gets its notice; the Tests the import started mark their rows as the runner's messages arrive.
-  A refused commit moves focus to the alert above the rows, or to the first refused row's name.
+  a `CinderWeb.ProwlarrImportDialog`, its content `CinderWeb.ProwlarrImportComponents`. Prowlarr's
+  reads run outside the page's process, so the page answers its other events meanwhile (#1852).
+  Opening it shows a loading line and Cancel while `ProwlarrImport.preview/0` runs in
+  `start_async`; Close drops the answer, and a new open replaces it. Import runs the commit as
+  `ProwlarrImportDialog.submit/3` says, in a task the page's end does not stop. Close leaves it
+  running, and a commit that ends after the close shows nothing, but a committed one still reads
+  the rows again and sends the host its notice. Each typed API key goes from the submit's params
+  to the commit and never into an assign. The Tests the import started mark their rows as the
+  runner's messages arrive. A refused commit moves focus to the alert above the rows, or to the
+  first refused row's name. A preview or commit task that ends with no answer shows the import's
+  failure text while its dialog waits for it, and the rows are read again after such a commit.
 
   The FlareSolverr line under the table (#1682) opens the URL dialog of
   `CinderWeb.FlareSolverrDialog` in the same portal; a save or a clear reads the rows again and
@@ -431,8 +436,12 @@ defmodule CinderWeb.IndexersComponent do
     end
   end
 
-  def handle_event("open_import", _params, socket),
-    do: {:noreply, assign(socket, dialog: ProwlarrImportDialog.open(), opener: "indexers-import")}
+  def handle_event("open_import", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(dialog: ProwlarrImportDialog.loading(), opener: "indexers-import")
+     |> start_async(:import_preview, fn -> Indexers.ProwlarrImport.preview() end)}
+  end
 
   def handle_event(
         "import_change",
@@ -607,6 +616,25 @@ defmodule CinderWeb.IndexersComponent do
     end
   end
 
+  # A preview's answer counts only while its dialog still loads: Close, or another dialog,
+  # drops it, and LiveView drops the answer of a preview a new open replaced.
+  def handle_async(:import_preview, result, socket) do
+    case socket.assigns.dialog do
+      %{step: :import, phase: :loading} ->
+        {:noreply, assign(socket, dialog: ProwlarrImportDialog.previewed(answer(result)))}
+
+      _other ->
+        {:noreply, socket}
+    end
+  end
+
+  # Each commit has its own key, so a later commit never replaces an earlier one's answer.
+  def handle_async({:import_commit, run}, result, socket),
+    do: {:noreply, import_committed(socket, run, answer(result))}
+
+  defp answer({:ok, answer}), do: answer
+  defp answer({:exit, _reason}), do: {:error, :crashed}
+
   # `Native.load_captcha/1` runs its load in a process of its own, unlinked, so a load killed
   # past its heap cap answers here and the page lives on.
   defp load_captcha(socket, id) do
@@ -761,21 +789,42 @@ defmodule CinderWeb.IndexersComponent do
   defp close_saved(socket),
     do: socket |> close_dialog(socket.assigns.opener) |> load_rows() |> notify_host()
 
-  # The typed keys go from `params` to the commit and are never assigned. Once the import
-  # committed, the rows are read again, the Tests it started mark their rows as the runner's
-  # `:started` messages reach the page, and the host gets its notice. A refused commit moves
-  # focus to the alert above the rows, else to the first row it refused; the URL line reads the
-  # URL again, which the tick can have saved before the refusal.
+  # The typed keys go from `params` to the commit's function and are never assigned. While the
+  # commit runs, focus goes to Cancel; Cancel, the header's Close and Escape still close the dialog.
   defp import_submit(socket, params) do
-    case ProwlarrImportDialog.submit(socket.assigns.dialog, socket.assigns.actor, params) do
-      {:ok, dialog} ->
-        {:noreply, socket |> assign(dialog: dialog) |> load_rows() |> notify_host()}
+    {dialog, commit} =
+      ProwlarrImportDialog.submit(socket.assigns.dialog, socket.assigns.actor, params)
 
-      {:error, dialog} ->
-        {:noreply,
-         socket
-         |> assign(dialog: dialog, flaresolverr_url: FlareSolverrDialog.url())
-         |> focus_import_refusal(dialog)}
+    {:noreply,
+     socket
+     |> assign(dialog: dialog)
+     |> start_async({:import_commit, dialog.run}, commit)
+     |> push_event("focus-invalid", %{id: "import-close"})}
+  end
+
+  # Once the import committed, the rows are read again, the Tests it started mark their rows as
+  # the runner's `:started` messages reach the page, and the host gets its notice, whether or not
+  # the dialog is still open. So does a crashed commit, which can have written before it crashed.
+  # The dialog shows the answer only while it still waits for this
+  # commit. A refused commit moves focus to the alert above the rows, else to the first row it
+  # refused; the URL line reads the URL again, which the tick can have saved before the refusal.
+  defp import_committed(socket, run, answer) do
+    socket =
+      case answer do
+        {:ok, _report} -> socket |> load_rows() |> notify_host()
+        {:error, :crashed} -> socket |> load_rows() |> notify_host()
+        _refused -> assign(socket, flaresolverr_url: FlareSolverrDialog.url())
+      end
+
+    case socket.assigns.dialog do
+      %{step: :import, phase: :importing, run: ^run} = dialog ->
+        case ProwlarrImportDialog.committed(dialog, answer) do
+          {:ok, dialog} -> assign(socket, dialog: dialog)
+          {:error, dialog} -> socket |> assign(dialog: dialog) |> focus_import_refusal(dialog)
+        end
+
+      _other ->
+        socket
     end
   end
 

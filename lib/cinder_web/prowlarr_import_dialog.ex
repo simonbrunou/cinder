@@ -5,13 +5,20 @@ defmodule CinderWeb.ProwlarrImportDialog do
 
   An import dialog is a map with `step: :import` and a `phase`:
 
+    * `:loading`: the preview reads Prowlarr, outside the page's process (#1852). The dialog
+      shows a loading line and Cancel, and `previewed/1` builds it from the preview's answer;
     * `:message`: the preview failed, and `error` holds `ProwlarrImport.preview/0`'s tag
-      (`:not_configured` with no saved Prowlarr URL or key, or a read's tag);
+      (`:not_configured` with no saved Prowlarr URL or key, or a read's tag), or `:crashed` for
+      a preview task that ended without an answer;
     * `:preview`: `preview` holds the preview, `choices` the admin's choices for each tickable
       row by Prowlarr id (`ticked`, the typed `name`, `via_prowlarr`), `row_errors` the codes a
       refused commit gave each row, and `alert` a refusal shown above the rows: `:changed` or
       `{:error, tag}`. A through-Prowlarr row has one box, "Add it through Prowlarr", which
       ticks it with `via_prowlarr: true`; a direct row's tick leaves `via_prowlarr` false;
+    * `:importing`: the `:preview` dialog while its commit runs, `run` the ref of that commit.
+      The rows stay rendered, so the typed keys stay in their inputs, but disabled. `change/2`
+      returns it as it is, and `submit/3` takes only a `:preview` dialog. `committed/2` builds
+      the next dialog from the commit's answer: `:report`, or `:preview` again on a refusal;
     * `:report`: `report` holds the commit's report and `skipped` the names of the rows the
       preview showed as already imported. The preview is dropped.
 
@@ -33,8 +40,9 @@ defmodule CinderWeb.ProwlarrImportDialog do
   No secret value enters the dialog. `change/2` reads only the `rows` params. `submit/3` reads
   the `api_key` of `secrets[<Prowlarr id>]` straight from the submit's params, for each ticked
   direct row whose key Prowlarr masks, the rows that render a key input, and the masked
-  settings of each ticked Cardigann row with secret inputs, and hands them to
-  `ProwlarrImport.commit/4`. No other row's secrets, and no other setting's, are read. Each
+  settings of each ticked Cardigann row with secret inputs, and puts them in the function it
+  answers, which hands them to `ProwlarrImport.commit/4` in the commit's task: the `:importing`
+  dialog holds none of them. No other row's secrets, and no other setting's, are read. Each
   payload is client-controlled: the params are read under the ids of the held preview's tickable
   rows, so another id changes nothing, and so does a value that is not a map where a map goes or
   text where text goes, save the secrets of a ticked row with a key or secret input: a `secrets`
@@ -45,14 +53,17 @@ defmodule CinderWeb.ProwlarrImportDialog do
   alias Cinder.Indexers.{FlareSolverrUrl, ProwlarrImport}
   alias Cinder.Indexers.ProwlarrImport.{Preview, Row}
 
-  @doc "Reads Prowlarr's preview: a dialog on its preview, or on the message of its error."
-  @spec open() :: map()
-  def open do
-    case ProwlarrImport.preview() do
-      {:ok, preview} -> on_preview(preview, nil)
-      {:error, tag} -> %{base(:message) | error: tag}
-    end
-  end
+  @doc "The dialog while its preview reads: a loading line and Cancel."
+  @spec loading() :: map()
+  def loading, do: base(:loading)
+
+  @doc """
+  The dialog on the answer of `ProwlarrImport.preview/0`: on its preview, or on the message of
+  its error. `{:error, :crashed}` stands for a preview task that ended without an answer.
+  """
+  @spec previewed({:ok, Preview.t()} | {:error, term()}) :: map()
+  def previewed({:ok, preview}), do: on_preview(preview, nil)
+  def previewed({:error, tag}), do: %{base(:message) | error: tag}
 
   defp base(phase) do
     %{
@@ -70,7 +81,8 @@ defmodule CinderWeb.ProwlarrImportDialog do
       report: nil,
       skipped: [],
       flaresolverr_offer: nil,
-      flaresolverr_save: false
+      flaresolverr_save: false,
+      run: nil
     }
   end
 
@@ -193,18 +205,44 @@ defmodule CinderWeb.ProwlarrImportDialog do
   defp flag(_value), do: :error
 
   @doc """
-  Commits the dialog's choices, with the typed values of `params`, as `actor`. Answers
-  `{:ok, dialog}` on the report once the import committed, else `{:error, dialog}`: on a new
-  preview after a change, on the rows' errors, or with the refusal in `alert`.
+  Starts the commit of the dialog's choices, with the typed values of `params`, as `actor`.
+  Answers `{dialog, commit}`: the dialog in its `:importing` phase, its `run` a new ref, and the
+  function that commits. The function runs `ProwlarrImport.commit/4` under
+  `Cinder.Indexers.ProwlarrImport.TaskSupervisor`, in a task not linked to the caller, waits for
+  it and answers its result. A task that ends without an answer exits the function. The typed
+  secrets live only in that function and the commit's task.
   """
-  @spec submit(map(), term(), map()) :: {:ok, map()} | {:error, map()}
+  @spec submit(map(), term(), map()) :: {map(), (-> {:ok, map()} | {:error, term()})}
   def submit(%{phase: :preview} = dialog, actor, params) do
     dialog = change(dialog, params)
+    preview = dialog.preview
+    choices = choices(dialog, params)
+    opts = [save_flaresolverr_url: dialog.flaresolverr_offer != nil and dialog.flaresolverr_save]
 
-    save? = dialog.flaresolverr_offer != nil and dialog.flaresolverr_save
-    opts = [save_flaresolverr_url: save?]
+    # A closure, not the module, function and arguments: a crashed task's report prints the
+    # arguments of an MFA, the typed secrets included, and only `Args: []` for a closure.
+    commit = fn ->
+      ProwlarrImport.TaskSupervisor
+      |> Task.Supervisor.async_nolink(fn ->
+        ProwlarrImport.commit(preview, choices, actor, opts)
+      end)
+      |> Task.await(:infinity)
+    end
 
-    case ProwlarrImport.commit(dialog.preview, choices(dialog, params), actor, opts) do
+    {%{dialog | phase: :importing, run: make_ref()}, commit}
+  end
+
+  @doc """
+  The dialog on a commit's answer, `{:error, :crashed}` standing for a commit task that ended
+  without one. Answers `{:ok, dialog}` on the report once the import committed, else
+  `{:error, dialog}`: on a new preview after a change, on the rows' errors, or with the refusal
+  in `alert`.
+  """
+  @spec committed(map(), {:ok, map()} | {:error, term()}) :: {:ok, map()} | {:error, map()}
+  def committed(%{phase: :importing} = dialog, answer) do
+    dialog = %{dialog | phase: :preview, run: nil}
+
+    case answer do
       {:ok, report} ->
         {:ok,
          %{

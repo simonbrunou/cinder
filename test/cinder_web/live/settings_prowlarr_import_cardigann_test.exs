@@ -55,7 +55,12 @@ defmodule CinderWeb.SettingsProwlarrImportCardigannTest do
     Enum.any?(nodes, &(text == nil or LazyHTML.text(&1) =~ text))
   end
 
-  defp open_import(lv), do: lv |> element("#indexers-import") |> render_click()
+  # The preview and the commit answer from their own tasks, so each helper that starts one waits
+  # for its answer.
+  defp open_import(lv) do
+    lv |> element("#indexers-import") |> render_click()
+    render_async(lv)
+  end
 
   defp target(lv), do: with_target(lv, "#indexers")
 
@@ -99,8 +104,10 @@ defmodule CinderWeb.SettingsProwlarrImportCardigannTest do
 
   defp posted(input, typed), do: [{input.name, Map.get(typed, input.name, input.value || "")}]
 
-  defp submit(lv, typed, extra \\ []),
-    do: lv |> target() |> render_submit("import_submit", form_params(lv, typed, extra))
+  defp submit(lv, typed, extra \\ []) do
+    lv |> target() |> render_submit("import_submit", form_params(lv, typed, extra))
+    render_async(lv)
+  end
 
   defp tracker_fields(password) do
     [
@@ -150,6 +157,8 @@ defmodule CinderWeb.SettingsProwlarrImportCardigannTest do
           "rows" => %{"1" => %{"ticked" => "true", "name" => "Tracker 1"}},
           "secrets" => secrets
         })
+
+        render_async(lv)
 
         assert has_dialog_element?(
                  lv,

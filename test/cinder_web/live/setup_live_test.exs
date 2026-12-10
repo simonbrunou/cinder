@@ -363,6 +363,7 @@ defmodule CinderWeb.SetupLiveTest do
              )
 
       lv |> element("#indexers-import") |> render_click()
+      render_async(lv)
       refute has_element?(lv, "#setup-form #indexer-import-form")
       assert lv |> element("#indexer-dialog") |> render() =~ ~s(id="indexer-import-form")
     end
@@ -473,6 +474,7 @@ defmodule CinderWeb.SetupLiveTest do
     ConfigCase.put_config(Prowlarr, base_url: "https://prowlarr.example", api_key: "stored-key")
     Cinder.ProwlarrApiFixtures.stub_api([indexer])
     lv |> element("#indexers-import") |> render_click()
+    render_async(lv)
 
     rows = %{"1" => %{"ticked" => "true", "name" => indexer["name"]}}
 
@@ -483,6 +485,7 @@ defmodule CinderWeb.SetupLiveTest do
       if secrets == %{}, do: %{"rows" => rows}, else: %{"rows" => rows, "secrets" => secrets}
 
     lv |> with_target("#indexers") |> render_submit("import_submit", params)
+    render_async(lv)
   end
 
   # The secrets map always holds a key: an empty map would leave the payload (testing.md).

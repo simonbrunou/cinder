@@ -1585,6 +1585,7 @@ msgstr ""
 
 #: lib/cinder_web/components/core_components.ex
 #: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/components/prowlarr_import_components.ex
 #: lib/cinder_web/live/users_live.ex
 #, elixir-autogen
 msgid "Loading…"

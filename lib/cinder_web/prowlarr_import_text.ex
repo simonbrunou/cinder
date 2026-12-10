@@ -34,7 +34,8 @@ defmodule CinderWeb.ProwlarrImportText do
 
   def error(:changed), do: gettext("Prowlarr or a definition changed: check the preview again.")
 
-  # A tag the import may add later: a crash would log the event's params, typed keys included.
+  # `:crashed`, a preview or commit task that ended with no answer, and a tag the import may add
+  # later: a crash here would log the event's params, typed keys included.
   def error(_tag), do: gettext("The import failed. Try again.")
 
   defp unreadable, do: gettext("Prowlarr gave an answer Cinder can't read.")
