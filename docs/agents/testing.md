@@ -356,17 +356,19 @@ kind passes on broken code or fails on correct code.
   in 1.6 s on a quiet host and 2 to 4 s at a load of 61, where a first draft with nine shapes,
   one load after another, took 19 s. It passes `timeout: :infinity` to `Task.async_stream/3`,
   since the default 5 s per task failed `LoadCheckTest`'s copy of the sweep once in a full
-  `mix test` on a loaded host (#1806). ExUnit's 60 s test timeout still ends a hung load in a run
-  with no `--timeout`, outside trace mode. `--trace` turns trace mode on, and so does a `--slowest`
-  or `--slowest-modules` above 0. On #1664 the Standards review found that `[~]` in two list
-  slots raised `BadMapError`, a fix round the sweep would have saved. A commit that adds a check
-  over the loaded copy, such as one that adds a `Cinder.Indexers.Definitions.LoadCheck` code, or
-  makes a check read another slot, adds or extends a sweep that runs that check over every slot
-  it reads. Each fixture reads no code before the sweep: a check that stops at its first refusal
-  reads no slot after it, and an empty list shows that none stopped. A slot supported under only
-  one response type therefore gets a fixture of its own (`rows.count` is supported only on an
-  all-JSON search). On #1678 the Standards review found the JSON, XML and certificate checks
-  outside any sweep, and the sweep then found `certificates: [null]` raising in `Regex.match?/2`.
+  `mix test` on a loaded host (#1806). Each sweep carries `@tag timeout: 300_000`, since a starved
+  CI runner stretched this one past ExUnit's 60 s default while it was still starting loads (#2068).
+  A hung load still fails the test at 300 s, outside trace mode. `--trace` turns trace mode on, and
+  so does a `--slowest` or `--slowest-modules` above 0. On #1664 the Standards review found that
+  `[~]` in two list slots raised `BadMapError`, a fix round the sweep would have saved. A commit
+  that adds a check over the loaded copy, such as one that adds a
+  `Cinder.Indexers.Definitions.LoadCheck` code, or makes a check read another slot, adds or extends
+  a sweep that runs that check over every slot it reads. Each fixture reads no code before the
+  sweep: a check that stops at its first refusal reads no slot after it, and an empty list shows
+  that none stopped. A slot supported under only one response type therefore gets a fixture of its
+  own (`rows.count` is supported only on an all-JSON search). On #1678 the Standards review found
+  the JSON, XML and certificate checks outside any sweep, and the sweep then found
+  `certificates: [null]` raising in `Regex.match?/2`.
 
 ### LiveView and client JS
 

@@ -271,6 +271,9 @@ defmodule Cinder.Indexers.Definitions.LoadCheckTest do
 
     # testing.md: a check that adds a LoadCheck code gets a sweep over every slot it reads. Each
     # copy holds a template in each slot the combinations render, and reads no code.
+    # #2068: a starved CI runner can stretch this sweep past ExUnit's 60 s default while each
+    # check still finishes. A hung check still fails the test at 300 s, outside trace mode.
+    @tag timeout: 300_000
     test "raises on none of seven value shapes in any slot that holds a rendered template" do
       pick = &"{{ if .Config.x }}#{&1}{{ else }}#{&2}{{ end }}"
 

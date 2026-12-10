@@ -60,6 +60,9 @@ defmodule Cinder.Indexers.ProwlarrImport.AnswerTest do
   @shapes [nil, "x", ["x"], [nil], [%{}], %{}, %{"a" => nil}]
 
   describe "every slot, seven wrong shapes" do
+    # #2068: a starved CI runner can stretch this sweep past ExUnit's 60 s default while each
+    # read still finishes. A hung read still fails the test at 300 s, outside trace mode.
+    @tag timeout: 300_000
     test "no read raises" do
       full_indexers = [
         newznab(1, additional_parameters: "&cat=2000")

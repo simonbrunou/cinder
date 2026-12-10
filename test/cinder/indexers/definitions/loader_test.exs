@@ -225,6 +225,9 @@ defmodule Cinder.Indexers.Definitions.LoaderTest do
     }
 
     # JSON numbers and booleans read as text under the failsafe schema, like "x".
+    # #2068: a starved CI runner can stretch this sweep past ExUnit's 60 s default while each
+    # load still finishes. A hung load still fails the test at 300 s, outside trace mode.
+    @tag timeout: 300_000
     test "load/1 raises on none of seven value shapes in any slot" do
       raised =
         for(
