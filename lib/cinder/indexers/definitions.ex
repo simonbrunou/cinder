@@ -42,7 +42,9 @@ defmodule Cinder.Indexers.Definitions do
   ## Reads
 
   - `set_state/1`: never loaded, loaded, the last refusal, or an update failing for more than
-    72 hours, read with the update job's run row (`Cinder.Indexers.Definitions.UpdateRun`).
+    72 hours, read with the update job's run row (`Cinder.Indexers.Definitions.UpdateRun`). A
+    refusal also carries the failing date and the last run's error tag, by the rules of
+    `set_state/1`'s doc.
   - `loaded/0`: the set the mirror holds.
   - `name_status/1`: what the mirror says about one file name.
   - `picker/0`: the mirror's names with their display fields and load results.
@@ -112,19 +114,38 @@ defmodule Cinder.Indexers.Definitions do
   @type result :: :loads | {:not_supported, [term()]} | {:fails, Loader.reason()}
   @typedoc "The set the mirror holds."
   @type loaded :: %{count: non_neg_integer(), commit: String.t(), loaded_at: DateTime.t()}
-  @typedoc "A refused answer; `loaded` is the set the mirror still holds, nil before any load."
+  @typedoc """
+  A refused answer. `loaded` is the set the mirror still holds, nil before any load.
+  `failing_since` and `error` are what `set_state/1` reads from the update job's run row: with a
+  loaded set, the `since` and `error` that `:update_failing` would carry, both nil until then;
+  with none, nil and the last run's error tag. `apply_set/2` returns both nil.
+  """
   @type refusal ::
           {:cinder_too_old,
-           %{commit: String.t(), min_version: non_neg_integer(), loaded: loaded() | nil}}
+           %{
+             commit: String.t(),
+             min_version: non_neg_integer(),
+             loaded: loaded() | nil,
+             failing_since: DateTime.t() | nil,
+             error: term()
+           }}
           | {:shrank,
              %{
                percent: non_neg_integer(),
                commit: String.t(),
                count: non_neg_integer(),
-               loaded: loaded() | nil
+               loaded: loaded() | nil,
+               failing_since: DateTime.t() | nil,
+               error: term()
              }}
           | {:first_too_small,
-             %{commit: String.t(), count: non_neg_integer(), loaded: loaded() | nil}}
+             %{
+               commit: String.t(),
+               count: non_neg_integer(),
+               loaded: loaded() | nil,
+               failing_since: DateTime.t() | nil,
+               error: term()
+             }}
   @type state ::
           {:never_loaded, %{error: term()}}
           | {:loaded, loaded()}
@@ -500,7 +521,11 @@ defmodule Cinder.Indexers.Definitions do
 
   - `{:never_loaded, %{error: tag}}`: no set was ever applied or refused; `tag` is the last
     update run's error tag (`Cinder.Indexers.Definitions.Updater`), nil unless that run failed;
-  - the last apply's refusal, which carries the set the mirror still holds;
+  - the last apply's refusal, which carries the set the mirror still holds. With a loaded set,
+    its `failing_since` and `error` are the `at` and `tag` of `:update_failing` below once that
+    rule holds, both nil until then; `error` stays nil when the last run was itself a refusal.
+    With none, `failing_since` is nil and `error` is the last run's error tag, as
+    `:never_loaded` carries it;
   - `{:update_failing, %{since: at, error: tag, loaded: loaded}}`: a set is loaded, every update
     run since `at` failed, and the last success ended more than 72 hours before `now` (the set's
     `loaded_at` when no run succeeded yet). `tag` is the last run's error tag;
@@ -525,17 +550,30 @@ defmodule Cinder.Indexers.Definitions do
     end
   end
 
-  defp failing(
-         {:loaded, loaded} = state,
-         %UpdateRun{first_failure_at: %DateTime{} = since} = run,
-         now
-       ) do
-    if DateTime.diff(now, run.last_success_at || loaded.loaded_at) > @failing_after_s,
-      do: {:update_failing, %{since: since, error: UpdateRun.error(run), loaded: loaded}},
-      else: state
+  defp failing({:loaded, loaded} = state, run, now) do
+    case failing_since(loaded, run, now) do
+      nil -> state
+      since -> {:update_failing, %{since: since, error: UpdateRun.error(run), loaded: loaded}}
+    end
   end
 
-  defp failing(state, _run, _now), do: state
+  defp failing({kind, %{loaded: nil} = refusal}, run, _now),
+    do: {kind, %{refusal | error: UpdateRun.error(run)}}
+
+  defp failing({kind, %{loaded: loaded} = refusal} = state, run, now) do
+    case failing_since(loaded, run, now) do
+      nil -> state
+      since -> {kind, %{refusal | failing_since: since, error: UpdateRun.error(run)}}
+    end
+  end
+
+  # The first failure since the last success, once that success ended more than 72 hours before
+  # `now` (the set's `loaded_at` when no run succeeded yet); nil otherwise.
+  defp failing_since(loaded, %UpdateRun{first_failure_at: %DateTime{} = since} = run, now) do
+    if DateTime.diff(now, run.last_success_at || loaded.loaded_at) > @failing_after_s, do: since
+  end
+
+  defp failing_since(_loaded, _run, _now), do: nil
 
   defp state_of(%StoredSet{state: :loaded} = row), do: {:loaded, loaded_of(row)}
 
@@ -544,7 +582,9 @@ defmodule Cinder.Indexers.Definitions do
      %{
        commit: row.refused_commit,
        min_version: String.to_integer(row.refused_versions["MIN_VERSION"]),
-       loaded: loaded_of(row)
+       loaded: loaded_of(row),
+       failing_since: nil,
+       error: nil
      }}
   end
 
@@ -554,13 +594,21 @@ defmodule Cinder.Indexers.Definitions do
        percent: row.shrink_percent,
        commit: row.refused_commit,
        count: row.refused_count,
-       loaded: loaded_of(row)
+       loaded: loaded_of(row),
+       failing_since: nil,
+       error: nil
      }}
   end
 
   defp state_of(%StoredSet{state: :first_too_small} = row) do
     {:first_too_small,
-     %{commit: row.refused_commit, count: row.refused_count, loaded: loaded_of(row)}}
+     %{
+       commit: row.refused_commit,
+       count: row.refused_count,
+       loaded: loaded_of(row),
+       failing_since: nil,
+       error: nil
+     }}
   end
 
   defp loaded_of(%StoredSet{commit: nil}), do: nil

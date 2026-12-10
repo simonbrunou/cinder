@@ -90,7 +90,8 @@ defmodule Cinder.Indexers.DefinitionsTest do
                apply_counting(answer(@commit_a, names(99)))
 
       assert Definitions.set_state() ==
-               {:first_too_small, %{commit: @commit_a, count: 99, loaded: nil}}
+               {:first_too_small,
+                %{commit: @commit_a, count: 99, loaded: nil, failing_since: nil, error: nil}}
 
       assert Definitions.name_status("n-1.yml") == :never_loaded
 

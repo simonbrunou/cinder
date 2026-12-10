@@ -43,8 +43,8 @@ defmodule CinderWeb.CardigannComponents do
     end
   end
 
-  defp failing_since(detail, line),
-    do: gettext("Update failing since %{date}", date: when_phrase(detail.since, line.now))
+  defp failing_text(since, line),
+    do: gettext("Update failing since %{date}", date: when_phrase(since, line.now))
 
   attr :line, :map, required: true, doc: "`state`, `checked_at`, `running?`, `now`, `notice`"
   attr :myself, :any, required: true
@@ -52,7 +52,9 @@ defmodule CinderWeb.CardigannComponents do
   @doc """
   The definitions line: the loaded set's count, commit and last check with Update now, else
   "Indexer definitions not loaded yet" with the last fetch error and Retry; the failing badge
-  past 72 hours; the shrink, first-load and too-old alerts; and how the last run ended.
+  past 72 hours, with the last fetch error below the loaded set; the shrink, first-load and
+  too-old alerts; and how the last run ended. Under a refusal, the badge and the fetch error show
+  from its `failing_since` and `error` (`Definitions.set_state/1`), above its alert.
   """
   def definitions_line(assigns) do
     {kind, detail} = assigns.line.state
@@ -63,6 +65,7 @@ defmodule CinderWeb.CardigannComponents do
         kind: kind,
         detail: detail,
         loaded: loaded,
+        since: since_of(assigns.line.state),
         error: error_of(assigns.line.state)
       )
 
@@ -92,12 +95,12 @@ defmodule CinderWeb.CardigannComponents do
         <span aria-hidden="true">·</span>
         <.update_button line={@line} myself={@myself} label={gettext("Update now")} />
         <span
-          :if={@kind == :update_failing}
+          :if={@since}
           id="indexer-definitions-failing"
           class="inline-flex flex-wrap items-center gap-1"
         >
-          <.status_badge kind={:health} status={{:warning, failing_since(@detail, @line)}} />
-          {failing_since(@detail, @line)}
+          <.status_badge kind={:health} status={{:warning, failing_text(@since, @line)}} />
+          {failing_text(@since, @line)}
         </span>
       </p>
       <p :if={@loaded && @error} id="indexer-definitions-error" class="text-base-content/70">
@@ -171,8 +174,13 @@ defmodule CinderWeb.CardigannComponents do
   defp loaded_of({:never_loaded, _detail}), do: nil
   defp loaded_of({_kind, %{loaded: loaded}}), do: loaded
 
-  defp error_of({kind, %{error: error}}) when kind in [:never_loaded, :update_failing], do: error
-  defp error_of(_state), do: nil
+  # Every state but `:loaded` carries `error`; a refusal's is nil until `set_state/1` sets it.
+  defp error_of({:loaded, _loaded}), do: nil
+  defp error_of({_kind, %{error: error}}), do: error
+
+  defp since_of({:update_failing, %{since: since}}), do: since
+  defp since_of({_kind, %{failing_since: since}}), do: since
+  defp since_of(_state), do: nil
 
   @doc "The words of a credential host a confirm lists."
   @spec host(String.t() | {:unknown, String.t()}) :: String.t()
