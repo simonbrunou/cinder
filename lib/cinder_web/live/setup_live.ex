@@ -28,10 +28,14 @@ defmodule CinderWeb.SetupLive do
   and Delete, a finished Test, a backoff's end and the refresh after each saved form), and again
   on `finish`, from the saved indexer states and the latest check of every other target, before
   it marks setup complete. Each recompute on Built-in, on a notice, `finish`, a Test or a save,
-  also sets the Indexers Test badge, once a check has shown it, from the same read of the saved
-  states as the requirement (#2008). On Prowlarr the gate and the badge read no saved indexer:
-  the indexer requirement and the badge keep the page's last indexer check, a live probe once a
-  Test or a save ran on Prowlarr.
+  also sets the Indexers Test badge, once a check has shown it, to the indexer requirement that
+  read gives, so the badge and the checklist row show the same colour and reason (#2008, #2047).
+  The badge then shows the requirement, not the source's health that `/settings` shows. The two
+  differ in two cases: the protocol check above fails (red with its sentence), or the only
+  passing indexers wait out a limit and the protocol check passes or stays silent (yellow with
+  the source's reason). On Prowlarr the gate and the badge read no saved indexer: the indexer
+  requirement and the badge keep the badge's last value, a live probe once an Indexers Test or a
+  save ran on Prowlarr.
   """
   use CinderWeb, :live_view
 
@@ -157,38 +161,40 @@ defmodule CinderWeb.SetupLive do
   end
 
   # `health` holds each target's last check, for the Test badges: as it answered, except the
-  # indexer's on Built-in, which each recompute reads again (`indexer_requirement/1`). The gate
-  # reads `statuses`, the same map with the indexer's requirement in place of its check on
-  # Built-in.
+  # indexer's on Built-in, which each recompute sets to the indexer requirement once a check has
+  # shown it (`indexer_requirement/1`). The gate reads `statuses`, the same map with the
+  # indexer's requirement in place of its check on Built-in, also before the badge shows.
   defp assign_gate(socket, health) do
     {health, requirement} = indexer_requirement(health)
     statuses = Map.put(health, "indexer", requirement)
     assign(socket, health: health, statuses: statuses, can_finish: all_passing?(statuses))
   end
 
-  # On Built-in, one read of the saved states, judged at one instant, gives the requirement and,
-  # once the Indexers check was shown, that check (#2008): a Test result recorded between two
-  # reads would pair a green row with the badge's old reason. The check is `Native.health/0`'s
-  # answer for that read.
+  # On Built-in, one read of the saved states, judged at one instant, gives the requirement, and
+  # the Indexers check shows that requirement once a check has shown it (#2008, #2047): a Test
+  # result recorded between two reads would pair a green row with the badge's old reason, and
+  # the source's health alone (`Native.health/0`'s answer for that read) would pair an OK badge
+  # with a red protocol row.
   defp indexer_requirement(health) do
     if IndexerSource.configured() == Native do
       now = Native.now()
       entries = IndexerState.list(now)
-      source_health = IndexerState.health(entries, now)
+      requirement = native_requirement(entries, IndexerState.health(entries, now), health)
 
       health =
         if Map.has_key?(health, "indexer"),
-          do: Map.put(health, "indexer", source_health),
+          do: Map.put(health, "indexer", requirement),
           else: health
 
-      {health, native_requirement(entries, source_health, health)}
+      {health, requirement}
     else
       {health, health["indexer"]}
     end
   end
 
   # The gate, the reason and the protocols, from `entries` and the `source_health` they give.
-  # With no indexer passing, `source_health` is an error.
+  # With no indexer passing, `source_health` is an error. `health` serves only for the download
+  # clients' last checks.
   defp native_requirement(entries, source_health, health) do
     passing = Enum.filter(entries, &IndexerState.passes?/1)
 
@@ -418,7 +424,7 @@ defmodule CinderWeb.SetupLive do
           :if={match?({level, _} when level in [:error, :warning], @status)}
           class={check_color(@status)}
         >
-          ({check_reason(elem(@status, 1))})
+          ({health_reason(elem(@status, 1))})
         </span>
         <span :if={is_nil(@status)} class="text-base-content/70">
           ({@hint || gettext("not checked yet")})
@@ -427,12 +433,6 @@ defmodule CinderWeb.SetupLive do
     </li>
     """
   end
-
-  # The one reason only this page gives; every other comes from the probe.
-  defp check_reason(:no_protocol_match),
-    do: gettext("No usable indexer uses the same protocol as a working download client.")
-
-  defp check_reason(reason), do: health_reason(reason)
 
   defp check_icon(:ok), do: "hero-check-circle"
   defp check_icon({:warning, _}), do: "hero-exclamation-triangle"

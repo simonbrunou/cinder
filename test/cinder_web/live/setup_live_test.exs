@@ -387,6 +387,9 @@ defmodule CinderWeb.SetupLiveTest do
       assert has_element?(lv, "#setup-check-group-download .hero-check-circle")
       assert has_element?(lv, "#setup-check-indexer .hero-x-circle")
       assert has_element?(lv, "#setup-check-indexer .text-error", @coverage)
+      # The Indexers Test badge shows the requirement the row shows, not the source's health.
+      assert has_element?(lv, "#test-reason-indexer.text-error", @coverage)
+      refute has_element?(lv, "#test-target-indexer ~ .badge-success")
       assert has_element?(lv, "#finish-setup[disabled]")
     end
 

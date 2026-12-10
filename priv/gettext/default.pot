@@ -8431,7 +8431,7 @@ msgstr ""
 msgid "Add your indexers, or connect Prowlarr."
 msgstr ""
 
-#: lib/cinder_web/live/setup_live.ex
+#: lib/cinder_web/components/core_components.ex
 #, elixir-autogen, elixir-format
 msgid "No usable indexer uses the same protocol as a working download client."
 msgstr ""

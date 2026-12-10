@@ -961,6 +961,10 @@ defmodule CinderWeb.CoreComponents do
   def health_reason(:no_indexer_added), do: gettext("No indexer added")
   def health_reason(:no_indexer_enabled), do: gettext("No indexer is enabled")
 
+  # Only `/setup`'s Indexers requirement gives it, on its checklist row and its Test badge.
+  def health_reason(:no_protocol_match),
+    do: gettext("No usable indexer uses the same protocol as a working download client.")
+
   def health_reason({:native_indexers, listed, more, at}),
     do: CinderWeb.IndexerStateText.indexers(listed, more, at)
 
