@@ -49,7 +49,11 @@ defmodule CinderWeb.IndexersComponent do
   of that indexer runs, the dialog stays open on the saved row. The answer input posts under
   `captcha[answer]`, filtered from the logs like the secrets, and its value goes from the
   save's params to the Test, never into an assign. An Add of such a site opens the new row's
-  Edit once saved and loads its captcha.
+  Edit once saved and loads its captcha. The session can expire after the save's check, before
+  the Test takes it, as while the Test waits for a slot (#1934). A finish that reads
+  `:captcha_expired` for a listed row then adds "Show a new captcha" to the notice
+  (`CinderWeb.IndexersNotice`). It opens that row's Edit, and loads a captcha when that Edit
+  shows the captcha section.
 
   The definitions line under the table shows the set state (`Definitions.set_state/1`), the last
   check and Update now, which calls `Definitions.Updater.update_now/1` and is disabled with a
@@ -131,6 +135,7 @@ defmodule CinderWeb.IndexersComponent do
     IndexerCaptcha,
     IndexerDialog,
     IndexerPickStep,
+    IndexersNotice,
     IndexerStateText
   }
 
@@ -144,6 +149,7 @@ defmodule CinderWeb.IndexersComponent do
     ]
 
   import CinderWeb.FlareSolverrDialog, only: [flaresolverr_line: 1, flaresolverr_step: 1]
+  import CinderWeb.IndexersNotice, only: [notice_line: 1]
   import CinderWeb.ProwlarrImportComponents, only: [import_step: 1]
   import CinderWeb.IndexerPickStep, only: [pick_step: 1]
 
@@ -199,7 +205,7 @@ defmodule CinderWeb.IndexersComponent do
     socket =
       case Enum.find(socket.assigns.rows, &(&1.id == id)) do
         nil -> socket
-        row -> assign(socket, notice: test_notice(row, result))
+        row -> assign(socket, notice: IndexersNotice.test_finished(row, result))
       end
 
     socket |> assign(testing: TestRunner.running()) |> load_rows() |> notify_host()
@@ -216,7 +222,7 @@ defmodule CinderWeb.IndexersComponent do
     socket =
       case Enum.find(socket.assigns.rows, &MapSet.member?(ended, &1.id)) do
         nil -> socket
-        row -> assign(socket, notice: test_notice(row, {:error, :crashed}))
+        row -> assign(socket, notice: IndexersNotice.test_text(row, {:error, :crashed}))
       end
 
     socket |> assign(testing: running) |> load_rows()
@@ -497,16 +503,28 @@ defmodule CinderWeb.IndexersComponent do
   def handle_event("open_edit", %{"id" => raw}, socket) do
     case find_row(socket, raw) do
       %{type: :cardigann} = row ->
-        {:noreply,
-         assign(socket,
-           dialog: CardigannDialog.edit(row.id),
-           captcha: nil,
-           opener: "indexer-#{row.id}-edit"
-         )}
+        {:noreply, open_cardigann_edit(socket, row)}
 
       %{type: type} = row when type in @kinds ->
         {:noreply,
          assign(socket, dialog: IndexerDialog.edit(row.id), opener: "indexer-#{row.id}-edit")}
+
+      _other ->
+        {:noreply, socket}
+    end
+  end
+
+  # "Show a new captcha" (#1934) opens the row's Edit as its Edit button does, then loads a
+  # captcha when the dialog shows the captcha section, as "Show captcha" does. Only with no
+  # dialog open, and only for a listed Cardigann row: the id comes from the page.
+  def handle_event("new_captcha", %{"id" => raw}, %{assigns: %{dialog: nil}} = socket) do
+    case find_row(socket, raw) do
+      %{type: :cardigann} = row ->
+        socket = open_cardigann_edit(socket, row)
+
+        if CardigannDialog.captcha?(socket.assigns.dialog),
+          do: {:noreply, load_captcha(socket, row.id)},
+          else: {:noreply, socket}
 
       _other ->
         {:noreply, socket}
@@ -634,6 +652,14 @@ defmodule CinderWeb.IndexersComponent do
 
   defp answer({:ok, answer}), do: answer
   defp answer({:exit, _reason}), do: {:error, :crashed}
+
+  defp open_cardigann_edit(socket, row),
+    do:
+      assign(socket,
+        dialog: CardigannDialog.edit(row.id),
+        captcha: nil,
+        opener: "indexer-#{row.id}-edit"
+      )
 
   # `Native.load_captcha/1` runs its load in a process of its own, unlinked, so a load killed
   # past its heap cap answers here and the page lives on.
@@ -985,45 +1011,6 @@ defmodule CinderWeb.IndexersComponent do
   defp not_saved(row),
     do: gettext("%{name} could not be saved. Reload the page.", name: row.name)
 
-  # `Native.test_indexer/1`'s answers: the stored outcome, a refusal for a feature Native lacks,
-  # a result dropped after an edit, an indexer gone or no longer decryptable, and the rest (a
-  # deadline, a crash, a failed write).
-  defp test_notice(row, {:ok, %{outcome: outcome}}),
-    do:
-      gettext("Test of %{name}: %{outcome}.",
-        name: row.name,
-        outcome: IndexerStateText.test_outcome(outcome)
-      )
-
-  defp test_notice(row, {:error, {:not_supported, _feature} = state}),
-    do:
-      gettext("Test of %{name}: %{outcome}.",
-        name: row.name,
-        outcome: IndexerStateText.detail(state, nil)
-      )
-
-  defp test_notice(row, {:error, :dropped}),
-    do:
-      gettext("Test of %{name} stored nothing: the indexer changed while it ran.",
-        name: row.name
-      )
-
-  # Another page deleted it, or its secrets stopped decrypting, after this page read the rows:
-  # a new click cannot work, so the notice says why instead of "Try again". The read on the
-  # finish drops a deleted row.
-  defp test_notice(row, {:error, :not_found}),
-    do: gettext("%{name} no longer exists.", name: row.name)
-
-  defp test_notice(row, {:error, :undecryptable_secrets}),
-    do:
-      gettext("Test of %{name}: %{outcome}.",
-        name: row.name,
-        outcome: IndexerStateText.detail(:undecryptable, nil)
-      )
-
-  defp test_notice(row, _error),
-    do: gettext("Test of %{name} did not finish. Try again.", name: row.name)
-
   # The control a keyboard user lands on once the row is gone: the next row's Delete, else the
   # previous row's, else the group's title.
   defp focus_after_delete(row, rows) do
@@ -1251,7 +1238,7 @@ defmodule CinderWeb.IndexersComponent do
         </table>
       </div>
 
-      <p id="indexers-notice" role="status" class="text-sm">{@notice}</p>
+      <.notice_line notice={@notice} myself={@myself} />
 
       <.definitions_line line={@definitions} myself={@myself} />
       <.flaresolverr_line url={@flaresolverr_url} myself={@myself} />

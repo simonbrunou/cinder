@@ -8489,17 +8489,17 @@ msgstr "limite atteinte"
 msgid "worked"
 msgstr "réussi"
 
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexers_notice.ex
 #, elixir-autogen, elixir-format
 msgid "Test of %{name} did not finish. Try again."
 msgstr "Le test de %{name} n’a pas abouti. Réessayez."
 
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexers_notice.ex
 #, elixir-autogen, elixir-format
 msgid "Test of %{name} stored nothing: the indexer changed while it ran."
 msgstr "Le test de %{name} n’a rien enregistré : l’indexeur a changé pendant son exécution."
 
-#: lib/cinder_web/components/indexers_component.ex
+#: lib/cinder_web/indexers_notice.ex
 #, elixir-autogen, elixir-format
 msgid "Test of %{name}: %{outcome}."
 msgstr "Test de %{name} : %{outcome}."
@@ -8511,6 +8511,7 @@ msgstr "Test de %{name} en cours…"
 
 #: lib/cinder_web/components/indexers_component.ex
 #: lib/cinder_web/indexer_captcha.ex
+#: lib/cinder_web/indexers_notice.ex
 #, elixir-autogen, elixir-format
 msgid "%{name} no longer exists."
 msgstr "%{name} n’existe plus."
@@ -10421,3 +10422,8 @@ msgid "Show %{count} unavailable site"
 msgid_plural "Show %{count} unavailable sites"
 msgstr[0] "Afficher %{count} site indisponible"
 msgstr[1] "Afficher %{count} sites indisponibles"
+
+#: lib/cinder_web/indexers_notice.ex
+#, elixir-autogen, elixir-format
+msgid "Show a new captcha"
+msgstr "Afficher un nouveau captcha"
