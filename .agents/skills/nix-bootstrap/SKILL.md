@@ -58,6 +58,8 @@ mix deps.get
 mix test
 ```
 
+In Claude Code, run it with `run_in_background` and `timeout: 7200000`
+(docs/agents/testing.md "Running tests").
 This is the project alias: `compile --warnings-as-errors` → `format --check-formatted` →
 `credo --strict` → `ecto.create`/`ecto.migrate` → the suite. A clean run confirms the C NIFs
 compiled under the new OTP and the whole stack is healthy.
