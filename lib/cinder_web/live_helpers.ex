@@ -151,8 +151,15 @@ defmodule CinderWeb.LiveHelpers do
   def pipeline_hint(%{status: :searching, search_attempts: n}),
     do: gettext("Searching indexers (attempt %{n})", n: n + 1)
 
+  # `Cinder.Download` hands two picks to `MovieLifecycle.no_match/2`: `:no_language_match`, a
+  # strict audio language pick that left no release, and `:no_match`, a search that left none for
+  # any other reason. The movie row keeps no record of which (#2139), so the hint names the audio
+  # language rule beside size and quality.
   def pipeline_hint(%{status: :no_match}),
-    do: gettext("No release matched your size/quality rules yet. Open it to retry or adjust.")
+    do:
+      gettext(
+        "No release matched your size, quality or audio language rules yet. Open it to retry or adjust."
+      )
 
   # Several causes park a movie at `:search_failed`, among them failed indexer searches and
   # download-client submission failures. The movie row keeps no record of the cause (#1721), so
@@ -176,7 +183,10 @@ defmodule CinderWeb.LiveHelpers do
   def pipeline_hint(movie, :admin), do: pipeline_hint(movie)
 
   def pipeline_hint(%{status: :no_match}, _role),
-    do: gettext("No release matched your size/quality rules yet. An admin can retry it.")
+    do:
+      gettext(
+        "No release matched your size, quality or audio language rules yet. An admin can retry it."
+      )
 
   def pipeline_hint(%{status: :search_failed}, _role),
     do:
