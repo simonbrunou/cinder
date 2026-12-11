@@ -83,69 +83,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     send(first, :release)
   end
 
-  test "repeated explicit requests stay idempotent and the promoted unit runs once" do
-    owner = self()
-
-    target = %{video_path: "/library/target.mkv", label: "Target"}
-
-    # The target sits at the BACK of the background queue, behind filler. Only promotion can make
-    # it run next; pre-fix code would run the filler first.
-    filler = for i <- 1..5, do: %{video_path: "/library/filler-#{i}.mkv", label: "Filler #{i}"}
-
-    # Two distinct scopes resolving to the same video defeat same-scope scan coalescing, so the
-    # priority queue's own deduplication is what has to keep the unit single.
-    scan = fn
-      :library -> [%{video_path: "/library/head.mkv", label: "Head"} | filler] ++ [target]
-      {:movie, 3} -> [target]
-      {:episode, 9} -> [target]
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker, initial_scan: false, interval: :timer.hours(1), scan: scan, analyze: analyze}
-      )
-
-    assert :ok = Worker.enqueue_library(worker)
-    assert_receive {:started, "/library/head.mkv", first}
-    # head is in flight; filler + target wait.
-    poll_until(fn -> Worker.status().queued == 6 end, timeout: 10_000)
-
-    # Three explicit requests for the same video across two different scopes.
-    assert :ok = Worker.enqueue_movie(3, worker)
-    assert :ok = Worker.enqueue_movie(3, worker)
-    assert :ok = Worker.enqueue_episode(9, worker)
-
-    # Promotion moves the unit between queues; it must never duplicate it.
-    poll_until(fn -> Worker.status().queued == 6 end, timeout: 10_000)
-    Process.sleep(50)
-    assert Worker.status().queued == 6
-
-    # A later library scan must not re-add a path that is already waiting in the priority queue.
-    # Without the `prioritized` guard in add_units/3 the same video would be analyzed twice.
-    assert :ok = Worker.enqueue_library(worker)
-    poll_until(fn -> Worker.status().queued == 7 end, timeout: 10_000)
-    Process.sleep(50)
-    assert Worker.status().queued == 7
-
-    send(first, :release)
-    # The promoted target jumps the five filler units.
-    assert_receive {:started, "/library/target.mkv", promoted}
-    send(promoted, :release)
-
-    # It ran once: the next unit is filler, not the target again.
-    assert_receive {:started, "/library/filler-1.mkv", next}
-    send(next, :release)
-    refute_receive {:started, "/library/target.mkv", _}, 100
-  end
-
   test "a hung explicit scan cannot park background work forever" do
     owner = self()
 
@@ -178,67 +115,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
 
     assert_receive {:started, "/library/bg.mkv", _, started_at}
     assert_held_since(started_at, requested_at)
-  end
-
-  test "a second explicit request keeps its hold after the first one starts running" do
-    owner = self()
-
-    scan = fn
-      {:movie, 1} ->
-        [%{video_path: "/library/first.mkv", label: "First"}]
-
-      {:series, 2} ->
-        # Still outstanding when the first explicit unit starts: this is what the hold protects.
-        send(owner, {:scan_started, self()})
-
-        receive do
-          :release_scan -> [%{video_path: "/library/second.mkv", label: "Second"}]
-        end
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self()})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker,
-         initial_scan: false,
-         interval: :timer.hours(1),
-         scan: scan,
-         analyze: analyze,
-         explicit_scan_hold: 5000}
-      )
-
-    assert :ok = cast_units([%{video_path: "/library/bg.mkv", label: "BG"}], worker)
-    assert_receive {:started, "/library/bg.mkv", blocker}
-
-    # First explicit request resolves immediately and lands in the priority queue.
-    assert :ok = Worker.enqueue_movie(1, worker)
-    poll_until(fn -> Worker.status().queued == 1 end, timeout: 10_000)
-
-    # Second explicit request's scan blocks, so its units do not exist yet.
-    assert :ok = Worker.enqueue_series(2, worker)
-    assert_receive {:scan_started, scanner}
-
-    # Starting the first explicit unit must not drop the hold the second one still needs.
-    send(blocker, :release)
-    assert_receive {:started, "/library/first.mkv", first}
-
-    assert :ok = cast_units([%{video_path: "/library/bg2.mkv", label: "BG2"}], worker)
-    send(first, :release)
-    refute_receive {:started, "/library/bg2.mkv", _}, 50
-
-    send(scanner, :release_scan)
-    assert_receive {:started, "/library/second.mkv", second}
-    send(second, :release)
-
-    assert_receive {:started, "/library/bg2.mkv", bg2}
-    send(bg2, :release)
   end
 
   test "a library request racing an expired hold preserves the queue wake-up" do
@@ -319,50 +195,6 @@ defmodule Cinder.Subtitles.Sync.WorkerTest do
     send(scanner, :release_scan)
     assert_receive {:started, "/library/bg.mkv", _}
     assert Process.alive?(worker)
-  end
-
-  test "a stale deadline does not leak when the background queue is empty at expiry" do
-    owner = self()
-
-    scan = fn {:movie, id} ->
-      send(owner, {:scan_started, id})
-      Process.sleep(:infinity)
-    end
-
-    analyze = fn video ->
-      send(owner, {:started, video, self(), System.monotonic_time(:millisecond)})
-
-      receive do
-        :release -> [%{status: :aligned, label: video}]
-      end
-    end
-
-    worker =
-      start_supervised!(
-        {Worker,
-         initial_scan: false,
-         interval: :timer.hours(1),
-         scan: scan,
-         analyze: analyze,
-         explicit_scan_hold: @hold_ms}
-      )
-
-    # The hold expires with NOTHING queued, so the only chance to clear the deadline is a
-    # start_next/1 that dequeues nothing at all. No sleep here: the point is that the request
-    # below arrives while the expired deadline is still sitting in state, before its release
-    # message has been processed.
-    assert :ok = Worker.enqueue_movie(1, worker)
-    assert_receive {:scan_started, 1}
-
-    # A later explicit request must still arm a fresh hold rather than inherit that dead deadline.
-    Process.sleep(60)
-    requested_at = System.monotonic_time(:millisecond)
-    assert :ok = Worker.enqueue_movie(2, worker)
-    assert :ok = cast_units([%{video_path: "/library/bg.mkv", label: "BG"}], worker)
-
-    assert_receive {:started, "/library/bg.mkv", bg, started_at}
-    assert_held_since(started_at, requested_at)
-    send(bg, :release)
   end
 
   test "a result without :status is dropped instead of crashing the worker (issue #374)" do

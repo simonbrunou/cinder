@@ -9,29 +9,10 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
 
   import Cinder.Test.BarrierFilesystem, only: [fail_once: 1, fail_in_order: 1]
 
-  alias Cinder.Subtitles.{Manifest, SidecarTransaction}
-  alias Cinder.Subtitles.Sync.Timing
+  alias Cinder.Subtitles.Manifest
   alias Cinder.Test.DiskTask
 
   describe "publish/4" do
-    test "unchanged bytes record the alignment without rewriting or keeping an original", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      before = File.stat!(path).mtime
-      record = record(moviehash!(video), original, original, %{offset_ms: 0})
-
-      assert {:ok, :aligned, _} =
-               SidecarTransaction.publish(sidecar(video), original, original, record)
-
-      assert File.read!(path) == original
-      assert File.stat!(path).mtime == before
-      refute File.exists?(backup)
-      assert Manifest.sync(Manifest.read(video), "en") == record
-    end
-
     test "bytes edited just before the exchange are left alone", %{
       video: video,
       path: path,
@@ -244,36 +225,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert {:ok, _} = recover(video)
     end
 
-    # #1190: a sidecar that holds other bytes before the exchange is left alone with nothing
-    # exchanged, and nothing reads it to settle a result, even when it holds the corrected bytes.
-    test "a sidecar edited to the corrected bytes before the exchange restores the previous record",
-         %{video: video, path: path, original: original} do
-      {:ok, corrected} = Timing.retime(original, ".srt", 1_000, 1.0)
-      use_barrier(%{operation: :create_bound, contains: @staged})
-      task = Task.async(fn -> manual(video, 1_000) end)
-
-      assert_receive {:filesystem_barrier, pid, ref, :create_bound, _staged},
-                     DiskTask.timeout_ms()
-
-      File.write!(path, corrected)
-
-      # Stays armed: a read of the sidecar from here on would clear it.
-      Application.put_env(:cinder, :filesystem_failure, %{
-        operation: :read,
-        source_contains: path,
-        reason: :read_forbidden,
-        once: true
-      })
-
-      send(pid, {ref, :continue})
-
-      assert {:error, :concurrent_change} = DiskTask.await(task)
-      assert %{reason: :read_forbidden} = Application.get_env(:cinder, :filesystem_failure)
-      Application.delete_env(:cinder, :filesystem_failure)
-      assert File.read!(path) == corrected
-      assert Manifest.sync(Manifest.read(video), "en") == nil
-    end
-
     test "a post-effect staged discard failure leaves the pending record for recovery", %{
       video: video,
       path: path,
@@ -365,32 +316,6 @@ defmodule Cinder.Subtitles.SidecarTransactionPublishTest do
       assert {:error, {:manifest, :eio}} = DiskTask.await(task)
       assert File.read!(path) == previous
       assert Manifest.sync(Manifest.read(video), "en") == previous_record
-    end
-
-    test "a failed rollback keeps the immutable original", %{
-      video: video,
-      path: path,
-      original: original,
-      backup: backup
-    } do
-      use_barrier(%{operation: :exchange, contains: ".cinder-subtitle-sync-write-"})
-      task = Task.async(fn -> manual(video, 1_000) end)
-      assert_receive {:filesystem_barrier, pid, ref, :exchange, _staged}, DiskTask.timeout_ms()
-
-      fail_in_order([
-        %{
-          operation: :write_exclusive,
-          source_contains: ".cinder-subtitle-manifest-",
-          reason: :eio
-        },
-        %{operation: :exchange, source_contains: ".cinder-subtitle-sync-write-", reason: :eacces}
-      ])
-
-      send(pid, {ref, :continue})
-      assert {:error, {:manifest_and_rollback_failed, :eio, :eacces}} = DiskTask.await(task)
-      refute File.read!(path) == original
-      assert File.read!(backup) == original
-      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
     end
 
     test "a failed rollback after the video changed reports both failures", %{

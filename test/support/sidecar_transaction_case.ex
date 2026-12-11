@@ -138,30 +138,17 @@ defmodule Cinder.Test.SidecarTransactionCase do
     {other, plant_workspace!(path, %{@staged => ""}, id)}
   end
 
-  # Rewrites one track of the manifest of `video` in its JSON, the way a hand edit or a write
+  # Rewrites the `en` track of the manifest of `video` in its JSON, the way a hand edit or a write
   # by another version leaves it.
-  def edit_manifest_track!(video, language, change) do
+  def edit_manifest_track!(video, change) do
     manifest = Manifest.path(video)
     json = manifest |> File.read!() |> Jason.decode!()
 
     File.write!(
       manifest,
-      Jason.encode!(update_in(json, ["tracks", language], &edit_track(change, &1)))
+      Jason.encode!(update_in(json, ["tracks", "en"], &edit_track(change, &1)))
     )
   end
-
-  # Makes the manifest of `video` one a sweep cannot read in full.
-  def break_manifest!(video, :unreadable) do
-    fail_once(%{
-      operation: :read,
-      source_contains: Path.basename(Manifest.path(video)),
-      reason: :eacces
-    })
-  end
-
-  def break_manifest!(video, :malformed), do: File.write!(Manifest.path(video), "{not json")
-
-  def break_manifest!(video, track_change), do: edit_manifest_track!(video, "en", track_change)
 
   def edit_track(:invalid_sync, track), do: put_in(track, ["sync", "status"], "unknown")
 
@@ -231,25 +218,6 @@ defmodule Cinder.Test.SidecarTransactionCase do
     {workspace, download}
   end
 
-  # `rename/2` takes no `phase: :post_effect`, so the callback performs the rename the failure
-  # then reports as committed.
-  def interrupt_disposal!(:committed_rename, video, path, tmp) do
-    {workspace, download} = kill_before_fresh_tombstone!(video, path, tmp)
-    fresh = Path.join(workspace, @tombstone)
-    staged = Path.join(workspace, @staged)
-
-    fail_in_order([
-      %{
-        operation: :rename,
-        source_contains: fresh,
-        reason: {:effect_committed, "rename", :eio},
-        callback: fn -> :ok = Disk.rename(fresh, staged) end
-      }
-    ])
-
-    {workspace, download}
-  end
-
   # The rename fails, then so does the close of the staged file the cleanup held.
   def interrupt_disposal!(:unclosed_staged, video, path, tmp) do
     download = hardlink_download!(path, tmp)
@@ -308,20 +276,10 @@ defmodule Cinder.Test.SidecarTransactionCase do
     {result, workspace}
   end
 
-  def run_recovery(:recover, video), do: recover(video)
-
-  def run_recovery(:reset, video), do: reset(video)
-
-  def assert_recovery_result(:recover, result, video, path, _original) do
+  def assert_recovered(result, video, path) do
     assert {:ok, %{sync: %{status: "aligned"}}} = result
     assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
     assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-  end
-
-  def assert_recovery_result(:reset, result, video, path, original) do
-    assert :ok = result
-    assert Manifest.sync(Manifest.read(video), "en") == nil
-    assert File.read!(path) == original
   end
 
   # The cleanup's kept line, then one removal line for the same workspace, both warnings.

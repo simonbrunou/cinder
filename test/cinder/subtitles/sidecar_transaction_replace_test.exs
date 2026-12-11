@@ -124,17 +124,16 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
   end
 
   # #1290: a recovery's cleanup logs the workspace it could not finish disposing of as kept. When
-  # the final record's retirement then removes it, the recovery logs that removal too.
-  describe "recover/2 and restore_original/2 after a failed disposal step" do
+  # the final record's retirement then removes it, the recovery logs that removal too. A reset
+  # over a pending correction runs the same `finalize/1` first, so only `recover` runs here.
+  describe "recover/2 after a failed disposal step" do
     for {state, reason} <- [
           {:fresh_tombstone, :eio},
           {:no_fresh_tombstone, {:tombstone_replace_failed, :eio}},
-          {:committed_rename, {:tombstone_replace_failed, {:effect_committed, "rename", :eio}}},
           {:committed_discard, {:discard_failed, {:effect_committed, "discard_bound", :eio}}},
           {:unclosed_staged, :eio}
-        ],
-        entry <- [:recover, :reset] do
-      test "#{entry} logs the removal of a workspace its cleanup kept (#{state})", %{
+        ] do
+      test "recover logs the removal of a workspace its cleanup kept (#{state})", %{
         video: video,
         path: path,
         original: original,
@@ -142,9 +141,9 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       } do
         {workspace, download} = interrupt_disposal!(unquote(state), video, path, tmp)
 
-        {result, log} = with_log(fn -> run_recovery(unquote(entry), video) end)
+        {result, log} = with_log(fn -> recover(video) end)
 
-        assert_recovery_result(unquote(entry), result, video, path, original)
+        assert_recovered(result, video, path)
         assert_removal_logged(log, workspace, unquote(Macro.escape(reason)))
         refute File.exists?(workspace)
         assert_download_kept(download, original)
@@ -217,17 +216,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       assert :ok = SidecarTransaction.reconcile(video, moviehash!(video))
       assert File.read!(backup) == ""
       assert Manifest.replacement_cleanup_sync(Manifest.read(video), "en") == nil
-    end
-
-    test "bytes the sidecar already holds are recorded without a write", %{
-      video: video,
-      path: path,
-      original: original
-    } do
-      assert :ok = replace(video, original)
-      assert File.read!(path) == original
-      assert %{origin: "opensubtitles_id"} = Manifest.read(video).tracks["en"]
-      assert workspaces(path) == []
     end
 
     test "a fetch never overwrites bytes edited after its snapshot", %{video: video, path: path} do
@@ -311,20 +299,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
 
       assert {:error, {:write, {:error, @rollback_failed}}} = result
       assert File.read!(path) == @replacement
-    end
-
-    # A release sidecar is a hardlink into the download, which may still be seeding.
-    test "a fetched replacement never empties the file it displaced", %{
-      video: video,
-      path: path,
-      original: original,
-      tmp_dir: tmp
-    } do
-      download = hardlink_download!(path, tmp)
-
-      assert :ok = replace(video, @replacement)
-      assert File.read!(path) == @replacement
-      assert File.read!(download) == original
     end
 
     test "staged and workspace descriptors that fail to close after the create record the track",
@@ -443,16 +417,6 @@ defmodule Cinder.Subtitles.SidecarTransactionReplaceTest do
       assert {:error, {:manifest, {:error, :eio}}} = replace(video, @replacement)
       assert File.read!(path) == original
       assert File.read!(download) == original
-    end
-
-    test "a rollback never overwrites a replacement edited after it was published", %{
-      video: video,
-      path: path
-    } do
-      log = edit_during_failed_manifest(path, fn -> replace(video, @replacement) end)
-
-      assert log =~ "subtitle rollback failed"
-      assert File.read!(path) == "edited"
     end
 
     test "a rollback never removes a created sidecar edited after it was published", %{

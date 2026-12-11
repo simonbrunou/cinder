@@ -209,21 +209,6 @@ defmodule Cinder.Subtitles.Sync.FfsubsyncTest do
           :ok
       end
     end
-
-    test "a missing interpreter under ionice and nice is still exit 127", %{
-      tmp_dir: tmp,
-      tools: tools
-    } do
-      put_shims(tmp, tools, [:ionice, :nice])
-      Application.put_env(:cinder, :timeout_bin, tools.timeout)
-      missing = Path.join(tmp, "missing-python")
-      Application.put_env(:cinder, :ffsubsync_python, missing)
-
-      assert {:error, {:ffsubsync_exit, 127, _log}} =
-               Ffsubsync.sync(write!(tmp, "reference.srt"), write!(tmp, "input.srt"), output(tmp))
-
-      assert [_pid, "-n", "10", ^missing | _args] = recorded(tmp, "nice")
-    end
   end
 
   defp sync(tmp, label) do

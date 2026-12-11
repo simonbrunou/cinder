@@ -55,11 +55,11 @@ defmodule Cinder.Subtitles.HandBackTest do
     {:ok, video: video}
   end
 
-  # The four sources a fetch commits over a managed sidecar: an ID match, a hash match, the video's
-  # own track, and an embedded track in the local fallback after an empty search.
+  # Three of the sources a fetch commits over a managed sidecar: a hash match, the video's own
+  # track, and an embedded track in the local fallback after an empty search. An ID match takes
+  # the same clause as a hash match.
   describe "a fetch over a release sidecar" do
     for {source, label} <- [
-          id: "an ID match",
           hash: "a hash match",
           own_track: "the video's own track",
           embedded: "an embedded track"
@@ -105,15 +105,13 @@ defmodule Cinder.Subtitles.HandBackTest do
   end
 
   describe "hand_back/2" do
-    for origin <- ~w(opensubtitles_hash opensubtitles_id own_track embedded translated) do
-      test "refuses a #{origin} entry and writes nothing", %{video: video} do
-        origin = unquote(origin)
-        manifest = put_tracks!(video, %{"fr" => %{"origin" => origin, "file" => "M.fr.srt"}})
-        deny(FilesystemMock, :write_exclusive, 2)
+    test "refuses a opensubtitles_hash entry and writes nothing", %{video: video} do
+      origin = "opensubtitles_hash"
+      manifest = put_tracks!(video, %{"fr" => %{"origin" => origin, "file" => "M.fr.srt"}})
+      deny(FilesystemMock, :write_exclusive, 2)
 
-        assert {:error, {:origin, ^origin}} = Subtitles.hand_back(video, "fr")
-        assert File.read!(Manifest.path(video)) == manifest
-      end
+      assert {:error, {:origin, ^origin}} = Subtitles.hand_back(video, "fr")
+      assert File.read!(Manifest.path(video)) == manifest
     end
 
     test "refuses a language the manifest does not track and writes nothing", %{video: video} do

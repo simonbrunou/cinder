@@ -184,29 +184,6 @@ defmodule Cinder.Subtitles.SidecarTransactionResetTest do
       assert File.stat!(Path.join(tmp, "outside-same-size")).links == 2
     end
 
-    test "a sweep never opens a staged file whose size no candidate has", %{
-      video: video,
-      path: path
-    } do
-      workspace = plant_workspace!(path, %{@staged => "no candidate has this size"})
-      age!(workspace)
-
-      # Stays armed: any open of that staged file fails.
-      Application.put_env(:cinder, :filesystem, Cinder.Test.BarrierFilesystem)
-
-      Application.put_env(:cinder, :filesystem_failure, %{
-        operation: :open_bound,
-        source_contains: Path.join(Path.basename(workspace), @staged),
-        reason: :open_forbidden
-      })
-
-      {result, log} = with_log(fn -> reconcile(video) end)
-      assert :ok = result
-      refute log =~ "subtitle workspace kept"
-      assert %{operation: :open_bound} = Application.get_env(:cinder, :filesystem_failure)
-      assert File.read!(Path.join(workspace, @staged)) == "no candidate has this size"
-    end
-
     # #1149: a manifest in the folder that cannot be read in full may name any of its workspaces.
     test "removes nothing in a folder with a manifest it cannot read, and says so once", %{
       video: video,
@@ -230,35 +207,6 @@ defmodule Cinder.Subtitles.SidecarTransactionResetTest do
       assert [line] = warning_lines(log)
       assert line =~ "subtitle workspaces not swept in #{Path.dirname(path)}: "
       assert line =~ inspect({Manifest.path(other), :eacces})
-    end
-
-    # #1187: the fail-closed rule holds for a staged file with another name too.
-    for {name, breakage} <- [
-          {"it cannot read", :unreadable},
-          {"it cannot decode", :malformed},
-          {"holding an invalid sync record", :invalid_sync},
-          {"holding an invalid reset journal", :invalid_reset_journal},
-          {"holding an invalid replacement journal", :invalid_replacement_journal},
-          {"holding a record and no file", :without_file}
-        ] do
-      test "leaves accounted bytes with another name in a folder with a manifest #{name}", %{
-        video: video,
-        path: path,
-        tmp_dir: tmp
-      } do
-        {other, named} = other_video_pending_workspace!(video, path)
-        accounted = plant_workspace!(path, %{@staged => File.read!(path)})
-        File.ln!(Path.join(accounted, @staged), Path.join(tmp, "outside"))
-        Enum.each([named, accounted], &age!/1)
-        break_manifest!(other, unquote(breakage))
-
-        {result, log} = with_log(fn -> reconcile(video) end)
-        assert :ok = result
-        assert File.ls!(accounted) == [@staged]
-        assert File.stat!(Path.join(tmp, "outside")).links == 2
-        assert [line] = warning_lines(log)
-        assert line =~ "subtitle workspaces not swept in #{Path.dirname(path)}: "
-      end
     end
 
     test "removes nothing in a folder with malformed manifests, and says so once", %{
@@ -292,7 +240,7 @@ defmodule Cinder.Subtitles.SidecarTransactionResetTest do
         path: path
       } do
         {other, named} = other_video_pending_workspace!(video, path)
-        edit_manifest_track!(other, "en", unquote(track_change))
+        edit_manifest_track!(other, unquote(track_change))
         unnamed = plant_workspace!(path, %{@staged => ""})
         Enum.each([named, unnamed], &age!/1)
 

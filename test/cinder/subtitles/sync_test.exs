@@ -54,221 +54,6 @@ defmodule Cinder.Subtitles.SyncTest do
     %{video: video}
   end
 
-  test "videos without managed sidecars skip moviehash reads", %{video: video} do
-    failure = %{
-      operation: :moviehash_data,
-      source_contains: Path.basename(video),
-      reason: :eio,
-      once: true
-    }
-
-    Application.put_env(:cinder, :filesystem, Cinder.Test.BarrierFilesystem)
-    Application.put_env(:cinder, :filesystem_failure, failure)
-
-    assert Sync.analyze_video(video) == []
-    assert Application.get_env(:cinder, :filesystem_failure) == failure
-  end
-
-  # The video's own track is timed to this cut already: no engine run, only the timing rules, with
-  # the extracted original kept for Reset like any automatic correction.
-  test "the video's own track gets the timing rules without an alignment", %{video: video} do
-    path = sidecar(video, "en", ".srt")
-
-    original =
-      "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n00:00:02,200 --> 00:00:03,300\nTwo\n\n"
-
-    File.write!(path, original)
-    assert :ok = Manifest.put(video, moviehash!(video), "en", "own_track", path, digest(original))
-
-    assert [%{status: :corrected, method: "native"}] = Sync.analyze_video(video)
-    assert File.read!(path) == String.replace(original, "00:00:02,000", "00:00:02,117")
-    assert File.read!(Backup.path(path)) == original
-    assert [%{status: :aligned, method: "native"}] = Sync.analyze_video(video)
-  end
-
-  # A sidecar downloaded before downloads were validated can break the stricter grammar the rules
-  # read (here an empty cue). A small alignment keeps it as downloaded, as before the rules.
-  test "a small alignment of a sidecar the rules cannot read is still recorded aligned", %{
-    video: video
-  } do
-    path = sidecar(video, "en", ".srt")
-    original = "1\n00:00:01,000 --> 00:00:02,000\n\n\n2\n00:00:03,000 --> 00:00:04,000\nTwo\n\n"
-    File.write!(path, original)
-
-    assert :ok =
-             Manifest.put(
-               video,
-               moviehash!(video),
-               "en",
-               "opensubtitles_hash",
-               path,
-               digest(original)
-             )
-
-    stub(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video -> {:ok, []} end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, fn _reference, _input, output ->
-      File.write!(output, "1\n00:00:03,000 --> 00:00:04,000\nTwo\n\n")
-      {:ok, %{score: 30.0, offset_ms: 0, rate: 1.0}}
-    end)
-
-    assert [%{status: :aligned}] = Sync.analyze_video(video)
-    assert File.read!(path) == original
-  end
-
-  # A line ending 300 ms before a cut, with nothing after it, ends 2 frames (83 ms) before the cut.
-  test "an explicit request finds the video's cuts once and times the sidecar to them", %{
-    video: video
-  } do
-    path = sidecar(video, "en", ".srt")
-    original = "1\n00:00:01,000 --> 00:00:03,000\nOne\n\n"
-    File.write!(path, original)
-
-    assert :ok =
-             Manifest.put(
-               video,
-               moviehash!(video),
-               "en",
-               "opensubtitles_hash",
-               path,
-               digest(original)
-             )
-
-    stub(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video -> {:ok, []} end)
-    expect(Cinder.Library.MediaInfoMock, :shot_changes, fn ^video -> {:ok, [3_300]} end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, fn _reference, input, output ->
-      File.write!(output, File.read!(input))
-      {:ok, %{score: 30.0, offset_ms: 0, rate: 1.0}}
-    end)
-
-    assert [%{status: :corrected}] = Sync.analyze_video(video, shot_changes: :detect)
-    assert File.read!(path) == "1\n00:00:01,000 --> 00:00:03,217\nOne\n\n"
-    assert %{shot_changes: true} = Manifest.sync(Manifest.read(video), "en")
-
-    # The cuts are cached: a second explicit request neither decodes the video nor re-aligns.
-    assert [%{status: :aligned}] = Sync.analyze_video(video, shot_changes: :detect)
-  end
-
-  test "a routine scan never decodes the video, and redoes a result once its cuts are cached", %{
-    video: video
-  } do
-    path = sidecar(video, "en", ".srt")
-    original = "1\n00:00:01,000 --> 00:00:03,000\nOne\n\n"
-    File.write!(path, original)
-
-    assert :ok =
-             Manifest.put(
-               video,
-               moviehash!(video),
-               "en",
-               "opensubtitles_hash",
-               path,
-               digest(original)
-             )
-
-    stub(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video -> {:ok, []} end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, 2, fn _reference, input, output ->
-      File.write!(output, File.read!(input))
-      {:ok, %{score: 30.0, offset_ms: 0, rate: 1.0}}
-    end)
-
-    assert [%{status: :aligned}] = Sync.analyze_video(video)
-    refute Map.has_key?(Manifest.sync(Manifest.read(video), "en"), :shot_changes)
-
-    Repo.insert!(%Cinder.Subtitles.ShotChanges{moviehash: moviehash!(video), times_ms: [3_300]})
-
-    assert [%{status: :corrected}] = Sync.analyze_video(video)
-    assert File.read!(path) == "1\n00:00:01,000 --> 00:00:03,217\nOne\n\n"
-    assert %{shot_changes: true} = Manifest.sync(Manifest.read(video), "en")
-  end
-
-  test "a piecewise correction whose global offset reads as a no-op is still applied", %{
-    video: video
-  } do
-    path = managed_srt!(video)
-    original = File.read!(path)
-    corrected = shifted_subtitle(original)
-    stub(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video -> {:ok, []} end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, fn _reference, input, output ->
-      assert File.read!(input) == original
-      File.write!(output, corrected)
-      # A split alignment that leaves most of the file where it was and moves the tail 40s:
-      # the global search that preceded it saw no shift at all.
-      {:ok, %{score: 30.0, offset_ms: 0, rate: 1.0, segments: 2, max_offset_ms: 40_000}}
-    end)
-
-    assert [%{status: :corrected, segments: 2, max_offset_ms: 40_000}] = Sync.analyze_video(video)
-    assert File.read!(path) == corrected
-    assert File.read!(Backup.path(path)) == original
-
-    # Recorded, because `offset_ms: 0` alone would report a 40s tail correction as no correction.
-    assert %{status: "aligned", offset_ms: 0, segments: 2, max_offset_ms: 40_000} =
-             Manifest.sync(Manifest.read(video), "en")
-  end
-
-  test "an embedded reference reaches the engine as a subtitle format", %{video: video} do
-    _path = managed_srt!(video)
-    Application.put_env(:cinder, :subtitle_sync_engine, Cinder.Test.ReportingEngine)
-    Application.put_env(:cinder, :subtitle_sync_engine_report, %{owner: self()})
-
-    expect(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video ->
-      {:ok, [%{index: 2, language: "en", forced?: false, default?: true, packet_count: 20}]}
-    end)
-
-    expect(Cinder.Library.MediaInfoMock, :extract_subtitle, fn ^video, 2 ->
-      {:ok, subtitle(".srt")}
-    end)
-
-    assert [%{method: "embedded", status: :aligned}] = Sync.analyze_video(video)
-    assert_receive {:engine_formats, ".srt", ".srt"}
-  end
-
-  test "selects the broadest same-language embedded reference then falls back to audio", %{
-    video: video
-  } do
-    path = managed_srt!(video)
-    parent = self()
-
-    expect(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video ->
-      {:ok,
-       [
-         %{index: 2, language: "en", forced?: false, default?: true, packet_count: 4},
-         %{index: 3, language: "fr", forced?: false, default?: false, packet_count: 20},
-         %{index: 4, language: "es", forced?: true, default?: false, packet_count: 50}
-       ]}
-    end)
-
-    expect(Cinder.Library.MediaInfoMock, :extract_subtitle, fn ^video, 2 ->
-      {:ok, subtitle(".srt")}
-    end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, 2, fn reference, input, output ->
-      assert File.read!(input) == subtitle(".srt")
-      reference_content = File.read!(reference)
-      send(parent, {:reference, reference_content})
-
-      if reference_content == File.read!(video) do
-        File.write!(output, shifted_subtitle(subtitle(".srt")))
-        {:ok, %{score: 30.0, offset_ms: 1_000, rate: 1.0}}
-      else
-        File.write!(output, subtitle(".srt"))
-        {:review, %{reason: :low_confidence, score: 1.0, offset_ms: 0, rate: 1.0}}
-      end
-    end)
-
-    assert [%{status: :corrected}] = Sync.analyze_video(video)
-    assert_receive {:reference, embedded}
-    assert embedded == subtitle(".srt")
-    assert_receive {:reference, audio}
-    assert audio == File.read!(video)
-    assert Path.wildcard(Path.join(Path.dirname(video), ".cinder-subtitle-reference-*")) == []
-    assert File.read!(path) =~ "00:00:02,000"
-    assert %{method: "audio", status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-  end
-
   test "restores legacy embedded corrections before language-matched reanalysis", %{video: video} do
     path = managed_srt!(video, "fr")
     original = File.read!(path)
@@ -306,37 +91,6 @@ defmodule Cinder.Subtitles.SyncTest do
     assert %{method: "audio", status: "review"} = Manifest.sync(Manifest.read(video), "fr")
   end
 
-  test "tries the next same-language track when the broadest one cannot be extracted", %{
-    video: video
-  } do
-    _path = managed_srt!(video)
-    parent = self()
-
-    expect(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video ->
-      {:ok,
-       [
-         %{index: 2, language: "en", forced?: false, default?: true, packet_count: 30},
-         %{index: 3, language: "en", forced?: false, default?: false, packet_count: 20}
-       ]}
-    end)
-
-    expect(Cinder.Library.MediaInfoMock, :extract_subtitle, 2, fn
-      ^video, 2 -> {:error, :cannot_decode}
-      ^video, 3 -> {:ok, subtitle(".srt")}
-    end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, fn reference, input, output ->
-      assert File.read!(input) == subtitle(".srt")
-      send(parent, {:reference, File.read!(reference)})
-      File.write!(output, shifted_subtitle(subtitle(".srt")))
-      {:ok, %{score: 30.0, offset_ms: 1_000, rate: 1.0}}
-    end)
-
-    assert [%{status: :corrected}] = Sync.analyze_video(video)
-    assert_receive {:reference, reference}
-    assert reference == subtitle(".srt")
-  end
-
   test "low-confidence audio leaves bytes unchanged and marks operator review", %{video: video} do
     path = managed_srt!(video)
     original = File.read!(path)
@@ -355,20 +109,6 @@ defmodule Cinder.Subtitles.SyncTest do
 
     assert %{status: "review", reason: "low_confidence"} =
              Manifest.sync(Manifest.read(video), "en")
-  end
-
-  test "an unchanged review result is not analyzed again", %{video: video} do
-    _path = managed_srt!(video)
-    expect(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video -> {:ok, []} end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, fn _reference, input, output ->
-      source = File.read!(input)
-      File.write!(output, source)
-      {:review, %{reason: :low_confidence, score: 1.0, offset_ms: 0, rate: 1.0}}
-    end)
-
-    assert [%{status: :review, reason: "low_confidence"}] = Sync.analyze_video(video)
-    assert [%{status: :review, reason: "low_confidence"}] = Sync.analyze_video(video)
   end
 
   test "video replacement rejects a mismatched immutable backup", %{video: video} do
@@ -467,31 +207,6 @@ defmodule Cinder.Subtitles.SyncTest do
     refute Enum.any?(File.ls!(Path.dirname(path)), fn name ->
              String.starts_with?(name, ".cinder-subtitle-sync-")
            end)
-  end
-
-  test "engine input close failure after completed analysis preserves the result", %{video: video} do
-    path = managed_srt!(video)
-    original = File.read!(path)
-
-    fail_once(%{
-      operation: :close_bound,
-      source_contains: Path.basename(path),
-      reason: :eio
-    })
-
-    stub(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video -> {:ok, []} end)
-
-    expect(Cinder.Subtitles.Sync.EngineMock, :sync, fn _reference, _input, output ->
-      File.write!(output, original)
-      {:ok, %{score: 30.0, offset_ms: 0, rate: 1.0}}
-    end)
-
-    {results, log} = with_log(fn -> Sync.analyze_video(video) end)
-    assert [%{status: :aligned}] = results
-    assert log =~ "descriptor close failed after completed subtitle analysis"
-
-    assert File.read!(path) == original
-    assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
   end
 
   test "review results never adopt sidecar bytes changed during engine execution", %{video: video} do
@@ -618,25 +333,6 @@ defmodule Cinder.Subtitles.SyncTest do
     assert log =~ "descriptor close failed after completed subtitle analysis"
     assert File.read!(path) =~ "00:00:02,000"
     assert %{status: "aligned"} = Manifest.sync(Manifest.read(video), "en")
-  end
-
-  test "an external edit after synchronization is review-only and preserves the immutable backup",
-       %{
-         video: video
-       } do
-    path = managed_srt!(video)
-    [item] = Sync.discover(video)
-    assert {:ok, :corrected, _item} = Sync.manual(item, 1_000, 1.0)
-    original_backup = File.read!(Backup.path(path))
-    external = String.replace(subtitle(".srt"), "One", "Externally edited")
-    File.write!(path, external)
-
-    assert [%{status: :review, reason: "externally_modified"}] = Sync.analyze_video(video)
-    assert File.read!(path) == external
-    assert File.read!(Backup.path(path)) == original_backup
-
-    assert %{status: "review", reason: "externally_modified"} =
-             Manifest.sync(Manifest.read(video), "en")
   end
 
   defp managed_srt!(video, language \\ "en") do

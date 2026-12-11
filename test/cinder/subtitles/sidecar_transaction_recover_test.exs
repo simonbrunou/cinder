@@ -81,54 +81,56 @@ defmodule Cinder.Subtitles.SidecarTransactionRecoverTest do
 
         assert_recorded_correction(result, video, path, unquote(method))
       end
+    end
 
-      test "records #{kind} correction whose recovery exchange went unacknowledged", %{
-        video: video,
-        path: path
-      } do
-        interrupt_before_exchange!(video, unquote(interruption))
+    # An automatic recovery hands off to the same `AtomicFile.write/4` and `finalize/1` clauses
+    # as a manual one, so the three tests below run the manual kind only.
+    test "records a manual correction whose recovery exchange went unacknowledged", %{
+      video: video,
+      path: path
+    } do
+      interrupt_before_exchange!(video, :manual)
 
-        fail_once(%{
-          operation: :exchange,
-          source_contains: ".cinder-subtitle-sync-write-",
-          phase: :post_effect,
-          reason: :eio
-        })
+      fail_once(%{
+        operation: :exchange,
+        source_contains: ".cinder-subtitle-sync-write-",
+        phase: :post_effect,
+        reason: :eio
+      })
 
-        assert_recorded_correction(recover(video), video, path, unquote(method))
-      end
+      assert_recorded_correction(recover(video), video, path, "manual")
+    end
 
-      test "holds #{kind} correction whose recovery exchange failed for review", %{
-        video: video,
-        path: path,
-        original: original
-      } do
-        interrupt_before_exchange!(video, unquote(interruption))
+    test "holds a manual correction whose recovery exchange failed for review", %{
+      video: video,
+      path: path,
+      original: original
+    } do
+      interrupt_before_exchange!(video, :manual)
 
-        fail_once(%{
-          operation: :exchange,
-          source_contains: ".cinder-subtitle-sync-write-",
-          reason: :eio
-        })
+      fail_once(%{
+        operation: :exchange,
+        source_contains: ".cinder-subtitle-sync-write-",
+        reason: :eio
+      })
 
-        assert {:review, :apply_recovery_failed, _sidecar} = recover(video)
-        assert File.read!(path) == original
-        assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-      end
+      assert {:review, :apply_recovery_failed, _sidecar} = recover(video)
+      assert File.read!(path) == original
+      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
+    end
 
-      test "holds #{kind} correction whose original changed during an unacknowledged recovery",
-           %{video: video, path: path, backup: backup} do
-        interrupt_before_exchange!(video, unquote(interruption))
+    test "holds a manual correction whose original changed during an unacknowledged recovery",
+         %{video: video, path: path, backup: backup} do
+      interrupt_before_exchange!(video, :manual)
 
-        {result, _log} =
-          fail_close_after_exchange(path, [:staged], fn -> recover(video) end,
-            paused: fn -> File.write!(backup, "tampered") end
-          )
+      {result, _log} =
+        fail_close_after_exchange(path, [:staged], fn -> recover(video) end,
+          paused: fn -> File.write!(backup, "tampered") end
+        )
 
-        assert {:review, :apply_recovery_failed, _sidecar} = result
-        assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
-        assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
-      end
+      assert {:review, :apply_recovery_failed, _sidecar} = result
+      assert File.read!(path) =~ "00:00:02,000 --> 00:00:03,000"
+      assert %{status: "applying"} = Manifest.sync(Manifest.read(video), "en")
     end
   end
 

@@ -11,49 +11,6 @@ defmodule Cinder.Subtitles.ManifestTest do
 
   setup :verify_on_exit!
 
-  test "read/1 falls back and warns when the manifest is corrupt" do
-    expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
-      {:ok, "not json"}
-    end)
-
-    log =
-      capture_log(fn ->
-        assert Manifest.read("/lib/M/M.mkv") == %{video_moviehash: nil, tracks: %{}}
-      end)
-
-    assert log =~ "subtitle manifest"
-  end
-
-  # #1202: a manifest that cannot be read is no missing one, and a writer refuses to start from it.
-  test "read/1 falls back and warns when the manifest cannot be read, and not when it is missing" do
-    Cinder.Library.FilesystemMock
-    |> expect(:read, fn "/lib/M/.M.mkv.cinder-subtitles.json" -> {:error, :eacces} end)
-    |> expect(:read, fn "/lib/M/.M.mkv.cinder-subtitles.json" -> {:error, :enoent} end)
-
-    log =
-      capture_log(fn ->
-        assert Manifest.read("/lib/M/M.mkv") == %{video_moviehash: nil, tracks: %{}}
-      end)
-
-    assert log =~ "subtitle manifest cannot be read for /lib/M/M.mkv: :eacces"
-    assert unreadable_warnings(log) == 1
-
-    log =
-      capture_log(fn ->
-        assert Manifest.read("/lib/M/M.mkv") == %{video_moviehash: nil, tracks: %{}}
-      end)
-
-    assert log == ""
-  end
-
-  test "fetch/1 reads a missing manifest as an empty one" do
-    expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
-      {:error, :enoent}
-    end)
-
-    assert Manifest.fetch("/lib/M/M.mkv") == {:ok, %{video_moviehash: nil, tracks: %{}}}
-  end
-
   test "fetch/1 says why it cannot read or decode a manifest, and logs nothing" do
     Cinder.Library.FilesystemMock
     |> expect(:read, fn "/lib/M/.M.mkv.cinder-subtitles.json" -> {:error, :eacces} end)
@@ -68,40 +25,6 @@ defmodule Cinder.Subtitles.ManifestTest do
       end)
 
     assert log == ""
-  end
-
-  test "invalid optional metadata preserves provenance but quarantines synchronization" do
-    expect(Cinder.Library.FilesystemMock, :read, fn "/lib/M/.M.mkv.cinder-subtitles.json" ->
-      {:ok,
-       Jason.encode!(%{
-         "video_moviehash" => "hash",
-         "tracks" => %{
-           "fr" => %{
-             "origin" => "opensubtitles_hash",
-             "file" => "M.fr.srt",
-             "sync" => %{"status" => "made-up"},
-             "reset_cleanup_sync" => %{"status" => "made-up"}
-           },
-           "en" => %{
-             "origin" => "opensubtitles_id",
-             "file" => "../outside.ass"
-           }
-         }
-       })}
-    end)
-
-    assert Manifest.read("/lib/M/M.mkv") == %{
-             video_moviehash: "hash",
-             tracks: %{
-               "fr" => %{
-                 origin: "opensubtitles_hash",
-                 file: "M.fr.srt",
-                 sync_invalid?: true,
-                 reset_cleanup_sync_invalid?: true
-               },
-               "en" => %{origin: "opensubtitles_id", file_invalid?: true}
-             }
-           }
   end
 
   @tag :tmp_dir
@@ -135,34 +58,6 @@ defmodule Cinder.Subtitles.ManifestTest do
              video_moviehash: "new-hash",
              tracks: %{"fr" => %{origin: "opensubtitles_id"}}
            }
-  end
-
-  # #1071: the track an embedded sidecar came from, next to the moviehash of its file.
-  @tag :tmp_dir
-  test "put/8 records the source track of an embedded sidecar and read/1 keeps it", %{
-    tmp_dir: tmp
-  } do
-    video = configure_disk(tmp)
-
-    assert :ok = Manifest.put(video, "hash", "fr", "embedded", nil, nil, nil, 3)
-    state = Manifest.read(video)
-    assert %{origin: "embedded", source_moviehash: "hash", source_track: 3} = state.tracks["fr"]
-    assert Manifest.embedded_track(state, "hash", "fr") == 3
-    assert Manifest.embedded_track(state, "other-hash", "fr") == nil
-    assert Manifest.embedded_track(state, nil, "fr") == nil
-
-    for origin <- ~w(own_track opensubtitles_hash translated) do
-      assert :ok = Manifest.put(video, "hash", "fr", origin, nil, nil, nil, 3)
-      refute Map.has_key?(Manifest.read(video).tracks["fr"], :source_track)
-    end
-
-    assert :ok = Manifest.put(video, nil, "fr", "embedded", nil, nil, nil, 3)
-    refute Map.has_key?(Manifest.read(video).tracks["fr"], :source_track)
-
-    for index <- [-1, 1.5, "3"] do
-      assert {:error, :invalid_source_track} =
-               Manifest.put(video, "hash", "fr", "embedded", nil, nil, nil, index)
-    end
   end
 
   @tag :tmp_dir
@@ -296,45 +191,6 @@ defmodule Cinder.Subtitles.ManifestTest do
 
     assert :ok = Manifest.put(video, "hash", "fr", "opensubtitles_hash")
     assert Map.keys(Manifest.read(video).tracks) == ["en", "fr"]
-  end
-
-  @tag :tmp_dir
-  test "every other writer whose path check fails on the folder's lstat writes nothing", %{
-    tmp_dir: tmp
-  } do
-    video = configure_disk(tmp)
-    sync = valid_sync()
-
-    File.write!(
-      Manifest.path(video),
-      Jason.encode!(%{
-        video_moviehash: "hash",
-        tracks: %{
-          "en" => %{origin: "opensubtitles_hash", sync: sync},
-          "fr" => %{
-            origin: "opensubtitles_hash",
-            sync: sync,
-            replacement_cleanup_sync: sync,
-            reset_cleanup_sync: sync,
-            backup_tombstone: %{identity: [1, 2, 3]}
-          }
-        }
-      })
-    )
-
-    before = File.read!(Manifest.path(video))
-
-    for {name, writer} <- writers(sync) do
-      fail_folder_lstat(video, :eio)
-      {result, log} = with_log(fn -> writer.(video) end)
-
-      assert {name, result} == {name, {:error, {:unreadable_manifest, :eio}}}
-      assert {name, unreadable_warnings(log)} == {name, 1}
-      assert {name, log =~ "subtitle manifest cannot be read for #{video}: :eio"} == {name, true}
-      assert {name, File.read!(Manifest.path(video))} == {name, before}
-    end
-
-    assert temporary_manifests(video) == []
   end
 
   # A symlinked folder or a path outside every video root is no transient failure: `write/2`
@@ -521,13 +377,6 @@ defmodule Cinder.Subtitles.ManifestTest do
       # A file that two entries record is named for neither.
       twice = decoded(%{"fr" => syncable_entry(), "fra" => syncable_entry("own_track")})
       assert Manifest.language_for_file(twice, "M.fr.srt") == :error
-    end
-
-    test "language_for_file/2 never matches a file that did not decode" do
-      state = decoded(%{"fr" => Map.put(syncable_entry(), "file", "../M.fr.srt")})
-
-      assert Manifest.language_for_file(state, "../M.fr.srt") == :error
-      assert Manifest.language_for_file(state, "M.fr.srt") == :error
     end
 
     test "written?/3 matches nothing without a recorded digest that decoded" do

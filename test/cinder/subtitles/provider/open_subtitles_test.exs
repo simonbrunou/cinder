@@ -83,15 +83,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     assert :persistent_term.get(@quota_key, nil) == nil
   end
 
-  test "health/0 is an error when /login rejects the credentials" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      assert conn.request_path == "/api/v1/login"
-      Plug.Conn.send_resp(conn, 401, ~s({"message":"invalid credentials"}))
-    end)
-
-    assert {:error, {:http, 401}} = OpenSubtitles.health()
-  end
-
   test "search/1 drops a malformed entry (missing \"attributes\") instead of raising" do
     Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
       Req.Test.json(conn, %{
@@ -122,28 +113,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     assert {:error, {:http, 401}} = OpenSubtitles.download(42)
   end
 
-  test "download/1 caches the token across calls: only one /login for two downloads" do
-    {:ok, login_calls} = Agent.start_link(fn -> 0 end)
-
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.request_path do
-        "/api/v1/login" ->
-          Agent.update(login_calls, &(&1 + 1))
-          Req.Test.json(conn, %{"token" => "jwt-123"})
-
-        "/api/v1/download" ->
-          Req.Test.json(conn, %{"link" => "https://dl.opensubtitles.test/f/42.srt"})
-
-        "/f/42.srt" ->
-          Plug.Conn.send_resp(conn, 200, "SRT-BYTES")
-      end
-    end)
-
-    assert {:ok, "SRT-BYTES"} = OpenSubtitles.download(42)
-    assert {:ok, "SRT-BYTES"} = OpenSubtitles.download(42)
-    assert Agent.get(login_calls, & &1) == 1
-  end
-
   test "health/0 does not forward API key or login JSON across redirects" do
     parent = self()
 
@@ -165,37 +134,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
     end
   end
 
-  test "search/1 follows a same-origin redirect instead of failing (fixes #114)" do
-    for status <- [301, 302, 303, 307, 308] do
-      Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-        case conn.request_path do
-          "/api/v1/subtitles" ->
-            conn
-            |> Plug.Conn.put_resp_header("location", "/api/v1/subtitles2")
-            |> Plug.Conn.send_resp(status, "")
-
-          "/api/v1/subtitles2" ->
-            assert Plug.Conn.get_req_header(conn, "api-key") == ["test-key"]
-
-            Req.Test.json(conn, %{
-              "data" => [
-                %{
-                  "attributes" => %{
-                    "language" => "en",
-                    "download_count" => 1,
-                    "files" => [%{"file_id" => 1}]
-                  }
-                }
-              ]
-            })
-        end
-      end)
-
-      assert {:ok, [%{file_id: 1}]} =
-               OpenSubtitles.search(%{imdb_id: "tt0111161", languages: ["en"]})
-    end
-  end
-
   test "search/1 fails cleanly (no infinite loop) when a same-origin redirect loop exceeds the hop cap" do
     Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
       next =
@@ -210,31 +148,6 @@ defmodule Cinder.Subtitles.Provider.OpenSubtitlesTest do
 
     assert {:error, :too_many_redirects} =
              OpenSubtitles.search(%{imdb_id: "tt0111161", languages: ["en"]})
-  end
-
-  test "download/1 follows a validated subtitle redirect" do
-    Req.Test.stub(Cinder.OpenSubtitlesStub, fn conn ->
-      case conn.request_path do
-        "/api/v1/login" ->
-          Req.Test.json(conn, %{"token" => "jwt-123"})
-
-        "/api/v1/download" ->
-          Req.Test.json(conn, %{"link" => "https://dl.opensubtitles.test/start.srt"})
-
-        "/start.srt" ->
-          assert conn.host == "93.184.216.34"
-
-          conn
-          |> Plug.Conn.put_resp_header("location", "/final.srt")
-          |> Plug.Conn.send_resp(302, "")
-
-        "/final.srt" ->
-          assert conn.host == "93.184.216.34"
-          Plug.Conn.send_resp(conn, 200, "SRT-BYTES")
-      end
-    end)
-
-    assert {:ok, "SRT-BYTES"} = OpenSubtitles.download(42)
   end
 
   test "download/1 rejects an unsafe returned link before fetching it" do

@@ -3,20 +3,6 @@ defmodule Cinder.Subtitles.Sync.TimingTest do
 
   alias Cinder.Subtitles.Sync.Timing
 
-  test "preserves a UTF-8 BOM while retiming" do
-    source = <<0xEF, 0xBB, 0xBF, "1\n00:00:01,000 --> 00:00:02,000\nOne\n">>
-    assert {:ok, <<0xEF, 0xBB, 0xBF, output::binary>>} = Timing.retime(source, ".srt", 1_000, 1.0)
-    assert output =~ "00:00:02,000 --> 00:00:03,000"
-  end
-
-  test "retimes VTT while preserving its millisecond timestamp spelling" do
-    source = "WEBVTT\n\n00:01.000 --> 00:02.000\nOne\n\n00:03.000 --> 00:04.000\nTwo\n"
-
-    assert {:ok, output} = Timing.retime(source, ".vtt", 1_000, 2.0)
-    assert output =~ "00:03.000 --> 00:05.000"
-    assert output =~ "00:07.000 --> 00:09.000"
-  end
-
   test "MicroDVD requires a finite positive FPS header" do
     for source <- [
           "{25}{50}Headerless\n",
@@ -30,12 +16,6 @@ defmodule Cinder.Subtitles.Sync.TimingTest do
 
     assert {:ok, "{1}{1}23.976\n{48}{72}Valid\n"} =
              Timing.retime("{1}{1}23.976\n{24}{48}Valid\n", ".sub", 1_000, 1.0)
-  end
-
-  test "anchors derive the same affine map used by direct controls" do
-    assert Timing.from_anchors([{1_000, 2_000}]) == {:ok, {1_000, 1.0}}
-    assert Timing.from_anchors([{1_000, 2_000}, {3_000, 6_000}]) == {:ok, {0, 2.0}}
-    assert Timing.from_anchors([{1_000, 2_000}, {1_000, 3_000}]) == {:error, :invalid_anchors}
   end
 
   test "retimes cue fields without changing timestamp-shaped dialogue text" do

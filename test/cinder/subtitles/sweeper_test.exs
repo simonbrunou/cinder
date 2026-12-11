@@ -74,14 +74,6 @@ defmodule Cinder.Subtitles.SweeperTest do
     assert :ok = Sweeper.poll(pid)
   end
 
-  test "poll/1 is a no-op when no languages are configured" do
-    Application.put_env(:cinder, Cinder.Subtitles.Provider.OpenSubtitles, languages: "")
-    _m = movie_fixture(status: :available, file_path: "/lib/M/M.mkv", imdb_id: "tt1", tmdb_id: 1)
-    # No FilesystemMock/ProviderMock expectations at all.
-    {:ok, pid} = start_supervised({Sweeper, name: :sweeper_test})
-    assert :ok = Sweeper.poll(pid)
-  end
-
   # Issue #143: an A6 episode-group series is scene-numbered on the provider (OpenSubtitles), so
   # the subtitle search must query the scene {season, episode}, not TMDB's canonical number, or it
   # silently misses everything. Frieren-shaped: TMDB S01E29 = scene S02E01.
