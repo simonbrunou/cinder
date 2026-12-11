@@ -556,10 +556,17 @@ defmodule CinderWeb.ActivityLive do
   defp last_run(nil), do: gettext("not yet")
   defp last_run(at), do: gettext("%{ago} ago", ago: coarse(DateTime.diff(DateTime.utc_now(), at)))
 
-  defp next_run(nil, _interval), do: gettext("on schedule")
+  # A sweep whose status holds the time of the pass it armed shows that time: the subtitle sweep
+  # once it has armed one (#2130). Otherwise a sweep with no last run is "on schedule", and any
+  # other is due one interval after its last run.
+  defp next_run(%{next_run_at: %DateTime{} = at}), do: due_label(at)
+  defp next_run(%{last_run_at: nil}), do: gettext("on schedule")
 
-  defp next_run(at, interval) do
-    case DateTime.diff(DateTime.add(at, interval, :millisecond), DateTime.utc_now()) do
+  defp next_run(%{last_run_at: at, interval: interval}),
+    do: due_label(DateTime.add(at, interval, :millisecond))
+
+  defp due_label(due) do
+    case DateTime.diff(due, DateTime.utc_now()) do
       secs when secs <= 0 -> gettext("due now")
       secs -> gettext("in %{time}", time: coarse(secs))
     end
@@ -1159,7 +1166,7 @@ defmodule CinderWeb.ActivityLive do
                 else: gettext("Off. Turn it on in Settings.")}
             </span>
             <span :if={job_enabled?(j.module)} class="text-sm text-base-content/70">
-              {gettext("Next: %{when}", when: next_run(j.last_run_at, j.interval))}
+              {gettext("Next: %{when}", when: next_run(j))}
             </span>
           </li>
         </ul>

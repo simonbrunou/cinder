@@ -7,6 +7,8 @@ defmodule Cinder.Jobs do
   waits on a mid-sweep worker. Each worker but the last uses the stateless
   `Cinder.Download.PollerSkeleton`; `Cinder.Indexers.Definitions.Updater` is a GenServer of its
   own with the same `status/0` shape, whose `interval` is the delay armed after its last run.
+  `Cinder.Subtitles.Sweeper`'s map also holds `next_run_at`, when its armed pass is due, which
+  the view shows in place of `last_run_at` plus `interval` once it is set.
   """
   @workers [
     Cinder.Catalog.Refresher,

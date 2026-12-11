@@ -11,7 +11,9 @@ defmodule Cinder.Subtitles.Sweeper do
   stored finish plus the interval and the stored start plus 1 hour, at most one interval away
   and at least 5 minutes away when the interval is longer
   (`Cinder.Download.PollerSkeleton.first_delay/4`). A pass from the dashboard's button tries to
-  store its times too, and leaves the pass already armed as it was.
+  store its times too, and leaves the pass already armed as it was. `status/0` gives the time the
+  armed pass is due as `next_run_at`, which `/activity` shows as the sweep's next run when the
+  page loads (#2130).
 
   Lifecycle is `Cinder.Download.PollerSkeleton` (`stateful: false`, `pass_log:`). The interval is
   module config: `config :cinder, #{inspect(__MODULE__)}, interval: <ms>`.

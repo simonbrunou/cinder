@@ -61,7 +61,10 @@ defmodule Cinder.Download.PollerSkeleton do
   with `Cinder.Subtitles.SweepRun` (#2115). Each pass, scheduled or through `poll/1`, tries
   to store its start before it runs and its start and finish once it returns. When the worker
   starts, it reads the store once, puts the stored finish into the `{module, :last_run}` stamp
-  when the stamp is empty, and arms its first pass after `first_delay/4`. A store call that
+  when the stamp is empty, and arms its first pass after `first_delay/4`. At that arm and at each
+  arm after a scheduled pass, it puts the time plus the delay it arms into `{module, :next_run}`,
+  which `status/0` returns as `next_run_at` (#2130); a test that starts the worker erases it too.
+  A `poll/1` pass arms nothing and leaves that stamp as it was. A store call that
   raises, throws or exits logs a warning and the worker carries on; a failed read counts as
   no stored pass. The start options `:pass_log` and `:schedule` (a 2-arity function given the
   delay in ms and `:poll`) let a test swap the store and see each delay the worker arms.
@@ -462,12 +465,16 @@ defmodule Cinder.Download.PollerSkeleton do
       Non-blocking last-run + schedule snapshot for the activity view. Reads `:persistent_term`
       (never the busy worker process), so it returns instantly even mid-sweep. `last_run_at` is
       the end of the last pass that returned in this VM, or else the finish the worker read from
-      its pass log when it started, and `nil` until one of those exists.
+      its pass log when it started, and `nil` until one of those exists. `next_run_at` is the
+      time of the last arm plus the delay it handed the `:schedule` option (#2130), and `nil`
+      until a worker first arms a pass in this VM. A `poll/1` pass arms nothing and leaves it as
+      it was, and so does a scheduled pass until it returns and arms the next one.
       """
       def status do
         %{
           module: __MODULE__,
           last_run_at: :persistent_term.get({__MODULE__, :last_run}, nil),
+          next_run_at: :persistent_term.get({__MODULE__, :next_run}, nil),
           interval: config_interval()
         }
       end
@@ -492,23 +499,16 @@ defmodule Cinder.Download.PollerSkeleton do
       def handle_continue(:schedule, state) do
         pass = pass_log_call(state, :load, [])
         unquote(__MODULE__).stamp_stored_finish(__MODULE__, pass)
-
-        delay =
-          unquote(__MODULE__).first_delay(
-            pass,
-            DateTime.utc_now(),
-            state.interval,
-            unquote(floor)
-          )
-
-        state.schedule.(delay, :poll)
+        now = DateTime.utc_now()
+        delay = unquote(__MODULE__).first_delay(pass, now, state.interval, unquote(floor))
+        unquote(__MODULE__).arm(__MODULE__, state.schedule, delay, now)
         {:noreply, state}
       end
 
       @impl true
       def handle_info(:poll, state) do
         run(state)
-        state.schedule.(state.interval, :poll)
+        unquote(__MODULE__).arm(__MODULE__, state.schedule, state.interval, DateTime.utc_now())
         {:noreply, state}
       end
 
@@ -570,4 +570,13 @@ defmodule Cinder.Download.PollerSkeleton do
   end
 
   def stamp_stored_finish(_module, _pass), do: :ok
+
+  @doc false
+  # Puts `now` plus `delay` into `module`'s `:next_run` stamp for its `status/0` (#2130), then hands
+  # `delay` and `:poll` to the worker's `:schedule` option. Each arm overwrites the stamp, a
+  # previous worker process's included.
+  def arm(module, schedule, delay, now) do
+    :persistent_term.put({module, :next_run}, DateTime.add(now, delay, :millisecond))
+    schedule.(delay, :poll)
+  end
 end

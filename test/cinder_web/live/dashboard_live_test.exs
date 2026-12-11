@@ -13,14 +13,16 @@ defmodule CinderWeb.DashboardLiveTest do
   setup :set_mox_global
   setup :verify_on_exit!
 
-  # Each worker's poll stamps last-run into process-global :persistent_term (PollerSkeleton's
-  # `status/0`); erase all four so a run triggered here can't bleed into another test/suite.
+  # Each worker's poll stamps last-run, and the subtitle sweeper's start stamps next-run, into
+  # process-global :persistent_term (PollerSkeleton's `status/0`); erase them all so a run
+  # triggered here can't bleed into another test/suite.
   setup do
     on_exit(fn ->
       :persistent_term.erase({Cinder.Download.Poller, :last_run})
       :persistent_term.erase({Cinder.Download.TvPoller, :last_run})
       :persistent_term.erase({Cinder.Catalog.Refresher, :last_run})
       :persistent_term.erase({Cinder.Subtitles.Sweeper, :last_run})
+      :persistent_term.erase({Cinder.Subtitles.Sweeper, :next_run})
     end)
 
     :ok
