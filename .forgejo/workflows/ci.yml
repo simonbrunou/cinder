@@ -100,6 +100,39 @@ jobs:
       - shell: bash
         run: mix test 2>&1 | tee mix-test-output.log
 
+      # #2135: the kernel killed a partition VM at the job container's 4 GiB memory cap, and only
+      # the host's kernel log said so. This step prints, green or red, the cap, the peak (page
+      # cache included) and the OOM kill count of the container's cgroup. For each value it
+      # cannot read, from a file it cannot read or a memory.events with no oom_kill line, it
+      # prints a line naming the file instead, and the step still passes.
+      - name: Job container memory
+        if: always()
+        shell: bash
+        run: |
+          cgroup=/sys/fs/cgroup
+          for name in memory.max memory.peak; do
+            if value=$(cat "$cgroup/$name" 2>&1); then
+              echo "$cgroup/$name: $value"
+            else
+              echo "$cgroup/$name: cannot read it: $value"
+            fi
+          done
+          if events=$(cat "$cgroup/memory.events" 2>&1); then
+            oom_kill=
+            while read -r key value; do
+              if [ "$key" = oom_kill ]; then
+                oom_kill=$value
+              fi
+            done <<<"$events"
+            if [ -n "$oom_kill" ]; then
+              echo "$cgroup/memory.events: oom_kill $oom_kill"
+            else
+              echo "$cgroup/memory.events: holds no oom_kill line"
+            fi
+          else
+            echo "$cgroup/memory.events: cannot read it: $events"
+          fi
+
       - name: Upload mix test output
         if: always()
         uses: https://data.forgejo.org/forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5

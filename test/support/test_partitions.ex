@@ -32,9 +32,10 @@ defmodule Cinder.TestPartitions do
 
   A partition's output goes to `test-partitions/<number>.log`. `run/4` prints a passed
   partition's log as it ends and a failed one's after every partition ended, then one summary
-  line per partition, and raises `Mix.Error` when any partition exited non-zero. The exit status
-  alone decides: a run that aborts on a test-file warning exits non-zero after a `Result:` line
-  that counts no failure (docs/agents/ci.md "Test-file warning").
+  line per partition, and raises `Mix.Error` when any partition exited non-zero. A partition
+  that exited 137, the status of a SIGKILL, gets a summary line that names SIGKILL and the OOM
+  killer. The exit status alone decides: a run that aborts on a test-file warning exits non-zero
+  after a `Result:` line that counts no failure (docs/agents/ci.md "Test-file warning").
 
   A partition's stdin is a pipe from the run that started it, which writes nothing to it.
   `test/test_helper.exs` calls `halt_when_parent_exits/0`, so a partition halts with status 3
@@ -285,7 +286,7 @@ defmodule Cinder.TestPartitions do
 
     for partition <- ended do
       Mix.shell().info(
-        "mix test: partition #{partition.n} of #{count}: exit #{partition.status}, " <>
+        "mix test: partition #{partition.n} of #{count}: #{exit_text(partition.status)}, " <>
           result_line(partition.log)
       )
     end
@@ -366,6 +367,15 @@ defmodule Cinder.TestPartitions do
 
     IO.write(File.read!(partition.log))
   end
+
+  # 137 is 128 + 9, the status `System.cmd` gives for a process that a SIGKILL ended, though a
+  # process that halts with 137 gives it too. In the CI run of #2135, the kernel's OOM killer sent
+  # that SIGKILL at the job container's memory cap, and the job log did not say so.
+  defp exit_text(137) do
+    "exit 137 (the status of a SIGKILL, which the kernel's OOM killer sends at a memory cap)"
+  end
+
+  defp exit_text(status), do: "exit #{status}"
 
   defp result_line(log) do
     log

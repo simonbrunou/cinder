@@ -13,7 +13,12 @@
   holds each partition's log under a
   `==> mix test: partition <n> of <count> exited <status>` line, the failed partitions last,
   then one summary line per partition (AGENTS.md "Commands"). A red fence holds instead the
-  fences' log under `==> mix test: the fences exited <status>`, and no partition ran.
+  fences' log under `==> mix test: the fences exited <status>`, and no partition ran. The
+  `Job container memory` step after it, green or red, prints the job container's
+  `memory.max`, `memory.peak` and `oom_kill` count, or a line naming the file it could not read
+  one from. An `oom_kill` above 0 counts the processes in the container that the kernel's OOM
+  killer ended, as it ended a partition at the 4 GiB cap in #2135, which then exited 137. The
+  count names no process: a partition's exit 137 and that count are two separate signs.
 - `container` builds the image, boots it, runs `Disk.exchange/2`'s `mv --exchange` fallback in
   the running node (`.github/scripts/mv_exchange_check.exs`, the only CI run of a real
   `mv --exchange`: the `test` job's coreutils lacks it), runs `Indexers.ParserWorker` there
