@@ -65,8 +65,8 @@ A PR with a user-visible change adds one fragment, `changelog.d/<number>-<slug>.
 
 Agents may merge their own PR without asking once all three hold:
 
-- a code review ran on the diff (the `code-review` skill or the `pr-review-toolkit:code-reviewer`
-  agent) and its real findings are fixed, nits aside (the global agent rules define a nit);
+- a code review ran on the diff (the `code-review` skill) and its real findings are fixed, nits
+  aside (the global agent rules define a nit);
 - CI is green on the PR's pushed SHA, where a `skipped` `CI / container (pull_request)` counts
   once `scripts/merge-pr` accepts it;
 - the pushed SHA has no conflict with `origin/main`. Right before merging, run `git fetch origin`,

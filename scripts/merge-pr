@@ -59,8 +59,8 @@
 # its last pass, then check 0, and asserts the PR reports merged.
 #
 # It cannot check the first Merge authority condition. Run it only once a code review ran on the
-# diff (the `code-review` skill or the `pr-review-toolkit:code-reviewer` agent) and its real
-# findings are fixed. --dry-run runs every check and stops before the POST.
+# diff (the `code-review` skill) and its real findings are fixed. --dry-run runs every check and
+# stops before the POST.
 #
 # The token is the one `fj` stores (docs/agents/issue-tracker.md). It is never printed and never
 # put on a command line.
