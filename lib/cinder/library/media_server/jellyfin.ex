@@ -20,7 +20,16 @@ defmodule Cinder.Library.MediaServer.Jellyfin do
   @episode_page 2_000
 
   @impl true
-  def scan(_kind), do: config() |> request(:post, "/Library/Refresh") |> result()
+  # A nil/blank base_url makes Req raise inside the bounded-request task, which logs a crash
+  # report for each scan. Answer :not_configured as health/0 does.
+  def scan(_kind) do
+    config = config()
+
+    case Keyword.get(config, :url) do
+      url when url in [nil, ""] -> {:error, :not_configured}
+      _ -> config |> request(:post, "/Library/Refresh") |> result()
+    end
+  end
 
   @impl true
   # A nil/blank base_url makes Req raise (CaseClauseError in put_base_url) rather than

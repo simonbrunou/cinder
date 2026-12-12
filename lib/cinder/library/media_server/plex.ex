@@ -30,7 +30,10 @@ defmodule Cinder.Library.MediaServer.Plex do
   def scan(kind) do
     config = Application.get_env(:cinder, __MODULE__, [])
 
-    with {:ok, section} <- section(config, kind) do
+    # The url check comes first, as in health/0: with the section set, a nil/blank base_url
+    # makes Req raise inside the bounded-request task, which logs a crash report for each scan.
+    with {:ok, _url} <- url(config),
+         {:ok, section} <- section(config, kind) do
       request(config, :get, "/library/sections/#{section}/refresh")
       |> result()
     end
