@@ -29,7 +29,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
      items;
   5. the rows are the rows selector's matches in document order, at most
      `Cinder.Acquisition.Indexer.Newznab.Items.max_rows/0`. A field selector reads the row itself
-     when it matches, else the row's first matching descendant: its `attribute`, nil when the
+     when it matches, else the row's first matching descendant, and a field with no selector
+     and no `text` reads the row itself, as Prowlarr's `HandleSelector` does (#2164): its `attribute`, nil when the
      element has none, or else its text content, every descendant text node joined. A field with
      `case` gives `{:case, key}` for the first key that matches the field's element or one of its
      descendants, and nil when none does, as an HTML field does. When a `remove` selector also
@@ -110,13 +111,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
     end
   end
 
-  defp plan_field(%{selector: nil}, _variables, _now, _token),
-    do: {:ok, %{selector: nil, attribute: nil, cases: [], keys: [], removes: []}}
-
   defp plan_field(field, variables, now, token) do
     keys = Enum.map(field.case || [], &elem(&1, 0))
 
-    with {:ok, selector} <- selector(field.selector, variables, now, token),
+    with {:ok, selector} <- field_selector(field.selector, variables, now, token),
          {:ok, cases} <- compiled_list(keys, "#{token}-k"),
          {:ok, removes} <- compiled_list(List.wrap(field.remove), "#{token}-x") do
       {:ok,
@@ -144,6 +142,12 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
       error -> error
     end
   end
+
+  # A field with no selector and no `text` reads the row itself (#2164).
+  defp field_selector(nil, _variables, _now, _token), do: {:ok, nil}
+
+  defp field_selector(template, variables, now, token),
+    do: selector(template, variables, now, token)
 
   defp selector(template, variables, now, token) do
     case Template.render(template || "", variables, now) do
@@ -177,11 +181,9 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
     |> Enum.map(fn row -> Map.new(fields, &{&1.name, value(&1, row, tree)}) end)
   end
 
-  defp with_matches(%{selector: nil} = field, _tree, _marks), do: Map.put(field, :found, nil)
-
   defp with_matches(field, tree, marks) do
     field
-    |> Map.put(:found, matches(tree, field.selector, marks))
+    |> Map.put(:found, field.selector && matches(tree, field.selector, marks))
     |> Map.put(:case_found, Enum.map(field.cases, &matches(tree, &1, marks)))
     |> Map.put(:remove_found, Enum.map(field.removes, &matches(tree, &1, marks)))
   end
@@ -189,10 +191,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
   # One selector's matches: their numbers in document order, as a tuple.
   defp matches(tree, %{selectors: selectors}, marks), do: XmlTree.select(tree, selectors, marks)
 
-  defp value(%{found: nil}, _row, _tree), do: nil
-
   defp value(field, row, tree) do
-    case within(field.found, row, XmlTree.last(tree, row)) do
+    case element(field.found, row, tree) do
       nil -> nil
       id when field.keys != [] -> case_key(field, row, id, tree)
       id -> read(tree, id, field.attribute, removed(field, id, tree))
@@ -238,6 +238,10 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRows do
         n > id and n <= last,
         do: n
   end
+
+  # The row itself for a field with no selector, else the field selector's element in the row.
+  defp element(nil, row, _tree), do: row
+  defp element(found, row, tree), do: within(found, row, XmlTree.last(tree, row))
 
   # The element itself when it matched, else its first matching descendant.
   defp within(found, id, last), do: first_after(found, id - 1, last)

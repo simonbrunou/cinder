@@ -13,7 +13,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   - none: an HTML page. Every selector runs in a `Cinder.Indexers.ParserWorker`: the rows
     selector and each field's selector, rendered first with the search variables, go in as one
-    plan, and per-row values come out. A field written as `text` has no selector in the plan.
+    plan, and per-row values come out. A field written as `text` is left out of the plan. A
+    field with neither `selector` nor `text` reads the row element itself, as Prowlarr's
+    `HandleSelector` does (#2164): its text, or its `attribute`. Such fields whose `attribute`,
+    `remove` and `case` keys all match share one read, which the plan holds once, so the
+    worker's answer holds the row's text once per distinct read, not once per field.
     Each field's `remove` is taken out of a copy of its element before the value is read. With
     `rows.after` above 0 (#1679), each group of a row and the `after` rows below it reads as one
     row, the group's rows emptied into the first, and a last group short of rows merges what it
@@ -267,11 +271,20 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     # One parse budget for the page's worker, `.Result` rounds included.
     deadlines = {deadline_at, min(System.monotonic_time(:millisecond) + @worker_ms, deadline_at)}
     request = context.request
+    shared = shared_reads(definition.search.fields)
 
     with {:ok, html} <- preprocess(text, definition, variables, request),
-         {:ok, plan} <- plan(definition, variables, request.now),
+         {:ok, plan} <- plan(definition, variables, request.now, shared),
          :ok <- worker_input(text, [html, plan], request) do
-      page = %{plan: plan, deadlines: deadlines, site: text, request: request, context: context}
+      page = %{
+        plan: plan,
+        shared: shared,
+        deadlines: deadlines,
+        site: text,
+        request: request,
+        context: context
+      }
+
       page_values(html, page, definition, variables, result_page?(definition))
     end
   end
@@ -281,15 +294,17 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   # A page with `.Result` selectors keeps its worker for every round, and closes it on each
   # way out.
-  defp page_values(html, page, _definition, _variables, false),
-    do: run(html, page.plan, page.deadlines)
+  defp page_values(html, page, _definition, _variables, false) do
+    with {:ok, rows} <- run(html, page.plan, page.deadlines),
+         do: {:ok, with_shared(rows, page.shared)}
+  end
 
   defp page_values(html, page, definition, variables, true) do
     with {:ok, worker, rows} <-
            start_worker(page.deadlines, &ParserWorker.open(html, page.plan, &1)) do
       try do
         result_rounds(
-          rows,
+          with_shared(rows, page.shared),
           Map.put(page, :worker, worker),
           definition,
           variables,
@@ -333,11 +348,11 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
 
   # --- the worker ---
 
-  defp plan(definition, variables, now) do
+  defp plan(definition, variables, now, shared) do
     rows = definition.search.rows
 
     with {:ok, rows_selector} <- render(rows.selector, variables, now),
-         {:ok, fields} <- plan_fields(definition.search.fields, variables, now),
+         {:ok, fields} <- plan_fields(definition.search.fields, variables, now, shared),
          {:ok, dateheader} <- plan_dateheader(rows.dateheaders, variables, now) do
       {:ok,
        %{rows: rows_selector, fields: fields, after: rows.after || 0, dateheader: dateheader}}
@@ -364,24 +379,61 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Rows do
     }
   end
 
-  defp plan_fields(fields, variables, now) do
+  defp plan_fields(fields, variables, now, shared) do
     fields
-    |> Enum.reject(fn {_name, field} ->
-      field.text != nil or field.selector == nil or result_selector?(field)
+    |> Enum.reject(fn {name, field} ->
+      field.text != nil or result_selector?(field) or Map.has_key?(shared, name)
     end)
-    |> Enum.reduce_while({:ok, []}, fn {name, field}, {:ok, acc} ->
-      case render(field.selector, variables, now) do
-        {:ok, selector} ->
-          {:cont, {:ok, [worker_field(name, selector, field) | acc]}}
+    |> Enum.reduce_while({:ok, []}, fn
+      {name, %{selector: nil} = field}, {:ok, acc} ->
+        {:cont, {:ok, [worker_field(name, nil, field) | acc]}}
 
-        error ->
-          {:halt, error}
-      end
+      {name, field}, {:ok, acc} ->
+        case render(field.selector, variables, now) do
+          {:ok, selector} ->
+            {:cont, {:ok, [worker_field(name, selector, field) | acc]}}
+
+          error ->
+            {:halt, error}
+        end
     end)
     |> case do
       {:ok, entries} -> {:ok, Enum.reverse(entries)}
       error -> error
     end
+  end
+
+  # A field with no selector and no `text` reads the row itself (#2164). Each such field whose
+  # worker read matches an earlier one's (`attribute`, `remove` and `case` keys alike) is left
+  # out of the plan and maps here to that earlier field's name, whose value it takes
+  # (`with_shared/2`): the worker answers the row's text once per distinct read, not once per
+  # field, where one read per field could pass `ParserWorker.max_output_bytes/0` on a page of
+  # large rows.
+  defp shared_reads(fields) do
+    {shared, _owners} =
+      Enum.reduce(fields, {%{}, %{}}, fn
+        {name, %{text: nil, selector: nil} = field}, {shared, owners} ->
+          read = Map.delete(worker_field(name, nil, field), :name)
+
+          case owners do
+            %{^read => owner} -> {Map.put(shared, name, owner), owners}
+            _none -> {shared, Map.put(owners, read, name)}
+          end
+
+        _field, acc ->
+          acc
+      end)
+
+    shared
+  end
+
+  defp with_shared(rows, shared) when map_size(shared) == 0, do: rows
+
+  defp with_shared(rows, shared) do
+    Enum.map(rows, fn row ->
+      values = Map.new(row)
+      row ++ Enum.map(shared, fn {name, owner} -> {name, Map.get(values, owner)} end)
+    end)
   end
 
   defp render(nil, _variables, _now), do: {:error, :definition_error}

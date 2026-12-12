@@ -215,6 +215,113 @@ defmodule Cinder.Acquisition.Indexer.CardigannResponseKeysTest do
     end
   end
 
+  describe "fields with no selector" do
+    # Prowlarr's `HandleSelector` reads the row itself for a field with no selector and no
+    # `text` (#2164).
+    defp fields(definition, rows_selector, fields) do
+      definition
+      |> put_in(["search", "rows"], %{"selector" => rows_selector})
+      |> put_in(["search", "fields"], obj(fields))
+    end
+
+    defp hash(i), do: String.pad_leading(Integer.to_string(i), 40, "0")
+
+    defp regexp(pattern), do: %{"filters" => [%{"name" => "regexp", "args" => pattern}]}
+
+    # A page whose rows are torrent objects in a script's JSON, about 1.9 KiB each, which the
+    # preprocessing filters turn into `div.torrent` elements, as amigosshare's do.
+    defp json_script_page(n) do
+      about = String.duplicate("x", 1_750)
+
+      data =
+        Enum.map_join(1..n, ",", fn i ->
+          ~s({"id":#{i},"name":"[Group] Frieren - #{i} [1080p]","category":"1_2",) <>
+            ~s("magnet":"magnet:?xt=urn:btih:#{hash(i)}","size":"1.4 GiB",) <>
+            ~s("added":"2026-11-25 10:30","seeders":#{i},"about":"#{about}"})
+        end)
+
+      ~s(<!doctype html><html><body><script data-page="app" type="application/json">) <>
+        ~s({"props":{"torrents":{"current_page":1,"data":[#{data}],"first_page_url":"/t"}}}) <>
+        "</script></body></html>"
+    end
+
+    defp json_script_rows(definition) do
+      definition
+      |> preprocessing([
+        %{"name" => "regexp", "args" => ~S|"data":\[(.*)\],"first_page_url"|},
+        %{
+          "name" => "re_replace",
+          "args" => [~S/(\{"id":\d+,.*?\})(?=,\{"id":|$)/, ~S|<div class="torrent">$1</div>|]
+        }
+      ])
+      |> fields("div.torrent", [
+        {"category", regexp(~S|"category":"([^"]+)"|)},
+        {"title", regexp(~S|"name":"([^"]+)"|)},
+        {"_id", regexp(~S|"id":(\d+)|)},
+        {"details", %{"text" => "/view/{{ .Result._id }}"}},
+        {"magnet", regexp(~S|"magnet":"([^"]+)"|)},
+        {"size", regexp(~S|"size":"([^"]+)"|)},
+        {"date", regexp(~S|"added":"([^"]+)"|)},
+        {"seeders", regexp(~S|"seeders":(\d+)|)}
+      ])
+    end
+
+    # Seven fields read the row's whole text: read once each, 480 rows of about 1.9 KiB pass
+    # the parser worker's 4 MiB answer cap. They share one read, so the page stays under it.
+    test "a page whose rows hold JSON text reads every row through fields with no selector" do
+      page = json_script_page(480)
+      assert byte_size(page) > 480 * 1_900
+      assert 7 * byte_size(page) > ParserWorker.max_output_bytes()
+      indexer = nyaa!(&json_script_rows/1)
+      route(%{"nyaa.test" => fn _conn, _query -> page end})
+
+      {rows, outcomes} = search_answer(search())
+      assert {length(rows), outcomes} == {480, %{indexer.id => :asked}}
+      row = Enum.find(rows, &(&1.title == "[Group] Frieren - 7 [1080p]"))
+      assert row.download_url == "magnet:?xt=urn:btih:#{hash(7)}"
+      assert {row.size, row.published_at} == {1_503_238_553, ~U[2026-11-25 10:30:00Z]}
+    end
+
+    # `_attr`, `_removed` and `_case` each differ from `_plain` in one input of the worker's
+    # read, so a field that shared `_plain`'s read would read the row's whole text, `F1XM` on the
+    # first row. `_again` reads as `_plain` does and takes its value. The magnet's `.Result`
+    # selector puts the page on the held worker's path, which reads the shared value before its
+    # rounds.
+    test "fields with no selector share a read only when attribute, remove and case agree" do
+      title =
+        Enum.map_join(~w(_plain _attr _removed _case _again), "/", &"{{ .Result.#{&1} }}")
+
+      indexer =
+        nyaa!(
+          &fields(&1, "tr.default", [
+            {"_plain", %{}},
+            {"_attr", %{"attribute" => "data-x"}},
+            {"_removed", %{"remove" => "td.x"}},
+            {"_case", %{"case" => obj([{"tr.default", "C"}])}},
+            {"_again", %{}},
+            {"title", %{"text" => title}},
+            {"_k", %{"text" => "m"}},
+            {"magnet", %{"selector" => "a[data-k='{{ .Result._k }}']", "attribute" => "href"}},
+            {"category", %{"text" => "1_2"}}
+          ])
+        )
+
+      rows =
+        for i <- 1..2 do
+          ~s(<tr class="default" data-x="A#{i}"><td>F#{i}</td><td class="x">X</td>) <>
+            ~s(<td><a data-k="m" href="magnet:?xt=urn:btih:#{hash(i)}">M</a></td></tr>)
+        end
+
+      route(%{"nyaa.test" => fn _conn, _query -> page(rows) end})
+
+      {rows, outcomes} = search_answer(search())
+      assert outcomes == %{indexer.id => :asked}
+
+      assert rows |> Enum.map(& &1.title) |> Enum.sort() ==
+               ["F1XM/A1/F1M/C/F1XM", "F2XM/A2/F2M/C/F2XM"]
+    end
+  end
+
   describe "field remove" do
     test "an XML title reads without the removed element's text" do
       for {remove, title} <- [{"tag", "Dune.2021.2160p-X1"}, {nil, "Dune.2021 NEW.2160p-X1"}] do

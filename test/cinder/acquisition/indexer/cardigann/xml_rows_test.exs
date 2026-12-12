@@ -70,4 +70,30 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.XmlRowsTest do
     assert XmlRows.values(feed, definition, %{}, ~U[2026-12-10 12:00:00Z]) ==
              {:ok, [%{"title" => "xy", "k" => {:case, "b"}}]}
   end
+
+  # Prowlarr's `HandleSelector` reads the row itself for a field with no selector and no `text`
+  # (#2164).
+  test "a field with no selector reads the row element" do
+    fields = [
+      {"title", %{"selector" => "c"}},
+      {"k", %{}},
+      {"ka", %{"attribute" => "id"}},
+      {"kr", %{"remove" => "i"}},
+      {"kc", %{"case" => obj([{"b", "1"}, {"r", "2"}])}}
+    ]
+
+    definition =
+      rss_like(fn definition ->
+        definition
+        |> put_in(["search", "rows"], %{"selector" => "r"})
+        |> put_in(["search", "fields"], obj(fields))
+      end)
+
+    {:ok, definition} = Loader.load(bytes(definition))
+    feed = ~s(<rss><r id="7"><c>xy</c><i>z</i></r></rss>)
+
+    assert XmlRows.values(feed, definition, %{}, ~U[2026-12-12 12:00:00Z]) ==
+             {:ok,
+              [%{"title" => "xy", "k" => "xyz", "ka" => "7", "kr" => "xy", "kc" => {:case, "r"}}]}
+  end
 end
