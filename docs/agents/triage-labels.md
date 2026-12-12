@@ -14,4 +14,4 @@ actual label strings used in this repo's issue tracker.
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding
 label string from this table.
 
-Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
+Briefs ask for kept tests only as [testing.md](testing.md) "When a test is owed" allows.
