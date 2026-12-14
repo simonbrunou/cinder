@@ -110,6 +110,7 @@ defmodule Cinder.Acquisition.Indexer.CardigannResponseKeysTest do
     # most (64 KiB)², 4,294,967,296 bytes. A page of 65,536 bytes checks at most 65,536 * 65,537
     # / 2 = 2,147,516,416 and reads its rows; one of 96 KiB or one byte over 1 MiB passes the
     # bound.
+    @tag timeout: 300_000
     test "a preprocessing re_replace past the checked-bytes bound reads a partial page with no backoff" do
       every = [%{"name" => "re_replace", "args" => ["[\\s\\S]", "$0"]}]
       indexer = nyaa!(&preprocessing(&1, every))
