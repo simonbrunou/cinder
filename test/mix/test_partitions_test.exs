@@ -10,6 +10,10 @@ defmodule Cinder.TestPartitionsTest do
   alias Cinder.TestPartitions.HostLock
   alias Cinder.TestPartitions.Partition
 
+  # The `-pa` folder of each child VM. Under `mix test --cover`, `:code.which/1` answers
+  # `:cover_compiled` for a Cinder module, which `Path.dirname/1` refuses (#2195).
+  @ebin Path.join(List.to_string(:code.lib_dir(:cinder)), "ebin")
+
   describe "plan/2" do
     test "a bare run splits into 4 partitions when CINDER_TEST_PARTITIONS is unset" do
       assert TestPartitions.plan([], nil) == {:partitions, 4}
@@ -731,7 +735,7 @@ defmodule Cinder.TestPartitionsTest do
           ~s|System.put_env("MIX_BUILD_PATH", "#{other}/_build"); | <>
             ~s|IO.puts(Cinder.TestPartitions.HostLock.settings([]).path)|,
           other,
-          Path.dirname(:code.which(TestPartitions)),
+          @ebin,
           env: {"TMPDIR", other}
         )
 
@@ -757,9 +761,7 @@ defmodule Cinder.TestPartitionsTest do
       """
 
       {output, 0} =
-        ChildVM.run(code, ctx.tmp_dir, Path.dirname(:code.which(TestPartitions)),
-          env: {"HOME", home}
-        )
+        ChildVM.run(code, ctx.tmp_dir, @ebin, env: {"HOME", home})
 
       lock = Path.join(home, ".cache/cinder/mix-test.lock")
       assert output =~ "mix test: took the host-wide lock #{lock}\n"
@@ -988,7 +990,7 @@ defmodule Cinder.TestPartitionsTest do
     {_, 0} = System.cmd("mkfifo", [fifo])
 
     port =
-      ChildVM.open(code, dir, Path.dirname(:code.which(TestPartitions)),
+      ChildVM.open(code, dir, @ebin,
         env: {"CINDER_TEST_HALT_ON_STDIN_EOF", halt_env},
         stdin: fifo
       )
@@ -1062,9 +1064,7 @@ defmodule Cinder.TestPartitionsTest do
     """
 
     port =
-      ChildVM.open(code, child_dir, Path.dirname(:code.which(TestPartitions)),
-        env: {"TMPDIR", child_dir}
-      )
+      ChildVM.open(code, child_dir, @ebin, env: {"TMPDIR", child_dir})
 
     assert_receive {^port, {:data, {:eol, "pid " <> pid}}}, ChildVM.timeout_ms()
 

@@ -7,6 +7,10 @@ defmodule Cinder.LostTestsTest do
   alias Cinder.LostTests
   alias Cinder.Test.ChildVM
 
+  # The `-pa` folder of each child VM. Under `mix test --cover`, `:code.which/1` answers
+  # `:cover_compiled` for a Cinder module, which `Path.dirname/1` refuses (#2195).
+  @ebin Path.join(List.to_string(:code.lib_dir(:cinder)), "ebin")
+
   # A test module ExUnit never queues, for the never-started check. It is compiled here and
   # unloaded after the module's tests: loaded at the end of this run, it would trip that same
   # check in this run's own formatter.
@@ -272,7 +276,7 @@ defmodule Cinder.LostTestsTest do
     ExUnit.run()
     """
 
-    ChildVM.run(code, dir, Path.dirname(:code.which(LostTests)), on_line: &on_line(case, &1, &2))
+    ChildVM.run(code, dir, @ebin, on_line: &on_line(case, &1, &2))
   end
 
   # Each test of a `:sigterm` child sleeps `2 * ChildVM.timeout_ms()`, and the test's SIGTERM ends

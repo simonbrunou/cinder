@@ -9,7 +9,9 @@ defmodule Cinder.Indexers.Definitions.StoredTermTest do
 
   alias Cinder.Test.ChildVM
 
-  @ebin Path.dirname(:code.which(ChildVM))
+  # The `-pa` folder of each child VM. Under `mix test --cover`, `:code.which/1` answers
+  # `:cover_compiled` for a Cinder module, which `Path.dirname/1` refuses (#2195).
+  @ebin Path.join(List.to_string(:code.lib_dir(:cinder)), "ebin")
 
   # An atom no Cinder module names: `[:safe]` still refuses it.
   @unknown :t1841_unknown_atom
