@@ -9,14 +9,15 @@
 #   - https://hub.docker.com/r/hexpm/elixir/tags - for the build image
 #   - https://hub.docker.com/_/debian/tags?name=trixie-20261123-slim - for the release image
 #   - https://pkgs.org/ - resource for finding needed packages
-#   - Ex: docker.io/hexpm/elixir:1.20.5-erlang-29.1.3-debian-trixie-20261123-slim
+#   - Ex: docker.io/hexpm/elixir:1.20.5-erlang-29.2-debian-trixie-20261123-slim
 #
 # Elixir and OTP must match `otp-version`/`elixir-version` in .forgejo/workflows/ci.yml, so
 # the release is built with the toolchain the test suite ran on. Bump them together
 # (test/code_health/beam_version_pins_test.exs checks both), and the flake's nixpkgs with them
-# (docs/agents/ci.md "Dependency rebuild").
+# (docs/agents/ci.md "Dependency rebuild"). An OTP minor release keeps OTP's two-number name
+# here, as the hexpm/elixir tag does (29.2), and takes a third number in ci.yml (29.2.0).
 ARG ELIXIR_VERSION=1.20.5
-ARG OTP_VERSION=29.1.3
+ARG OTP_VERSION=29.2
 ARG DEBIAN_VERSION=trixie-20261123-slim
 
 ARG BUILDER_IMAGE="docker.io/hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}"

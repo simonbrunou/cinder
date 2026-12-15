@@ -23,9 +23,14 @@ defmodule Cinder.CodeHealth.BeamVersionPinsTest do
   @presets ["config:recommended", "schedule:weekly"]
 
   # containerbase, which installs the tools for Renovate, names an OTP build with four numbers:
-  # OTP 29.1.2 is 29.1.2.0, OTP 26.2.5.3 is 26.2.5.3. `install-tool erlang 29.1.2` fails with
-  # "tool version not supported".
+  # OTP 29.2 is 29.2.0.0, OTP 29.1.2 is 29.1.2.0, OTP 26.2.5.3 is 26.2.5.3.
+  # `install-tool erlang 29.1.2` fails with "tool version not supported".
   @containerbase_otp ~r/\A\d+\.\d+\.\d+(?:\.\d+)?\z/
+
+  # OTP names a minor release with two numbers (OTP-29.2), and so does the hexpm/elixir tag the
+  # Dockerfile builds from. setup-beam reads a two-number otp-version as the range 29.2.x and
+  # installs its newest patch, so a setup-beam step pins OTP 29.2 as "29.2.0".
+  @otp_minor_release ~r/\A\d+\.\d+\z/
 
   # A full URL (https://data.forgejo.org/erlef/setup-beam@...) names the action too.
   @setup_beam ~r{(?:\A|/)setup-beam@}i
@@ -85,7 +90,10 @@ defmodule Cinder.CodeHealth.BeamVersionPinsTest do
              "\n\nMove these together: otp-version and elixir-version in every " <>
              "erlef/setup-beam step, the Dockerfile's ARG OTP_VERSION and ARG ELIXIR_VERSION " <>
              "defaults, renovate.json's constraints (erlang takes containerbase's " <>
-             "four-number name, 29.1.2.0 for OTP 29.1.2), and flake.lock's nixpkgs. Check " <>
+             "four-number name, 29.1.2.0 for OTP 29.1.2), and flake.lock's nixpkgs. An OTP " <>
+             "minor release is 29.2 in the Dockerfile, \"29.2.0\" in setup-beam, since " <>
+             "setup-beam reads \"29.2\" as the newest 29.2.x patch, and 29.2.0.0 in " <>
+             "renovate.json. Check " <>
              "the dev shell with `nix develop . -c " <>
              "elixir -e 'IO.puts(:code.root_dir()); IO.puts(System.version())'`: the first " <>
              "line's erlang-<version> is its OTP. When hexpm/elixir has no tag for the new pair " <>
@@ -148,6 +156,38 @@ defmodule Cinder.CodeHealth.BeamVersionPinsTest do
              ~s(renovate.json constraints.erlang "26.2.5.3.0", but Dockerfile's ) <>
                ~s(ARG OTP_VERSION is "26.2.5.3")
            ]
+  end
+
+  test "an OTP minor release pins 29.2 in the Dockerfile and 29.2.0 in setup-beam" do
+    dockerfile = String.replace(@dockerfile, "OTP_VERSION=29.1.2", "OTP_VERSION=29.2")
+    renovate = String.replace(@renovate, "29.1.2.0", "29.2.0.0")
+    workflow = &String.replace(@workflow, ~s("29.1.2"), ~s("#{&1}"))
+
+    assert problems(workflow.("29.2.0"), dockerfile, renovate) == []
+
+    assert problems(workflow.("29.2"), dockerfile, renovate) == [
+             ~s(ci.yml jobs.audit.steps[0]: otp-version is "29.2", ) <>
+               "not an exact major.minor.patch version",
+             ~s(ci.yml jobs.test.steps[1]: otp-version is "29.2", ) <>
+               "not an exact major.minor.patch version"
+           ]
+
+    assert problems(workflow.("29.2.1"), dockerfile, renovate) == [
+             ~s(ci.yml jobs.audit.steps[0]: otp-version "29.2.1", but Dockerfile's ) <>
+               ~s(ARG OTP_VERSION is "29.2", so setup-beam needs "29.2.0"),
+             ~s(ci.yml jobs.test.steps[1]: otp-version "29.2.1", but Dockerfile's ) <>
+               ~s(ARG OTP_VERSION is "29.2", so setup-beam needs "29.2.0")
+           ]
+
+    assert problems(
+             workflow.("29.2.0"),
+             dockerfile,
+             String.replace(renovate, "29.2.0.0", "29.2.0")
+           ) ==
+             [
+               ~s(renovate.json constraints.erlang "29.2.0", but Dockerfile's ) <>
+                 ~s(ARG OTP_VERSION is "29.2", whose containerbase build is "29.2.0.0")
+             ]
   end
 
   test "an OTP pin with no containerbase name fails" do
@@ -501,9 +541,12 @@ defmodule Cinder.CodeHealth.BeamVersionPinsTest do
       for {where, values} <- steps,
           {input, value} <- values,
           {:ok, pin} <- [Map.fetch(pins, input)],
-          pin != value,
+          expected = setup_beam_pin(input, pin),
+          expected != value,
           do:
-            ~s(#{where}: #{input} "#{value}", but #{dockerfile}'s ARG #{@inputs[input]} is "#{pin}")
+            ~s(#{where}: #{input} "#{value}", but #{dockerfile}'s ARG #{@inputs[input]} is ) <>
+              ~s("#{pin}") <>
+              if(expected == pin, do: "", else: ~s(, so setup-beam needs "#{expected}"))
 
     dockerfile_problems ++
       Enum.flat_map(read, &elem(&1, 1)) ++
@@ -605,8 +648,17 @@ defmodule Cinder.CodeHealth.BeamVersionPinsTest do
     end
   end
 
+  # The otp-version a setup-beam step takes for the Dockerfile's pin: an OTP minor release gains a
+  # third number, so setup-beam installs no later three-number patch, such as 29.2.1.
+  defp setup_beam_pin("otp-version", pin) do
+    if Regex.match?(@otp_minor_release, pin), do: pin <> ".0", else: pin
+  end
+
+  defp setup_beam_pin(_input, pin), do: pin
+
   defp containerbase_name("erlang", otp) do
     cond do
+      Regex.match?(@otp_minor_release, otp) -> {:ok, otp <> ".0.0"}
       not Regex.match?(@containerbase_otp, otp) -> :error
       length(String.split(otp, ".")) == 3 -> {:ok, otp <> ".0"}
       true -> {:ok, otp}
@@ -744,7 +796,9 @@ defmodule Cinder.CodeHealth.BeamVersionPinsTest do
   defp arg_pin(path, args, {input, arg}) do
     case for({^arg, value} <- args, value != nil, do: value) do
       [value] ->
-        exact(input, value, "#{path}'s ARG #{arg} default is")
+        if input == "otp-version" and Regex.match?(@otp_minor_release, value),
+          do: {[{input, value}], []},
+          else: exact(input, value, "#{path}'s ARG #{arg} default is")
 
       [] ->
         {[], ["#{path} sets no default for ARG #{arg}"]}

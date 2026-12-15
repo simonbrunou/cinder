@@ -28,17 +28,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # ponytail: single version matched to dev; add a matrix here if you ever
+      # ponytail: single version; add a matrix here if you ever
       # support older Elixir/OTP than what you build on.
       # Exact versions, the same as ELIXIR_VERSION/OTP_VERSION in the Dockerfile, so the suite
       # runs on the toolchain the release is built with (floating "29"/"1.20" once let CI run
       # newer versions than production). Bump them together:
       # test/code_health/beam_version_pins_test.exs fails `mix test` when any setup-beam step
-      # differs from the Dockerfile.
+      # differs from the Dockerfile. OTP names a minor release with two numbers (OTP 29.2), which
+      # setup-beam reads as the range 29.2.x and resolves to its newest patch, so a minor
+      # release goes here with a third number: "29.2.0" for the Dockerfile's 29.2.
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
-          otp-version: "29.1.3"
+          otp-version: "29.2.0"
           elixir-version: "1.20.5"
 
       # Dependency sources, shared with the dependency-audit job (same key).
@@ -153,7 +155,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
-          otp-version: "29.1.3"
+          otp-version: "29.2.0"
           elixir-version: "1.20.5"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
