@@ -23,8 +23,8 @@ defmodule Cinder.Accounts.PlexSignInWatch do
   status codes: an exception or exit from deep in the HTTP stack can hold the request, and its
   `x-plex-token` header with it.
 
-  The state lives in this process only. After a restart during an outage, the worker reports the
-  failure once more; prod redeploys on every merge and nightly, and that repeat is accepted.
+  The worker keeps failure state in memory. A restart clears that state, so the rules above
+  can trigger another report of the same outage. That repeat is intentional.
   `:start_poller`-gated like the other workers, so the suite never runs it on its own.
   """
   use GenServer
