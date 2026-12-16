@@ -211,7 +211,7 @@ defmodule Cinder.Catalog.Discovery do
   # and warns under --warnings-as-errors. fetch_env! still fails fast if unconfigured.
   defp tmdb, do: Application.fetch_env!(:cinder, :tmdb)
 
-  @doc "Returns the localized title for `media`, falling back to its canonical title."
+  @doc "Prefers a localized title, then an original in that locale, then the canonical title."
   def localized_title(media, locale), do: localized_field(media, locale, :title)
 
   @doc "Returns the localized overview for `media`, falling back to its canonical overview."
@@ -224,8 +224,15 @@ defmodule Cinder.Catalog.Discovery do
     key = Atom.to_string(field)
 
     case {locale == Locales.canonical(), Map.get(media, :localizations)} do
-      {false, %{^locale => %{^key => value}}} when is_binary(value) and value != "" -> value
-      _ -> canonical
+      {false, %{^locale => %{^key => value}}} when is_binary(value) and value != "" ->
+        value
+
+      {false, %{^locale => %{"original_title" => title}}}
+      when field == :title and is_binary(title) and title != "" ->
+        title
+
+      _ ->
+        canonical
     end
   end
 end

@@ -76,9 +76,9 @@ defmodule CinderWeb.ManualSearchComponent do
       cond do
         # Test / pre-seeded path: results supplied directly, skip the async fetch.
         preseeded?(assigns) ->
-          assign(socket, :state, :loaded)
+          load_results(socket, assigns.results)
 
-        # A new target/profile/policy context must never consume an old result list.
+        # A change to the search inputs invalidates the previous results.
         context_changed? ->
           restart_search(socket)
 
@@ -109,8 +109,12 @@ defmodule CinderWeb.ManualSearchComponent do
         do: AnimePreferences.resolve(target, Settings.anime_defaults()),
         else: nil
 
+    titles =
+      if assigns.mode == :movie,
+        do: {Catalog.movie_localized_titles(target), assigns[:alias_titles]}
+
     {assigns.mode, target.__struct__, target.id, assigns[:season_number], profile, policy,
-     audio_pick(profile, target)}
+     audio_pick(profile, target), titles}
   end
 
   # What the judge's language stage reads from the title: the resolved audio target (nil when the
@@ -225,7 +229,7 @@ defmodule CinderWeb.ManualSearchComponent do
 
   @impl true
   def handle_async(:search, {:ok, {:ok, results, report}}, socket),
-    do: {:noreply, assign(socket, state: :loaded, results: results, report: report, error: nil)}
+    do: {:noreply, socket |> assign(report: report, error: nil) |> load_results(results)}
 
   def handle_async(:search, {:ok, {:error, reason}}, socket),
     do: {:noreply, assign(socket, state: :error, error: reason, report: Report.new())}
@@ -233,17 +237,32 @@ defmodule CinderWeb.ManualSearchComponent do
   def handle_async(:search, {:exit, reason}, socket),
     do: {:noreply, assign(socket, state: :error, error: {:exit, reason}, report: Report.new())}
 
+  # A title refresh can reorder rows while a click on the previous list is in flight.
+  defp load_results(socket, results) do
+    search_id = Integer.to_string(System.unique_integer([:positive]))
+    assign(socket, state: :loaded, results: results, search_id: search_id, confirming: nil)
+  end
+
   @impl true
-  def handle_event("ask_replace", %{"index" => index}, socket),
+  def handle_event(
+        event,
+        %{"search" => id} = params,
+        %{assigns: %{state: :loaded, search_id: id}} = socket
+      ),
+      do: handle_search_event(event, params, socket)
+
+  def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp handle_search_event("ask_replace", %{"index" => index}, socket),
     do: {:noreply, assign(socket, :confirming, index)}
 
-  def handle_event("dismiss_replace", _params, socket),
+  defp handle_search_event("dismiss_replace", _params, socket),
     do: {:noreply, assign(socket, :confirming, nil)}
 
-  def handle_event("grab", params, socket) do
+  defp handle_search_event("grab", params, socket) do
     # Resolve by list index, not title: multi-tracker Prowlarr dupes can share an identical
     # title, so a title match could grab the wrong release (different protocol/size/download_url).
-    # The confirm button carries no phx-value, so fall back to the pending index in @confirming.
+    # The confirm button carries no index, so fall back to the pending index in @confirming.
     case fetch_row(socket.assigns.results, params["index"] || socket.assigns.confirming) do
       %{release: release} ->
         send(self(), {:manual_grab, socket.assigns.mode, socket.assigns.target, release})
@@ -256,7 +275,7 @@ defmodule CinderWeb.ManualSearchComponent do
   end
 
   # Client-controlled payloads — ignore anything unmatched rather than crash.
-  def handle_event(_event, _params, socket), do: {:noreply, socket}
+  defp handle_search_event(_event, _params, socket), do: {:noreply, socket}
 
   # phx-value-index arrives as a string; resolve it to the row by position.
   defp fetch_row(results, index) when is_binary(index) do
@@ -313,6 +332,7 @@ defmodule CinderWeb.ManualSearchComponent do
             variant="ghost"
             phx-target={@myself}
             phx-click={grab_click(@mode, @target, release)}
+            phx-value-search={@search_id}
             phx-value-index={index}
             phx-disable-with={gettext("Grabbing…")}
           >
@@ -327,6 +347,7 @@ defmodule CinderWeb.ManualSearchComponent do
         on_confirm="grab"
         on_cancel="dismiss_replace"
         variant="warning"
+        phx-value-search={@search_id}
         phx-target={@myself}
         confirm_label={gettext("Replace file")}
       >

@@ -44,7 +44,8 @@ defmodule Cinder.Catalog.TMDB.HTTP do
     # never persisted (see put_cast/2, put_collection/2).
     case request(url: "/3/movie/#{tmdb_id}", params: [append_to_response: "translations,credits"]) do
       {:ok, %{status: 200, body: %{"id" => _} = body}} ->
-        {:ok, body |> normalize() |> put_cast(body) |> put_collection(body)}
+        movie = body |> normalize() |> put_original_title(body["original_title"])
+        {:ok, movie |> put_cast(body) |> put_collection(body)}
 
       {:ok, %{status: 200}} ->
         {:error, :unexpected_response}
@@ -637,6 +638,20 @@ defmodule Cinder.Catalog.TMDB.HTTP do
     do: %{tmdb_id: id, title: name}
 
   defp collection_from(_), do: nil
+
+  # TMDB can leave the title blank in the movie's own language, as for "T'as pas changé".
+  # Keep the original alongside any regional translation so the IMDb guard can use both.
+  defp put_original_title(%{original_language: lang} = movie, title) do
+    if lang in Locales.noncanonical() and Util.present?(title) do
+      put_in(
+        movie,
+        [Access.key(:localizations, %{}), Access.key(lang, %{}), "original_title"],
+        title
+      )
+    else
+      movie
+    end
+  end
 
   defp normalize(movie) do
     base = %{

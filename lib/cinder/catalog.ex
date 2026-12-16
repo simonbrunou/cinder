@@ -161,6 +161,7 @@ defmodule Cinder.Catalog do
   defdelegate list_anime_held_series(), to: MediaProfiles
   defdelegate media_profile_summary(title), to: MediaProfiles
   defdelegate movie_acquisition_context(movie), to: MediaProfiles
+  defdelegate movie_localized_titles(movie), to: MediaProfiles
   defdelegate anime_series_acquisition_context(series), to: MediaProfiles
   defdelegate list_profiles(), to: Profiles
   defdelegate list_profiles(kind), to: Profiles

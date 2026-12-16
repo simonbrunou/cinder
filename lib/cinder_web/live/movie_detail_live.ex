@@ -547,6 +547,7 @@ defmodule CinderWeb.MovieDetailLive do
         id={"ms-movie-#{@movie.id}"}
         mode={:movie}
         target={@movie}
+        alias_titles={@alias_titles}
       />
 
       <section :if={has_file?(@movie)} class="mt-8">
@@ -637,6 +638,7 @@ defmodule CinderWeb.MovieDetailLive do
       profile_form: profile_form(movie),
       profile_summary: Catalog.media_profile_summary(movie),
       movie_profiles: Catalog.list_profiles(:movies),
+      alias_titles: Enum.map(aliases, & &1.title),
       aliases_empty?: aliases == []
     )
     |> stream(:title_aliases, aliases, reset: true)

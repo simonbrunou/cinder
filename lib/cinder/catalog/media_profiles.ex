@@ -250,7 +250,7 @@ defmodule Cinder.Catalog.MediaProfiles do
   @doc """
   Builds the plain Catalog-owned identity context used for movie acquisition — the anime search
   guard and the standard IMDb-search title guard (`Cinder.Acquisition.best_release/3`) alike.
-  `localized_titles` are the TMDB translations' titles, which regional release names use.
+  `localized_titles` are the titles stored in the movie's localizations.
   """
   def movie_acquisition_context(%Movie{} = movie) do
     %{
@@ -259,13 +259,19 @@ defmodule Cinder.Catalog.MediaProfiles do
       title: movie.title,
       year: movie.year,
       aliases: acquisition_aliases(movie),
-      localized_titles: localized_titles(movie.localizations),
+      localized_titles: movie_localized_titles(movie),
       profile: media_profile_summary(movie)
     }
   end
 
-  defp localized_titles(localizations) do
-    for {_locale, %{"title" => title}} when is_binary(title) <- localizations || %{}, do: title
+  def movie_localized_titles(%Movie{localizations: localizations}) do
+    for {_locale, entry} <- localizations || %{},
+        is_map(entry),
+        key <- ["title", "original_title"],
+        title = entry[key],
+        is_binary(title),
+        uniq: true,
+        do: title
   end
 
   defp acquisition_aliases(owner) do

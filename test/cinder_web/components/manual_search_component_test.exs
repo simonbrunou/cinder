@@ -173,6 +173,40 @@ defmodule CinderWeb.ManualSearchComponentTest do
     refute html =~ ~s(phx-value-index="5")
   end
 
+  test "a grab from a previous list cannot pick the release now at the same index" do
+    movie = %Movie{id: 1, title: "Class Reunion", status: :no_match}
+    original = row(%Release{title: "Tas.pas.change.2025.FRENCH.1080p.WEB"})
+    other = row(%Release{title: "Autre.Film.2025.FRENCH.1080p.WEB"})
+    assigns = %{id: "ms", mode: :movie, target: movie, results: [other, original]}
+    {:ok, first} = ManualSearchComponent.update(assigns, %Socket{})
+    delayed = first_grab_params(first)
+
+    refreshed = %{movie | localizations: %{"fr" => %{"original_title" => "T'as pas changé"}}}
+    updated = %{assigns | target: refreshed, results: [original, other]}
+    {:ok, current} = ManualSearchComponent.update(updated, first)
+
+    ManualSearchComponent.handle_event("grab", delayed, current)
+    refute_received {:manual_grab, _, _, _}
+
+    ManualSearchComponent.handle_event("grab", first_grab_params(current), current)
+
+    assert_received {:manual_grab, :movie, ^refreshed,
+                     %Release{title: "Tas.pas.change.2025.FRENCH.1080p.WEB"}}
+  end
+
+  defp first_grab_params(socket) do
+    [attrs] =
+      socket.assigns
+      |> Map.put(:myself, %Phoenix.LiveComponent.CID{cid: 1})
+      |> ManualSearchComponent.render()
+      |> rendered_to_string()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("li:first-child button")
+      |> LazyHTML.attributes()
+
+    for {"phx-value-" <> key, value} <- attrs, into: %{}, do: {key, value}
+  end
+
   test "switching from an Anime target to Standard clears stale release state" do
     old_target = %Series{id: 1, title: "Anime", media_profile: :anime}
 
