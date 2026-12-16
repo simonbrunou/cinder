@@ -33,8 +33,9 @@
   A file the build or the job newly reads goes on that list:
   `test/code_health/image_inputs_test.exs` fails on a Dockerfile `COPY` the list misses, and its
   reader's moduledoc (`Cinder.ImageInputs`) says what it cannot see.
-- A push to `main` skips `container` too: Coolify builds `main`'s image for prod, and the
-  `ship-cinder-pr-on-forgejo` skill's "Verify the prod deploy" checks it. So no CI run boots or
+- A push to `main` skips `container` too. A skipped CI job says nothing about whether Coolify
+  queued a production build. Check the deploy or the documentation skip separately under
+  AGENTS.md "Merge authority". No CI run boots or
   browser-tests a merge whose tree no PR built, such as two PRs that each changed an image
   input. Such a break shows first as a red deploy, or as a red `container` on the next PR that
   changes an image input, whatever that PR's diff.

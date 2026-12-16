@@ -242,8 +242,9 @@ These bind a sentence in any doc, moduledoc, comment, test name or changelog fra
 
 ## Releasing
 
-Tag only when the user asks. Production deploys from `main` on every merge; a `v*` tag only
-publishes the public GHCR image for other installs, and its workflow runs no tests. The fold
+Tag only when the user asks. Coolify deploys production from `main` and can skip documentation
+pushes. Check each merge under AGENTS.md "Merge authority". The GitHub release workflow
+matches `v*.*.*` tags and publishes the public GHCR image for other installs. The fold
 itself is in [CONTRIBUTING.md](../../CONTRIBUTING.md) "Releasing (maintainers)".
 
 1. On a branch, bump `@version` in `mix.exs` and run `mix cinder.changelog.release`.

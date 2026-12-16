@@ -89,15 +89,18 @@ that SHA. It cannot check the review. Its header lists each check and flag, and 
 (a title ending in another `(#N)`, several non-merge commits) print the fix.
 
 A merge hold stops every `scripts/merge-pr` run, `--dry-run` and Renovate `[security]` merges
-included: an open issue labelled `merge-hold`. Each merge triggers a prod deploy, which ended
-#1690's first parity run. So before a long prod run over `bin/cinder rpc`, such as
+included: an open issue labelled `merge-hold`. A deploy interrupted #1690's first parity run.
+The hold covers every merge, even one you expect Coolify to skip. Before a long prod run over
+`bin/cinder rpc`, such as
 `Cinder.Indexers.ParityRun.run/1`:
 
 1. Open an issue, or label an existing one, `merge-hold`, naming the run and when you expect it
    to end.
-2. Check that prod serves `main`'s head as the `ship-cinder-pr-on-forgejo` skill's "Verify the
-   prod deploy" says. The hold does not stop a merge that landed before it, nor one whose last
-   hold read came before it.
+2. Fetch `origin/main` and follow "Verify the prod deploy" in `ship-cinder-pr-on-forgejo`.
+   Require a healthy image at that head or proof that only excluded documentation separates
+   the running image from it. Require no queued or in-progress production deployments.
+   Fetch again before starting. Repeat the checks if a deploy was pending or the head moved.
+   A merge can pass its last hold check before you set the hold.
 3. Start the run.
 4. Once the run returns or fails, close your hold issue. Merges resume once no open issue carries
    the label.
@@ -171,9 +174,12 @@ When it stops on a fence, run `git switch --detach <pushed SHA>`, merge `origin/
 line the output names, run `mix test`, push with `git push origin HEAD:<branch>` and wait for CI.
 Then check the three conditions, the fragment check above and this one again before merging.
 
-The production deploy that the merge triggers is accepted. Ask first only when the PR drops or
-rewrites stored data (a destructive migration, a backfill that overwrites rows). After the merge,
-check that deploy as the `ship-cinder-pr-on-forgejo` skill's "Verify the prod deploy" says.
+A production deploy triggered by the merge is approved unless the PR drops or rewrites stored
+data. Ask first for a destructive migration or a backfill that overwrites rows. After each
+merge, follow "Verify the prod deploy" in `ship-cinder-pr-on-forgejo`. Require the full
+merge SHA for an app change.
+Accept a documentation skip only with the webhook response and the running image checks
+that section requires. A missing deployment alone proves nothing. Keep the CI checks above.
 
 ## Agent skills
 

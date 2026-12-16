@@ -2,9 +2,9 @@
 
 Cinder's Cardigann engine (ADR 0005) needs indexer definitions, and they go stale fast: Jackett
 made about 162 definition commits a month over the last year, 39 of a sample of 100 answer a site
-change, and Torrent9 moved domain 6 times (#1611). Prod deploys `main` on every merge, but another
+change, and Torrent9 moved domain 6 times (#1611). Prod deploys from `main`, but another
 install runs whatever image or clone its admin last pulled, and the public image is published only
-from a `v*` tag (`docs/agents/workflow.md` "Releasing"), the last one cut on 2026-09-05. So each
+from a release tag (`docs/agents/workflow.md` "Releasing"). So each
 install downloads the definitions itself, at boot and every 24 hours, from the Prowlarr/Indexers
 repository on GitHub, pinned to one commit. Neither Cinder's image nor its repository ships an
 upstream definition. The engine's tests use definitions written for Cinder, and only the parity
