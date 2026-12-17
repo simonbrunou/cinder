@@ -1,7 +1,7 @@
 defmodule Cinder.Library.AnimePreflightTest do
   use ExUnit.Case, async: true
 
-  alias Cinder.Catalog.TitleAlias
+  alias Cinder.Catalog.{Episode, TitleAlias}
   alias Cinder.Library.AnimePreflight
 
   @fixture_path "test/support/fixtures/anime/import-v1.json"
@@ -513,6 +513,165 @@ defmodule Cinder.Library.AnimePreflightTest do
 
     assert {:needs_mapping, extension_result} = run_fixture(standard_extension)
     assert extension_result.issue["reason"] == "unresolved_file"
+  end
+
+  describe "arc filenames with underscore separators (#2219)" do
+    @hana "[a-s_subs]_hanamonogatari_-_01_-_part_1_of_5__pball_[1080p_bd-rip][308FE44C].mkv"
+    @koyomi "[a-s_subs]_koyomimonogatari_-_01_-_koyomi_stone__pball_[1080p_bd-rip][1983D052].mkv"
+
+    for {arc, season, first, count, template} <- [
+          {"Hanamonogatari", 6, 13, 5, @hana},
+          {"Koyomimonogatari", 11, 22, 12, @koyomi}
+        ] do
+      test "#{arc} uses frozen scene season #{season} for all #{count} files in reverse order" do
+        paths = arc_paths(unquote(template), unquote(count))
+        first = unquote(first)
+        fixture = arc_fixture(unquote(arc), unquote(season), first, paths)
+        assert {:ok, result} = run_fixture(update_in(fixture["inventory"], &Enum.reverse/1))
+        expected = Map.new(Enum.with_index(paths, first), fn {path, id} -> {path, [id]} end)
+        assert assignment_map(result.assignments) == expected
+
+        assert length(result.decisions["files"]) == length(paths)
+
+        for file <- result.decisions["files"] do
+          assert %{"source" => "automatic", "parsed" => %{"group" => "a-s_subs"}} = file
+        end
+      end
+    end
+
+    for label <-
+          ~w(part_2_of_5 part_1_of_6 part_1_of_5_02 02 title_S06E02 part_two_of_five part_II_of_V part_1_of_5_recap) do
+      test "episode 01 with #{label} holds the batch" do
+        [_ | rest] = arc_paths(@hana, 5)
+        path = String.replace(@hana, "part_1_of_5", unquote(label))
+        fixture = arc_fixture("Hanamonogatari", 6, 13, [path | rest])
+        assert {:needs_mapping, result} = run_fixture(fixture)
+        assert %{"reason" => "unresolved_file", "relative_paths" => [^path]} = result.issue
+      end
+    end
+
+    for label <- ~w(recap koyomi_RECAP) do
+      test "#{label} cannot stand for Koyomimonogatari episode 01" do
+        path = String.replace(@koyomi, "koyomi_stone", unquote(label))
+        fixture = arc_fixture("Koyomimonogatari", 11, 22, [path])
+        assert {:needs_mapping, result} = run_fixture(fixture)
+        assert %{"reason" => "unresolved_file", "relative_paths" => [^path]} = result.issue
+      end
+    end
+
+    test "an episode number in the group position conflicts with episode 01" do
+      [_ | rest] = arc_paths(@hana, 5)
+      path = String.replace(@hana, "[a-s_subs]", "[S06E02]")
+      fixture = arc_fixture("Hanamonogatari", 6, 13, [path | rest])
+      assert {:needs_mapping, result} = run_fixture(fixture)
+      assert %{"reason" => "unresolved_file", "relative_paths" => [^path]} = result.issue
+    end
+
+    for label <- ~w(part_1_of_1 part_1_of_2) do
+      test "a lone episode with #{label} stays unresolved" do
+        path = String.replace(@hana, "part_1_of_5", unquote(label))
+
+        assert {:needs_mapping, result} =
+                 run_fixture(arc_fixture("Hanamonogatari", 6, 13, [path]))
+
+        assert result.issue["reason"] == "unresolved_file"
+      end
+    end
+
+    test "part 6 of 5 holds even when the grab maps scene episode 06" do
+      paths = List.delete_at(arc_paths(@hana, 6), 4)
+      fixture = arc_fixture("Hanamonogatari", 6, 13, paths)
+
+      fixture =
+        put_in(fixture, ["mappings", Access.at(4), "identity", "canonical_value"], "S06E06")
+
+      path = List.last(paths)
+
+      assert {:needs_mapping, result} = run_fixture(fixture)
+      assert %{"reason" => "unresolved_file", "relative_paths" => [^path]} = result.issue
+
+      ordinary = String.replace(path, "part_6_of_5", "finale")
+
+      assert {:ok, _} =
+               run_fixture(
+                 put_in(fixture, ["inventory", Access.at(4), "relative_path"], ordinary)
+               )
+    end
+
+    test "a blocked arc stays unresolved" do
+      fixture = arc_fixture("Koyomimonogatari", 11, 22, [@koyomi])
+      assert {:ok, _} = run_fixture(fixture)
+      blocked = put_in(fixture["parser_context"]["blocked_titles"], ["Koyomimonogatari"])
+      assert {:needs_mapping, result} = run_fixture(blocked)
+      assert result.issue["reason"] == "unresolved_file"
+    end
+
+    test "an alias without scene scope cannot borrow an absolute mapping" do
+      context = %{"aliases" => ["Koyomimonogatari"]}
+      ordinary = "Koyomimonogatari - 01.mkv"
+      assert {:ok, _} = run_fixture(bebop_fixture([1], ordinary, context, []))
+      assert {:needs_mapping, result} = run_fixture(bebop_fixture([1], @koyomi, context, []))
+      assert result.issue["reason"] == "unresolved_file"
+    end
+
+    test "two files for the same scene episode hold the batch" do
+      paths = [@koyomi, String.replace(@koyomi, "stone", "flower")]
+      fixture = arc_fixture("Koyomimonogatari", 11, 22, paths)
+      assert {:needs_mapping, result} = run_fixture(fixture)
+      assert result.issue["reason"] == "duplicate_episode_assignment"
+    end
+  end
+
+  defp arc_paths(template, count) do
+    for n <- 1..count do
+      number = String.pad_leading(Integer.to_string(n), 2, "0")
+
+      template
+      |> String.replace("_01_", "_#{number}_")
+      |> String.replace("part_1_", "part_#{n}_")
+    end
+  end
+
+  defp arc_fixture(arc, season, first, paths) do
+    scope = %{"source" => "tmdb", "namespace" => "author-order"}
+    files = Enum.with_index(paths, 1)
+
+    %{
+      "snapshot_version" => 3,
+      "parser_context" => %{
+        "title" => "Monogatari",
+        "year" => 2009,
+        "aliases" => [arc],
+        "blocked_titles" => ["Monogatari"],
+        "scene_titles" => [Map.merge(scope, %{"title" => arc, "season" => season})]
+      },
+      "mappings" =>
+        for {_, n} <- files do
+          code = Episode.code(season, n)
+
+          %{
+            "identity" => Map.merge(scope, %{"scheme" => "scene", "canonical_value" => code}),
+            "scope_title" => arc,
+            "precedence" => "inferred",
+            "episode_ids" => [first + n - 1],
+            "evidence" => nil
+          }
+        end,
+      "episodes" =>
+        for {_, n} <- files do
+          %{"id" => first + n - 1, "season_number" => 0, "episode_number" => first + n - 1}
+        end,
+      "inventory" =>
+        for {path, n} <- files do
+          %{
+            "relative_path" => path,
+            "size" => 1000,
+            "major_device" => 1,
+            "inode" => n,
+            "mtime" => 100
+          }
+        end
+    }
   end
 
   test "frozen replay rejects a scoped range that crosses into another subgroup title" do

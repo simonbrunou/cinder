@@ -24,6 +24,7 @@ defmodule Cinder.Library.AnimePreflight do
 
     parser_context = %{
       kind: :series,
+      reserved_count: length(snapshot["reserved_episode_ids"]),
       titles: [context["title"] | context["aliases"]],
       blocked_titles: context["blocked_titles"] || [],
       allow_unscoped_standard:
@@ -213,7 +214,7 @@ defmodule Cinder.Library.AnimePreflight do
   end
 
   defp automatic_decision(entry, {context, mappings}, largest_size) do
-    parsed = AnimeParser.parse(Path.basename(entry.relative_path), context)
+    parsed = parse_file(Path.basename(entry.relative_path), context)
 
     if sample_ignorable?(entry, largest_size) do
       decision(entry, parsed, [], :automatic, true, %{resolution: :sample_ignored})
@@ -229,6 +230,42 @@ defmodule Cinder.Library.AnimePreflight do
           decision(entry, parsed, [], :automatic, false, evidence)
       end
     end
+  end
+
+  # Match the entire basename before retrying with the short arc name. Only a part
+  # label that agrees with the episode and batch size can add numbers to the title.
+  @arc_file ~r/
+    \A\[[\p{L}_.-]+\]_(\p{L}+(?:_\p{L}+)*)_-_([0-9]{1,3})_-_
+    (?:part_([0-9]{1,3})_of_([0-9]{1,3})|(?!part_)\p{L}+)
+    (?:_(?!part_)\p{L}*)*
+    (?:\[[0-9]{3,4}p[a-z_-]*\])?(?:\[[a-f0-9]{8}\])?\.[a-z]+[0-9]?\z
+  /iux
+
+  defp parse_file(name, context) do
+    parsed = AnimeParser.parse(name, context)
+
+    with %{coordinates: [], role: :unknown} <- parsed,
+         false <- Map.get(parsed, :blocked_coordinate, false),
+         [_ | _] <- context.scene_titles,
+         true <- String.valid?(name),
+         [title, number | parts] <- Regex.run(@arc_file, name, capture: :all_but_first),
+         false <- Regex.match?(~r/\brecap\b/iu, String.replace(name, "_", " ")),
+         true <- matching_parts?(parts, String.to_integer(number), context.reserved_count),
+         arc = String.replace(title, "_", " "),
+         scope = TitleAlias.normalize(arc),
+         %{coordinates: [%{scheme: "scene", scope_title: ^scope, values: [_]}]} = retry <-
+           AnimeParser.parse("#{arc} - #{number}", context) do
+      %{retry | group: parsed.group}
+    else
+      _ -> parsed
+    end
+  end
+
+  defp matching_parts?([], _, _), do: true
+
+  defp matching_parts?([part, total], episode, count) do
+    count > 1 and episode in 1..count and String.to_integer(part) == episode and
+      String.to_integer(total) == count
   end
 
   # Both the token (`SampleName.token?/1`, #125) and the size guard must hold. A file that holds
