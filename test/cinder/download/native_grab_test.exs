@@ -102,14 +102,17 @@ defmodule Cinder.Download.NativeGrabTest do
     search_answers("Plain")
     sabnzbd(fn _conn -> {429, [{"retry-after", "600"}], ""} end)
     pid = start_poller()
+    # From here on Native's clock returns `now`, so a slow poll cannot add seconds to the
+    # backoff. A pin far in the past fails the intent match below.
     now = DateTime.utc_now(:second)
+    ConfigCase.put_env(Native, clock: fn -> now end)
 
     assert :ok = Poller.poll()
 
     assert_received {:link_request, "/getnzb/1.nzb"}
     refute_received {:added, _body}
     assert %{backoff: :limit, backoff_until: until} = IndexerStatus.read([indexer])[indexer.id]
-    assert DateTime.diff(until, now) in 600..601
+    assert DateTime.diff(until, now) == 600
     assert %Movie{search_attempts: attempts} = Repo.get!(Movie, movie.id)
     assert [%Intent{attempt_count: 0, next_attempt_at: ^until}] = Repo.all(Intent)
     _first_tick = searches_sent()

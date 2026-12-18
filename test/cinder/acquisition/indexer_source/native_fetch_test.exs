@@ -191,14 +191,17 @@ defmodule Cinder.Acquisition.IndexerSource.NativeFetchTest do
       indexer = indexer!(:newznab, "prowlarr.example", %{base_url: "https://prowlarr.example"})
       body = error(429, "Indexer is disabled till 2026-11-26 12:00:00 due to recent failures")
       link_answers(fn _conn -> {429, [{"retry-after", "900"}], body} end)
+      # From here on Native's clock returns `now`, so a slow fetch cannot add seconds to the
+      # backoff.
       now = DateTime.utc_now(:second)
+      ConfigCase.put_env(Native, clock: fn -> now end)
 
       assert {:error, :indexer_disabled} = fetch(indexer, "https://prowlarr.example/1/download")
 
       assert %{backoff: :failure, backoff_until: until, last_failure: :http_status} =
                status(indexer)
 
-      assert DateTime.diff(until, now) in 900..901
+      assert DateTime.diff(until, now) == 900
 
       route(%{"prowlarr.example" => fn _conn, _query -> :default end})
       assert {:ok, %{outcome: :success}} = Native.test_indexer(indexer.id)
