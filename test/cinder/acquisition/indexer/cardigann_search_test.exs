@@ -457,65 +457,71 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
       refute inspect(answer) =~ "s3cr3t"
     end
 
-    test "a row whose link would carry the secret off the credential hosts is dropped" do
-      tracker = "&tr=https%3A%2F%2Fevil.test%2Fannounce%3Fk%3D"
+    # One test per row, so outside trace mode each row's search runs under its own ExUnit
+    # deadline (#2215).
+    tracker = "&tr=https%3A%2F%2Fevil.test%2Fannounce%3Fk%3D"
 
-      for {label, field, link, kept?} <- [
-            {"a magnet with the secret", "magnet",
-             "{{ .Result.magnet_page }}#{tracker}{{ .Config.passkey }}", false},
-            {"a magnet with the secret transformed", "magnet",
-             ~s|{{ .Result.magnet_page }}#{tracker}{{ re_replace .Config.passkey "3" "e" }}|,
-             false},
-            {"a magnet from a template that only names the secret", "magnet", @names_passkey,
-             false},
-            # Each other part of a field that renders `.Config`, each naming the secret alone.
-            {"a magnet whose default names the secret", "magnet",
-             %{
-               "selector" => "td.none",
-               "optional" => "true",
-               "default" => @names_passkey
-             }, false},
-            {"a magnet whose case value names the secret", "magnet",
-             %{
-               "selector" => "td:nth-child(3)",
-               "case" =>
-                 obj([
-                   {~S|a[href^="magnet:?"]|, @names_passkey}
-                 ])
-             }, false},
-            {"a magnet whose filter argument names the secret", "magnet",
-             %{
-               "text" => "{{ .Result.magnet_page }}",
-               "filters" => [%{"name" => "append", "args" => @names_passkey_blank}]
-             }, false},
-            # The controls. A tracker that holds no secret keeps its magnet, and so does each
-            # `if` case above with `.Keywords` in place of the secret, so a template the engine
-            # refuses turns them red too.
-            {"a magnet with a tracker that holds no secret", "magnet",
-             "{{ .Result.magnet_page }}#{tracker}x", true},
-            {"a magnet that names no secret", "magnet", @names_keywords, true},
-            {"a magnet whose default names no secret", "magnet",
-             %{
-               "selector" => "td.none",
-               "optional" => "true",
-               "default" => @names_keywords
-             }, true},
-            {"a magnet whose case value names no secret", "magnet",
-             %{
-               "selector" => "td:nth-child(3)",
-               "case" => obj([{~S|a[href^="magnet:?"]|, @names_keywords}])
-             }, true},
-            {"a magnet whose filter argument names no secret", "magnet",
-             %{
-               "text" => "{{ .Result.magnet_page }}",
-               "filters" => [%{"name" => "append", "args" => @names_keywords_blank}]
-             }, true},
-            # A host the keywords fill: a host the definition's text names is a credential host.
-            {"a download link on another host", "download",
-             "https://{{ .Keywords }}.mirror.test/dl?k={{ .Config.passkey }}", false},
-            {"a download link on the credential host", "download",
-             "https://nyaa.test/dl?k={{ .Config.passkey }}", true}
-          ] do
+    for {label, field, link, kept?} <- [
+          {"a magnet with the secret", "magnet",
+           "{{ .Result.magnet_page }}#{tracker}{{ .Config.passkey }}", false},
+          {"a magnet with the secret transformed", "magnet",
+           ~s|{{ .Result.magnet_page }}#{tracker}{{ re_replace .Config.passkey "3" "e" }}|,
+           false},
+          {"a magnet from a template that only names the secret", "magnet", @names_passkey,
+           false},
+          # Each other part of a field that renders `.Config`, each naming the secret alone.
+          {"a magnet whose default names the secret", "magnet",
+           %{
+             "selector" => "td.none",
+             "optional" => "true",
+             "default" => @names_passkey
+           }, false},
+          {"a magnet whose case value names the secret", "magnet",
+           %{
+             "selector" => "td:nth-child(3)",
+             "case" =>
+               obj([
+                 {~S|a[href^="magnet:?"]|, @names_passkey}
+               ])
+           }, false},
+          {"a magnet whose filter argument names the secret", "magnet",
+           %{
+             "text" => "{{ .Result.magnet_page }}",
+             "filters" => [%{"name" => "append", "args" => @names_passkey_blank}]
+           }, false},
+          # The controls. A tracker that holds no secret keeps its magnet, and so does each
+          # `if` case above with `.Keywords` in place of the secret, so a template the engine
+          # refuses turns them red too.
+          {"a magnet with a tracker that holds no secret", "magnet",
+           "{{ .Result.magnet_page }}#{tracker}x", true},
+          {"a magnet that names no secret", "magnet", @names_keywords, true},
+          {"a magnet whose default names no secret", "magnet",
+           %{
+             "selector" => "td.none",
+             "optional" => "true",
+             "default" => @names_keywords
+           }, true},
+          {"a magnet whose case value names no secret", "magnet",
+           %{
+             "selector" => "td:nth-child(3)",
+             "case" => obj([{~S|a[href^="magnet:?"]|, @names_keywords}])
+           }, true},
+          {"a magnet whose filter argument names no secret", "magnet",
+           %{
+             "text" => "{{ .Result.magnet_page }}",
+             "filters" => [%{"name" => "append", "args" => @names_keywords_blank}]
+           }, true},
+          # A host the keywords fill: a host the definition's text names is a credential host.
+          {"a download link on another host", "download",
+           "https://{{ .Keywords }}.mirror.test/dl?k={{ .Config.passkey }}", false},
+          {"a download link on the credential host", "download",
+           "https://nyaa.test/dl?k={{ .Config.passkey }}", true}
+        ] do
+      # A tag, not `unquote`: with `kept?` a literal, the type checker warns on the `if`s below.
+      @tag leaky_row: {field, link, kept?}
+      test "#{label}: the search answers #{if kept?, do: "one row", else: "no row"}", %{
+        leaky_row: {field, link, kept?}
+      } do
         leaky = fn definition ->
           definition
           |> with_passkey()
@@ -540,10 +546,9 @@ defmodule Cinder.Acquisition.Indexer.CardigannSearchTest do
         answer = Native.search_tv_query("frieren", categories: [5070])
         {rows, outcomes} = search_answer(answer)
 
-        assert outcomes == %{indexer.id => :asked}, label
-        assert length(rows) == if(kept?, do: 1, else: 0), label
-        if not kept?, do: refute(inspect(answer) =~ "s3cr3t", label)
-        :ok = Indexers.delete(nil, indexer.id, indexer.lock_version)
+        assert outcomes == %{indexer.id => :asked}
+        assert length(rows) == if(kept?, do: 1, else: 0)
+        if not kept?, do: refute(inspect(answer) =~ "s3cr3t")
       end
     end
   end
