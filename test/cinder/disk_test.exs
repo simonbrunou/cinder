@@ -5,6 +5,7 @@ defmodule Cinder.DiskTest do
 
   import Cinder.PollerHelpers, only: [poll_until: 2]
 
+  alias Cinder.CallTrace
   alias Cinder.ConfigCase
   alias Cinder.Disk
   alias Cinder.Test.OsProcess
@@ -34,7 +35,7 @@ defmodule Cinder.DiskTest do
       on_exit(fn -> kill_recorded_pids(pid_file) end)
 
       ConfigCase.put_env(
-        disk_df_bin: write_pid_recording_stub(tmp, "hanging-df", pid_file),
+        disk_df_bin: write_pid_recording_stub(tmp, "hanging-df"),
         disk_probe_timeout: 100
       )
 
@@ -51,7 +52,7 @@ defmodule Cinder.DiskTest do
       # with headroom for a loaded runner before its stub records: a shorter one can kill the
       # stub before it writes its pid (#1489). The test then ends that probe by killing its stub.
       ConfigCase.put_env(
-        disk_df_bin: write_pid_recording_stub(tmp, "busy-df", pid_file),
+        disk_df_bin: write_pid_recording_stub(tmp, "busy-df"),
         disk_probe_timeout: 10_000
       )
 
@@ -72,7 +73,7 @@ defmodule Cinder.DiskTest do
 
       File.write!(
         hanging_df,
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" >> '#{pid_file}'\nprintf x >> '#{invocation_file}'\nexec sleep 10\n"
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$0.pids\"\nprintf x >> \"$0.invocations\"\nexec sleep 10\n"
       )
 
       File.chmod!(hanging_df, 0o755)
@@ -96,13 +97,70 @@ defmodule Cinder.DiskTest do
       assert File.read!(invocation_file) == "x"
 
       kill_recorded_pids(pid_file)
-      # The recovered probe runs the real `df` and killer, the defaults `Cinder.Disk.CommandProbe`
-      # reads, and is meant to finish, so it keeps the 10 s deadline `assert_refused_at_once/2`
-      # set, headroom for a loaded runner (docs/agents/testing.md).
+      # The recovery deletes the planted `df` and killer, so `Cinder.Disk.CommandProbe` falls back
+      # to the real `df` and its default killer. The probe is meant to finish, so it keeps the 10 s
+      # deadline `assert_refused_at_once/2` set, headroom for a loaded runner
+      # (docs/agents/testing.md).
       Application.delete_env(:cinder, :disk_df_bin)
       Application.delete_env(:cinder, :disk_probe_killer)
 
       poll_until(fn -> match?({:ok, _stats}, Disk.stats(tmp)) end, timeout: 10_000)
+    end
+
+    @tag :tmp_dir
+    test "returns probe_unavailable when the owner misses the caller deadline", %{tmp_dir: tmp} do
+      pid_file = Path.join(tmp, "held-df.pid")
+      on_exit(fn -> kill_recorded_pids(pid_file) end)
+
+      # The probe owner runs the killer at the probe timeout while the stub still lives, and the
+      # killer holds the owner until the test releases it, after `Disk.stats/1` returns, or for
+      # 30 s, so the owner sends no reply within the caller's 300 ms deadline. The `on_exit`
+      # release and the 30 s `after` free an owner that a failed test left held; the ref keeps a
+      # late release from reaching another run's killer.
+      owner = Process.whereis(Cinder.Disk.CommandProbe)
+      release = make_ref()
+      on_exit(fn -> send(owner, {:release, release}) end)
+
+      ConfigCase.put_env(
+        disk_df_bin: write_pid_recording_stub(tmp, "held-df"),
+        disk_probe_timeout: 100,
+        disk_probe_call_headroom: 200,
+        disk_probe_killer: fn pid ->
+          receive do
+            {:release, ^release} -> Cinder.BoundedCommand.kill_os_process(pid)
+          after
+            30_000 -> Cinder.BoundedCommand.kill_os_process(pid)
+          end
+        end
+      )
+
+      # The caller's deadline is the 100 ms probe timeout plus the 200 ms headroom set above.
+      assert {:error,
+              {:probe_unavailable,
+               {:timeout, {GenServer, :call, [Cinder.Disk.CommandProbe, {:run, ^tmp, 100}, 300]}}}} =
+               Disk.stats(tmp)
+
+      send(owner, {:release, release})
+      # The recovery deletes the planted `df` and killer, so `Cinder.Disk.CommandProbe` falls back
+      # to the real `df` and its default killer. It also unsets the headroom, so the trace pins the
+      # default 1,000 ms headroom the app runs with, on top of the 10 s probe timeout set here.
+      # That 11 s deadline is headroom for a loaded runner too.
+      Application.delete_env(:cinder, :disk_df_bin)
+      Application.delete_env(:cinder, :disk_probe_killer)
+      Application.delete_env(:cinder, :disk_probe_call_headroom)
+      ConfigCase.put_env(:disk_probe_timeout, 10_000)
+
+      {_result, calls} =
+        CallTrace.calls({GenServer, :call, 3}, fn ->
+          poll_until(fn -> match?({:ok, _stats}, Disk.stats(tmp)) end, timeout: 10_000)
+        end)
+
+      deadlines =
+        for %{args: [Cinder.Disk.CommandProbe, {:run, ^tmp, 10_000}, deadline]} <- calls,
+            do: deadline
+
+      assert deadlines != []
+      assert Enum.uniq(deadlines) == [11_000]
     end
   end
 
@@ -176,9 +234,11 @@ defmodule Cinder.DiskTest do
     path
   end
 
-  # A stub that writes its pid to `pid_file` first, then hangs, for a fake `df` or probe shell.
-  defp write_pid_recording_stub(tmp, name, pid_file),
-    do: write_fake_df(tmp, name, "printf '%s' \"$$\" > '#{pid_file}'\nexec sleep 10")
+  # A fake `df` that writes its pid to `<name>.pid` beside itself first, then hangs. It names that
+  # file through `$0`, so an apostrophe in the test's `tmp_dir` cannot break the script
+  # (docs/agents/testing.md "Deadlines and subprocesses").
+  defp write_pid_recording_stub(tmp, name),
+    do: write_fake_df(tmp, name, "printf '%s' \"$$\" > \"$0.pid\"\nexec sleep 10")
 
   # A refusal the probe owner answers from its state, run under a 10 s deadline so a slow
   # runner cannot turn it into a timeout, with an elapsed bound well under that deadline, not a

@@ -333,6 +333,14 @@ config :cinder, :tv_library_path, "/tmp/cinder-test-tv-library"
 # bound and restore this one in on_exit.
 config :cinder, :disk_subprocess_timeout_ms, 20_000
 
+# Widen Cinder.Disk.CommandProbe's caller headroom (default 1,000 ms) for the suite (#2214). The
+# caller of `CommandProbe.run/2` waits the probe timeout plus this headroom. The owner replies
+# `{:error, :timeout}` only after it opens the port, waits the probe timeout, tries to kill the
+# probe and waits up to 100 ms for the exit. On CI run 2348 that reply missed a 100 ms probe's
+# 1,100 ms caller deadline, so DiskTest got `{:error, {:probe_unavailable, _}}`. 10 s is headroom
+# for a loaded runner. DiskTest's caller-deadline test sets and unsets the key for its own run.
+config :cinder, :disk_probe_call_headroom, 10_000
+
 # Neutralize the shipped default size bands: suite fixtures use arbitrary/tiny/absent sizes,
 # and the Settings band tests seed their own bootstrap snapshot explicitly.
 config :cinder,

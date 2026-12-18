@@ -7,7 +7,9 @@ defmodule Cinder.Disk.CommandProbe do
 
   @missing_path_status 66
   @reap_wait 100
-  @call_headroom 1_000
+  # The caller waits the probe timeout plus `:disk_probe_call_headroom` for the owner's reply, or
+  # plus this default when the key is unset. `config/test.exs` sets the key to 10 s.
+  @default_call_headroom 1_000
   @probe_script """
   if [ ! -d "$1" ]; then
     exit #{@missing_path_status}
@@ -21,7 +23,8 @@ defmodule Cinder.Disk.CommandProbe do
 
   @spec run(String.t(), non_neg_integer()) :: {:ok, binary()} | {:error, term()}
   def run(path, timeout) when is_binary(path) and is_integer(timeout) and timeout >= 0 do
-    GenServer.call(__MODULE__, {:run, path, timeout}, timeout + @call_headroom)
+    headroom = Application.get_env(:cinder, :disk_probe_call_headroom, @default_call_headroom)
+    GenServer.call(__MODULE__, {:run, path, timeout}, timeout + headroom)
   catch
     :exit, reason -> {:error, {:probe_unavailable, reason}}
   end

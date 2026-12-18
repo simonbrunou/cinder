@@ -88,6 +88,7 @@ defmodule CinderWeb.ConnCase do
   @reset_env_keys Cinder.Settings.env_keys() ++
                     [
                       :disk_df_bin,
+                      :disk_probe_call_headroom,
                       :disk_probe_killer,
                       :disk_probe_shell,
                       :disk_probe_timeout,
