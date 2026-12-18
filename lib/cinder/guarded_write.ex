@@ -7,9 +7,11 @@ defmodule Cinder.GuardedWrite do
   `write/4` runs one `update_all ... where id == ^row.id and <expect>` with `RETURNING`. Each
   `expect` entry is `field` (the row's own value) or `{field, value}`, both nil-safe, or
   `{field, {:in, values}}` or `{field, {:not, value}}`, which never match nil;
-  `{field, {:not, nil}}` matches any set value. It writes every attr the caller names, even one
-  the row already holds (the row may be stale everywhere it is not guarded), plus `updated_at`,
-  and returns the fresh row.
+  `{field, {:not, nil}}` matches any set value. On a `:map` field, a nil expectation matches
+  both SQL NULL and the JSON text `null`. The `{:not, value}` check excludes both (#2230).
+
+  The write sets every attr the caller names, even one the row already holds (the row may be
+  stale everywhere it is not guarded), plus `updated_at`, and returns the fresh row.
 
     * **One stale shape.** A miss is `{:error, :stale_status}`. An owner may rename it at its own
       public boundary.
@@ -197,13 +199,21 @@ defmodule Cinder.GuardedWrite do
   defp expect(query, _row, {field, {:in, values}}) when is_list(values),
     do: where(query, [r], field(r, ^field) in ^values)
 
-  defp expect(query, _row, {field, {:not, nil}}),
-    do: where(query, [r], not is_nil(field(r, ^field)))
+  defp expect(query, row, {field, {:not, value}}) do
+    absent = missing(row, field)
+    present = where(query, ^dynamic(not (^absent)))
+    if is_nil(value), do: present, else: where(present, [r], field(r, ^field) != ^value)
+  end
 
-  # SQL's `!=` is never true on NULL, so this never matches a nil field either.
-  defp expect(query, _row, {field, {:not, value}}),
-    do: where(query, [r], field(r, ^field) != ^value)
-
-  defp expect(query, _row, {field, nil}), do: where(query, [r], is_nil(field(r, ^field)))
+  defp expect(query, row, {field, nil}), do: where(query, ^missing(row, field))
   defp expect(query, _row, {field, value}), do: where(query, [r], field(r, ^field) == ^value)
+
+  # Movie and grab release policies both use plain :map. Limit the JSON comparison to that type.
+  defp missing(%schema{}, field) do
+    if schema.__schema__(:type, field) == :map do
+      dynamic([r], is_nil(field(r, ^field)) or fragment("? = 'null'", field(r, ^field)))
+    else
+      dynamic([r], is_nil(field(r, ^field)))
+    end
+  end
 end

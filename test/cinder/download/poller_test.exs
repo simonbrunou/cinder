@@ -198,6 +198,42 @@ defmodule Cinder.Download.PollerTest do
   end
 
   describe "staged import results:" do
+    test "a short preview attached without a policy is blocked and not probed on the next poll" do
+      put_env(:media_info, Cinder.Library.MediaInfoMock)
+      movie = movie_fixture(%{runtime: 103, imdb_id: "tt1234567"})
+      source = "/downloads/Preview.mkv"
+      title = "Movie.A.Special.Look.1080p"
+
+      {:ok, downloading} =
+        MovieLifecycle.attach(movie, %{
+          download_id: "preview",
+          download_protocol: :torrent,
+          release_title: title,
+          release_policy_snapshot: nil
+        })
+
+      {:ok, _downloaded} = MovieLifecycle.mark_downloaded(downloading, source)
+      stub(Cinder.Library.FilesystemMock, :dir?, fn ^source -> false end)
+      test_pid = self()
+
+      stub(Cinder.Library.MediaInfoMock, :probe, fn ^source ->
+        send(test_pid, :probed_preview)
+        {:ok, %{duration: 291.808}}
+      end)
+
+      expect(Cinder.Download.ClientMock, :remove, fn "preview", delete_files: true -> :ok end)
+      stub(Cinder.Acquisition.IndexerMock, :search_movie, fn _, _, _ -> {:ok, []} end)
+      start_supervised!({Poller, interval: 60_000, search_retry_after: 0})
+
+      assert :ok = Poller.poll()
+      assert_received :probed_preview
+      assert %Movie{status: :no_match, download_id: nil, content_path: nil} = Repo.reload!(movie)
+      assert Catalog.blocked_release_titles(movie) == [title]
+
+      assert :ok = Poller.poll()
+      refute_received :probed_preview
+    end
+
     test "a confirmed movie policy mismatch blocks only that title and grabs its sibling" do
       put_env(:media_info, Cinder.Library.MediaInfoMock)
       source = "/downloads/Anime.Movie.mkv"

@@ -13,46 +13,63 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
   setup :set_mox_global
   setup :verify_on_exit!
 
-  test "rejects an upgrade while preserving the live file and imported quality" do
-    movie = policy_movie(:upgrading, "hash-rejected-upgrade")
-    expect_cleanup_failure(movie.download_id)
+  test "rejecting an upgrade preserves the library path and imported quality" do
+    for stored <- [:policy, nil, "null"] do
+      movie = policy_movie(:upgrading, "hash-upgrade-#{inspect(stored)}", stored)
+      expect_cleanup_failure(movie.download_id)
 
-    assert {:ok, available} = MovieLifecycle.reject(movie, mismatch_evidence())
+      assert {:ok, available} = MovieLifecycle.reject(movie, rejection_evidence(movie))
 
-    assert %Movie{
-             status: :available,
-             download_id: nil,
-             download_protocol: nil,
-             release_title: nil,
-             release_policy_snapshot: nil,
-             file_path: "/library/Anime Movie.mkv",
-             imported_resolution: "720p",
-             imported_size: 1_234,
-             imported_audio_languages: ["ja"],
-             search_attempts: 4,
-             import_attempts: 3
-           } = available
+      assert %Movie{
+               status: :available,
+               download_id: nil,
+               download_protocol: nil,
+               release_title: nil,
+               release_policy_snapshot: nil,
+               file_path: "/library/Anime Movie.mkv",
+               imported_resolution: "720p",
+               imported_size: 1_234,
+               imported_audio_languages: ["ja"],
+               search_attempts: 4,
+               import_attempts: 3
+             } = available
 
-    assert Catalog.blocked_release_titles(available) == [movie.release_title]
-    assert cleanup_pending_for?(movie.download_id)
+      assert Catalog.blocked_release_titles(available) == [movie.release_title]
+      assert cleanup_pending_for?(movie.download_id)
+    end
   end
 
-  test "stale movie status, release title, or policy snapshot rolls back every rejection write" do
-    mutations = [
-      status: [status: :requested],
-      release_title: [release_title: "Changed.Release"],
-      policy_snapshot: [release_policy_snapshot: policy_snapshot("Changed.Release")]
+  test "a changed movie status, release title, policy or download ID prevents rejection" do
+    changes = [
+      status: :requested,
+      release_title: "Changed.Release",
+      release_policy_snapshot: policy_snapshot("Changed.Release"),
+      download_id: "replacement"
     ]
 
-    for {case_name, updates} <- mutations do
-      movie = policy_movie(:downloaded, "hash-stale-#{case_name}")
-      Repo.update_all(from(m in Movie, where: m.id == ^movie.id), set: updates)
+    for stored <- [:policy, "null"] do
+      movie = policy_movie(:downloaded, "hash-stale-#{stored}", stored)
+      row = from m in Movie, where: m.id == ^movie.id
+      intents = Repo.all(Intent)
 
-      assert {:error, :stale_release} =
-               MovieLifecycle.reject(movie, mismatch_evidence())
+      for {field, value} <- changes do
+        {1, _} = Repo.update_all(row, set: [{field, value}])
+        changed = Repo.reload!(movie)
+        assert Map.fetch!(changed, field) == value
+        assert {:error, :stale_release} = MovieLifecycle.reject(movie, rejection_evidence(movie))
+        assert Repo.reload!(movie) == changed
+        assert Catalog.blocked_release_titles(movie) == []
+        assert Repo.all(Intent) == intents
+        {1, _} = Repo.update_all(row, set: [{field, Map.fetch!(movie, field)}])
+      end
 
-      assert Repo.aggregate(BlockedRelease, :count, :id) == 0
-      refute cleanup_pending_for?(movie.download_id)
+      expect_cleanup_failure(movie.download_id)
+
+      assert {:ok, %{status: :requested}} =
+               MovieLifecycle.reject(movie, rejection_evidence(movie))
+
+      assert Catalog.blocked_release_titles(movie) == [movie.release_title]
+      assert cleanup_pending_for?(movie.download_id)
     end
   end
 
@@ -64,6 +81,27 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
     assert {:error, :stale_release} = Catalog.reject_grab_release(grab, mismatch_evidence())
     assert Repo.aggregate(BlockedRelease, :count, :id) == 0
     refute cleanup_pending_for?(grab.download_id)
+  end
+
+  test "a TV grab still needs a policy to reject it when SQLite holds JSON null" do
+    {_series, _season, [episode | _]} = episode_tree()
+    grab = policy_grab([episode], "hash-no-policy", "[Group] Show S01E01")
+    Repo.query!("UPDATE grabs SET release_policy_snapshot = 'null' WHERE id = ?", [grab.id])
+    missing = Repo.reload!(grab) |> Repo.preload(:episodes)
+
+    assert {:error, :stale_release} = Catalog.reject_grab_release(missing, mismatch_evidence())
+    assert Repo.reload!(episode).grab_id == grab.id
+    assert Repo.all(BlockedRelease) == []
+    assert Repo.all(Intent) == []
+
+    Repo.update_all(from(g in Grab, where: g.id == ^grab.id),
+      set: [release_policy_snapshot: grab.release_policy_snapshot]
+    )
+
+    expect_cleanup_failure(grab.download_id)
+    assert {:ok, _deleted} = Catalog.reject_grab_release(grab, mismatch_evidence())
+    assert [%BlockedRelease{release_title: "[Group] Show S01E01"}] = Repo.all(BlockedRelease)
+    assert cleanup_pending_for?(grab.download_id)
   end
 
   test "changed grab ownership rolls back its blocklist, cleanup fence, and delete" do
@@ -128,16 +166,10 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
     refute cleanup_pending_for?(grab.download_id)
   end
 
-  defp policy_movie(status, download_id) do
-    file_path =
-      if status == :upgrading,
-        do: "/library/Anime Movie.mkv",
-        else: "/downloads/Anime Movie.mkv"
+  defp rejection_evidence(%Movie{release_policy_snapshot: nil}), do: %{file_runtime_minutes: 5}
+  defp rejection_evidence(%Movie{}), do: mismatch_evidence()
 
-    # A real :downloaded row has content_path set (the download source); an :upgrading row's
-    # content_path stays nil the whole time (see poller.ex's finish_upgrade).
-    content_path = if status == :downloaded, do: file_path, else: nil
-
+  defp policy_movie(status, download_id, stored) do
     movie =
       movie_fixture(%{
         title: "Anime Movie",
@@ -145,8 +177,8 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
         download_id: download_id,
         download_protocol: :torrent,
         release_title: "[Group] Anime Movie [1080p]",
-        file_path: file_path,
-        content_path: content_path,
+        file_path: if(status == :upgrading, do: "/library/Anime Movie.mkv"),
+        content_path: if(status == :downloaded, do: "/downloads/Anime Movie.mkv"),
         imported_resolution: "720p",
         imported_size: 1_234,
         imported_audio_languages: ["ja"]
@@ -160,7 +192,16 @@ defmodule Cinder.Download.ReleasePolicyCleanupTest do
         import_attempts: 3
       })
 
-    Repo.reload!(movie)
+    if stored != :policy do
+      Repo.query!("UPDATE movies SET release_policy_snapshot = ? WHERE id = ?", [stored, movie.id])
+    end
+
+    fresh = Repo.reload!(movie)
+
+    assert fresh.release_policy_snapshot ==
+             if(stored == :policy, do: movie.release_policy_snapshot)
+
+    fresh
   end
 
   defp episode_tree do
