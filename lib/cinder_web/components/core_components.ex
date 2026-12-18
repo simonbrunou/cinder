@@ -109,7 +109,7 @@ defmodule CinderWeb.CoreComponents do
   """
   attr :rest, :global,
     include:
-      ~w(href navigate patch method download name value disabled type form aria-label aria-describedby target rel)
+      ~w(href navigate patch method download name value disabled type form aria-label aria-describedby target rel popovertarget popovertargetaction autofocus)
 
   attr :class, :any, default: nil, doc: "extra classes appended to the computed button classes"
   attr :variant, :string, default: "primary", values: ~w(primary neutral ghost danger warning)
@@ -512,6 +512,8 @@ defmodule CinderWeb.CoreComponents do
   @doc """
   Renders a header with title.
   """
+  attr :class, :any, default: nil
+  attr :home, :boolean, default: false
   slot :inner_block, required: true
   slot :subtitle
   slot :actions
@@ -520,10 +522,11 @@ defmodule CinderWeb.CoreComponents do
     ~H"""
     <header class={[
       @actions != [] && "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6",
-      "pb-4"
+      "pb-4",
+      @class
     ]}>
       <div class="min-w-0">
-        <h1 class="text-2xl font-semibold leading-tight">
+        <h1 class={[@home && "home-heading", !@home && "text-2xl font-semibold leading-tight"]}>
           {render_slot(@inner_block)}
         </h1>
         <p :if={@subtitle != []} class="text-sm text-base-content/70">

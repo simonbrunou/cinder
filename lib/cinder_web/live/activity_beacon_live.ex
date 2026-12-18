@@ -11,7 +11,7 @@ defmodule CinderWeb.ActivityBeaconLive do
   noteworthy state (diffed against the last-seen status per id), so a metadata re-broadcast on an
   already-available movie doesn't re-toast. Both counts are phases of `Catalog.Attention.classify/1`
   per item: "active" counts `:active`, "need attention" counts `:attention`, the same rule as the
-  Activity nav badge (`Catalog.Attention.attention_count/0`), so the two never disagree on one page.
+  Activity nav badge (`Catalog.Attention.attention_count/1`).
   A book target counts only toward "need attention" (`Books.list_attention_targets/0`): a
   monitored target classifies `:active` while it merely waits for a release, so "active" stays
   movies, grabs and series.

@@ -309,7 +309,10 @@ defmodule Cinder.Catalog.MovieLifecycle do
       |> Map.merge(ImportedQuality.columns(record.quality, Movie))
 
     # A fresh import's `content_path` was the download copy; the library file replaces it.
-    attrs = if movie.status == :downloaded, do: Map.put(attrs, :content_path, nil), else: attrs
+    attrs =
+      if movie.status == :downloaded,
+        do: Map.merge(attrs, %{content_path: nil, available_at: DateTime.utc_now(:second)}),
+        else: attrs
 
     transact(fn ->
       with {:ok, available} <- write(movie, attrs, [:download_id]) do
@@ -933,7 +936,7 @@ defmodule Cinder.Catalog.MovieLifecycle do
   defp adopt_resolved(attrs, file_path, assignment) do
     case Repo.get_by(Movie, tmdb_id: Map.get(attrs, :tmdb_id)) do
       nil ->
-        %Movie{status: :available, file_path: file_path}
+        %Movie{status: :available, file_path: file_path, available_at: DateTime.utc_now(:second)}
         |> Movie.changeset(Map.merge(attrs, assignment_fields(assignment)))
         |> Repo.insert()
         |> tag(:created)
@@ -964,7 +967,11 @@ defmodule Cinder.Catalog.MovieLifecycle do
       true ->
         with :ok <- ensure_assignment_safe(movie, assignment),
              {:ok, assigned} <- assign(movie, assignment) do
-          write(assigned, %{status: :available, file_path: file_path})
+          write(assigned, %{
+            status: :available,
+            file_path: file_path,
+            available_at: DateTime.utc_now(:second)
+          })
         end
     end
   end

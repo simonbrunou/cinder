@@ -174,6 +174,7 @@ window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 // compare data-kindle against undefined, never match, and flare on a status that never changed.
 window.addEventListener("phx:page-loading-start", ({detail}) => {
   if (detail?.kind === "initial" || detail?.kind === "redirect") kindleSeen.clear()
+  if (detail?.kind === "redirect") document.getElementById("account-menu")?.removeAttribute("open")
 })
 window.addEventListener("phx:page-loading-stop", fadeUncachedPosters)
 window.addEventListener("phx:focus-invalid", ({detail: {id}}) => {
@@ -240,3 +241,18 @@ if (process.env.NODE_ENV === "development") {
     window.liveReloader = reloader
   })
 }
+
+window.addEventListener("cinder:shelf", ({target}) => {
+  const track = document.getElementById(target.getAttribute("aria-controls"))
+  const forward = target.dataset.direction === "next"
+  const end = track.scrollWidth - track.clientWidth
+  const delta = Math.max(1, track.clientWidth - track.firstElementChild.offsetWidth)
+  const left = forward
+    ? (track.scrollLeft >= end - 1 ? 0 : track.scrollLeft + delta)
+    : (track.scrollLeft <= 1 ? end : track.scrollLeft - delta)
+  track.scrollTo({left, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"})
+})
+
+document.addEventListener("submit", ({target}) => {
+  target.closest(".request-panel")?.hidePopover()
+})

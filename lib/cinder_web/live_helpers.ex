@@ -200,10 +200,7 @@ defmodule CinderWeb.LiveHelpers do
   def pipeline_hint(movie, _role), do: pipeline_hint(movie)
 
   @doc """
-  Plain-English hold reason: which safety check failed, plus the offending file names or
-  episode ids — reused straight off the persisted `mapping_issue` (no separate display
-  model). Grab-specific, so only `/activity` (the only surface rendering individual TV
-  grabs) calls this today.
+  Formats a TV download's stored `mapping_issue` for Activity and the admin inbox.
   """
   def mapping_reason(%{"reason" => "unresolved_file", "relative_paths" => paths}),
     do: gettext("Couldn't match to an episode: %{paths}", paths: path_list(paths))

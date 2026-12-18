@@ -226,7 +226,7 @@ defmodule CinderWeb.SettingsLive do
       </.header>
 
       <.link navigate={~p"/dashboard"} class="link link-hover mb-6 inline-flex items-center gap-1">
-        <.icon name="hero-arrow-left" class="size-3.5" />{gettext("Dashboard")}
+        <.icon name="hero-arrow-left" class="size-3.5" />{gettext("Inbox")}
       </.link>
 
       <.link

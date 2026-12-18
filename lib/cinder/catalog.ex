@@ -78,6 +78,7 @@ defmodule Cinder.Catalog do
   defdelegate movie_status_map(), to: MovieCatalog
   defdelegate movie_status_counts(), to: MovieCatalog
   defdelegate recent_movies(limit), to: MovieCatalog
+  defdelegate recent_available_movies(limit), to: MovieCatalog
   defdelegate get_movie_by_id(id), to: MovieCatalog
   defdelegate get_movie_by_tmdb_id(tmdb_id), to: MovieCatalog
   defdelegate list_by_status(status), to: MovieCatalog

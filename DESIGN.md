@@ -25,7 +25,7 @@ value** in both themes (one accent, not two).
 | Role | oklch | Use |
 |---|---|---|
 | base-100 | `oklch(15.5% 0.008 265)` | page background (charcoal) |
-| base-200 | `oklch(19.5% 0.009 265)` | cards, sidebar surface |
+| base-200 | `oklch(19.5% 0.009 265)` | cards, admin header |
 | base-300 | `oklch(23% 0.01 262)` | poster placeholder, borders, toggle track |
 | base-content | `oklch(93% 0.003 265)` | primary text (muted via `/70`, `/60`, `/40`) |
 | primary | `oklch(72% 0.16 47)` | ember — brand mark, primary buttons, active nav |
@@ -67,11 +67,9 @@ separate grey tokens.
 - **Display:** `Inter Tight` (variable woff2, same range/swap) for `h1, h2, h3, .font-display`,
   with `letter-spacing: -0.01em` (tighter headings). Fallback `Inter, system-ui, sans-serif`.
 - Both faces are self-hosted from `/fonts/*-variable.woff2`.
-- **Scale in use** (Tailwind utilities, not a formal ramp): page/section title `text-lg
-  font-semibold leading-8` (`header`); brand wordmark `text-lg`–`text-2xl font-bold tracking-wide`
-  via `.font-display`; card titles `text-sm font-semibold leading-tight`; body default; subtitles
-  / secondary `text-sm` at reduced opacity; badges and chips `text-xs`-ish via `badge-sm`; menu
-  section headers `menu-title`.
+- The shared page header uses `text-2xl font-semibold leading-tight`. The two home pages
+  use `.home-heading`, which scales between 2rem and 3.5rem. Card titles use `text-sm` or
+  the shelf size of 0.96rem. Secondary text uses reduced opacity.
 - **Wordmark:** uppercase `CINDER` in `.font-display`, bold with generous tracking. The word stays
   in `base-content`; the adjacent Ember Loop mark carries the accent.
 
@@ -158,13 +156,13 @@ truth for its pattern — assemble screens from these, don't reinvent.
 - **`empty_state`** — centered zero state: large icon (`size-10`, `text-base-content/40`), title,
   optional dimmed message, optional `:cta` slot. `variant="search-error"` swaps to
   `hero-exclamation-triangle` in `text-error` for a failed search vs. ordinary no-results.
-- **`header`** — page header: `h1` (`text-lg font-semibold leading-8`), optional subtitle
+- **`header`** — page header with an `h1`, optional subtitle
   (`text-sm text-base-content/70`), optional right-aligned `:actions` slot.
 - **`spinner`** — inline `hero-arrow-path` with `motion-safe:animate-spin` + optional label, in
   `text-base-content/60`. Respects reduced motion (stops spinning).
 - **`flash`** — toast (`toast toast-top toast-end`), `alert-info` / `alert-error`, leading icon,
   optional title, message, and an `aria-label`ed close. `flash_group` adds live client/server
-  reconnection toasts.
+  reconnection toasts. In the signed-in layout the toasts appear at the bottom left.
 - **`icon`** — heroicons via `hero-*` classes (outline default; `-solid` / `-mini` suffixes),
   default `size-4`.
 - **`language_select`** — shared preferred-language select (Original / French / Any), `aria-label`ed.
@@ -222,9 +220,8 @@ invented.
   30%-opacity ember wash under `base-content` measures 9.68:1 / 8.85:1 (dark, over base-100 /
   base-200) and 11.63:1 / 11.09:1 (light) — comfortably clear in both themes, on both surfaces.
 - **`caret-color`** on `input`/`textarea` — the ember accent, not the browser default.
-- **Scrollbars are intentionally left alone.** daisyUI's own base layer already sets
-  `:root { scrollbar-color: color-mix(currentColor 35%, transparent) transparent }`, which tracks
-  both themes automatically. A second rule here would be redundant at best.
+- daisyUI sets the scrollbar color for both themes. The navigation uses a thin scrollbar.
+  Discover hides the scrollbar on horizontal shelves.
 - **`:focus-visible`**, restated in ember wherever daisyUI's own default is a muted
   `base-content`-derived ring: `input`/`select`/`textarea`/`checkbox` (their `-error` states keep
   their own red — the override explicitly excludes them, rather than relying on cascade order to
@@ -236,13 +233,9 @@ invented.
   `base-200`/`base-300`, without touching the pinned `primary`/`accent` buttons and badges
   depend on). The handful of hand-set icon-only controls — the theme-toggle buttons
   (`bg-base-300`) and the settings disclosure `<summary>` headers (`bg-base-200`) — use the
-  same `focus-visible:outline-(--color-focus-ring)` token for the same reason. This
-  deliberately includes the
-  sidebar `.menu`: daisyUI's own menu-item focus state is a 10%-opacity background tint with no
-  outline at all, measured too faint to trust as the primary-navigation focus indicator, so the
-  sidebar gets the same ember ring as everything else (verified it adds to the tint rather than
-  fighting it, and doesn't double up with `.link`'s own `currentColor` ring — same `outline`
-  property, one value wins). The poster card is a special case: `library_live` wraps every
+  same `focus-visible:outline-(--color-focus-ring)` token for the same reason. The account menu
+  and header links also use the ember focus ring.
+  The poster card is a special case: `library_live` wraps every
   `media_card` in a plain `<a>` that receives focus, while the `.card` div inside it never does
   (no faked `tabindex`), so daisyUI's own `.card:focus-visible { outline-color: currentColor }`
   is unreachable dead CSS. `a:has(> .card):focus-visible { outline: none }` plus
@@ -253,22 +246,20 @@ invented.
 
 ## Layout
 
-- **App shell (signed in):** daisyUI `drawer lg:drawer-open`. On `lg+` a persistent left sidebar
-  (`aside`, `w-64`, `bg-base-200`, `border-r border-base-300/60`); below `lg` it collapses behind
-  a top `navbar` (`bg-base-100`, hamburger + wordmark) with an overlay drawer.
-- **Sidebar:** Ember Loop mark + wordmark; a `menu` grouped by `menu-title` sections — **Everyone** (Discover,
-  My requests) and, role-gated, **Admin** (Dashboard, Requests, Library, Activity, Calendar,
-  Settings, Users). Active item = `menu-active font-medium text-primary` + `aria-current="page"`.
-  Footer pins the theme toggle + locale switcher (a `join` of `btn-xs` locale links), the current
-  user's email (truncated), Account, and Log out.
-- **Content column:** `main#main`, `mx-auto w-full max-w-6xl 2xl:max-w-[110rem]`,
-  `px-4 py-8 sm:px-6 lg:px-8`. A
-  `header#main` skip-to-content link precedes everything.
-- **Signed-out shell:** no drawer — a centered `max-w-md` column, vertically centered, with the
-  wordmark on top and the locale switcher below (auth/setup pages).
-- **Grids:** poster surfaces (Discover, Library) lay `media_card`s in a responsive grid; each card
-  is a fixed `aspect-[2/3]` poster + compact body. Content density is calm: generous padding,
-  hairline dividers, one accent.
+- The signed-in header contains the Cinder mark, search, navigation and an account menu.
+  Members see Discover and My requests. Admins also see Inbox, Library, Activity and Requests.
+  Activity shows operator holds. Requests shows pending approvals. The current primary link
+  has an ember underline and `aria-current="page"`.
+- The account menu holds theme, language, account settings and logout. Admins can also open
+  Issues, Calendar, Settings, Users and Metrics there.
+- A skip link targets `main#main`. The header and main content share a maximum width of
+  116rem. On phones, search and navigation sit below the wordmark.
+- Discover uses a featured title when the trending feed has backdrop artwork. Each shelf
+  scrolls horizontally. Search results and the library keep the poster grid.
+- The admin inbox places attention items and approvals before activity. Available movies,
+  service health and disk space sit alongside them on wide screens. Maintenance follows.
+- Signed-out pages use a centered `max-w-md` column with the wordmark above the form
+  and language controls below.
 
 ### Responsive rules (every new screen, ~360px first)
 

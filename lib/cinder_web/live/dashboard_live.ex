@@ -1,7 +1,7 @@
 defmodule CinderWeb.DashboardLive do
   @moduledoc """
-  Admin landing at `/dashboard`: pipeline stats at a glance, an inline pending-approval
-  queue (approve / deny), service health, disk space, and a compact recent-activity slice.
+  The admin inbox at `/dashboard` lists items needing attention, pending approvals,
+  recent activity, available movies, service health, disk space and maintenance.
   Read-mostly; approve/deny route through `Cinder.Requests` exactly as `/requests` does — no
   new gate. Live via the `movies` + `series` + `requests` topics; health and disk each run in
   their own `start_async` task so a slow service (or a hung `df`) can't block render.
@@ -11,6 +11,7 @@ defmodule CinderWeb.DashboardLive do
   """
   use CinderWeb, :live_view
 
+  import CinderWeb.BookComponents, only: [book_state_badge: 1]
   import CinderWeb.LiveHelpers
 
   import CinderWeb.RequestHelpers,
@@ -34,9 +35,8 @@ defmodule CinderWeb.DashboardLive do
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
-      Catalog.subscribe()
-      Catalog.subscribe_series()
-      Requests.subscribe()
+      # The pending-request and operator-hold hooks already subscribe to the catalog,
+      # request and book target topics.
       Accounts.subscribe()
     end
 
@@ -56,9 +56,6 @@ defmodule CinderWeb.DashboardLive do
      |> check_disk()}
   end
 
-  # Re-load on any pipeline/request change so stats, the queue, and recent activity stay live.
-  # Every message this view receives rides the movies/series/requests topics it subscribes to,
-  # so a single reload catch-all covers them all (mirrors MyRequestsLive).
   @impl true
   def handle_info(_msg, socket), do: {:noreply, load(socket)}
 
@@ -181,17 +178,16 @@ defmodule CinderWeb.DashboardLive do
 
   defp find_pending(socket, id), do: find_by_id(socket.assigns.pending, id)
 
-  # Runs on every pipeline/request broadcast, so it leans on count/limit queries (a grouped
-  # status count + a LIMIT-8 recent slice + a few COUNT(*)s) rather than loading whole tables
-  # just to take their length — stays cheap as the catalog grows.
   defp load(socket) do
     counts = Catalog.movie_status_counts()
-    %{movie: movies} = Attention.counts()
+    %{movie: movies} = phases = socket.assigns.attention_counts
 
     assign(socket,
       pending: Requests.list_pending(),
       profiles: Catalog.list_profiles(),
       recent: Catalog.recent_movies(8),
+      available: Catalog.recent_available_movies(4),
+      attention_items: Attention.recent_items(phases, 5),
       stats: %{
         movies_total: counts |> Map.values() |> Enum.sum(),
         movies_available: Map.get(counts, :available, 0),
@@ -437,6 +433,26 @@ defmodule CinderWeb.DashboardLive do
 
   defp humanize_disk_bytes(bytes) when is_integer(bytes), do: "#{bytes} B"
 
+  defp item_title(:book, target, _locale), do: target.work.title
+  defp item_title(:grab, %{episodes: [ep | _]}, locale), do: media_title(ep.season.series, locale)
+  defp item_title(:grab, grab, _locale), do: grab.release_title || gettext("Unknown series")
+  defp item_title(_kind, item, locale), do: media_title(item, locale)
+
+  defp item_reason(:anime_hold, item), do: anime_hold_reason(item.anime_hold_reason)
+  defp item_reason(:held, item), do: book_hold_reason(item.hold_reason)
+  defp item_reason(:needs_mapping, item), do: mapping_reason(item.mapping_issue)
+
+  defp item_reason(:residual_files, item),
+    do: grab_file_hold_reason(length(Catalog.unresolved_grab_files(item)))
+
+  defp item_reason(_, %{failure_reason: reason} = item), do: reason || pipeline_hint(item)
+  defp item_reason(_, _), do: nil
+
+  defp activity_path(:book, id), do: ~p"/activity#held-book-#{id}"
+  defp activity_path(:series, id), do: ~p"/activity#held-series-#{id}"
+  defp activity_path(:grab, id), do: ~p"/activity#grab-#{id}"
+  defp activity_path(:movie, id), do: ~p"/activity#movie-#{id}"
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -447,192 +463,266 @@ defmodule CinderWeb.DashboardLive do
       pending_count={@pending_count}
       holds_count={@holds_count}
     >
-      <.header>
-        {gettext("Dashboard")}
-        <:subtitle>{gettext("Pipeline at a glance.")}</:subtitle>
+      <.header home class="mb-5">
+        {gettext("Household inbox")}
+        <:actions>
+          <.button navigate={~p"/"} class="px-5">
+            <.icon name="hero-plus" class="size-5" />{gettext("New request")}
+          </.button>
+        </:actions>
       </.header>
 
-      <div class="flex flex-col gap-3 rounded-box border border-base-300 bg-base-200/50 p-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-8">
-        <.stat_card
-          label={gettext("Movies available")}
-          value={@stats.movies_available}
-          suffix={gettext("of %{count} total", count: @stats.movies_total)}
-          icon="hero-film"
-        />
-        <.stat_card
-          label={gettext("In pipeline")}
-          value={@stats.in_pipeline}
-          suffix={
-            @stats.needs_attention > 0 &&
-              ngettext(
-                "%{count} movie needs attention",
-                "%{count} movies need attention",
-                @stats.needs_attention
-              )
-          }
-          icon="hero-arrow-path"
-        />
-        <.stat_card
-          label={gettext("TV wanted")}
-          value={@stats.tv_wanted}
-          suffix={gettext("%{count} series", count: @stats.series_total)}
-          icon="hero-tv"
-        />
-        <.stat_card
-          label={gettext("Pending requests")}
-          value={length(@pending)}
-          suffix={
-            @stats.downloading > 0 && gettext("%{count} downloading", count: @stats.downloading)
-          }
-          icon="hero-inbox-arrow-down"
-        />
-        <.link navigate={~p"/users"} class="contents">
-          <.stat_card
-            label={gettext("Pending accounts")}
-            value={@stats.pending_accounts}
-            icon="hero-user-plus"
-          />
-        </.link>
-      </div>
-
-      <section class="mt-8">
-        <div class="mb-3">
-          <h2 class="text-lg font-semibold">{gettext("Run maintenance")}</h2>
-          <p class="text-sm text-base-content/70">
-            {gettext("Run a background pass now without changing its schedule.")}
-          </p>
-        </div>
-        <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <li
-            :for={action <- @maintenance_actions}
-            class="flex items-center justify-between gap-4 rounded-box border border-base-300 bg-base-200/50 p-4"
-          >
-            <div class="min-w-0">
-              <p class="font-medium">{action.label}</p>
-              <p class="text-sm text-base-content/70">{action.description}</p>
-              <p
-                :if={Map.get(@maintenance_results, action.key)}
-                id={"maintenance-result-#{action.id}"}
-                role="status"
-                aria-live="polite"
-                class={[
-                  "mt-1 text-xs font-medium",
-                  Map.get(@maintenance_results, action.key) == :ok && "text-success",
-                  Map.get(@maintenance_results, action.key) == :error && "text-error"
-                ]}
+      <div class="inbox-columns">
+        <div class="min-w-0 space-y-9">
+          <section :if={@attention_items != [] or @stats.pending_accounts > 0} id="inbox-attention">
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-xl font-semibold">{gettext("Needs attention")}</h2>
+              <.link
+                :if={@attention_items != []}
+                navigate={~p"/activity"}
+                class="link link-hover text-sm"
               >
-                {if Map.get(@maintenance_results, action.key) == :ok,
-                  do: gettext("Completed"),
-                  else: gettext("Failed")}
-              </p>
+                {gettext("View all")} <.icon name="hero-arrow-right" class="size-3.5" />
+              </.link>
             </div>
-            <.button
-              id={"maintenance-#{action.id}"}
-              variant="neutral"
-              size="sm"
-              phx-click="run_maintenance"
-              phx-value-action={action.id}
-              disabled={action.key in @running_maintenance}
-              aria-label={
-                if action.key in @running_maintenance,
-                  do: gettext("Running: %{action}", action: action.label),
-                  else: gettext("Run now: %{action}", action: action.label)
-              }
-            >
-              {if action.key in @running_maintenance, do: gettext("Running…"), else: gettext("Run")}
-            </.button>
-          </li>
-        </ul>
-      </section>
-
-      <div class="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section>
-          <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-lg font-semibold">{gettext("Pending approvals")}</h2>
-            <.link
-              navigate={~p"/requests"}
-              class="link link-hover inline-flex items-center gap-1 text-sm"
-            >
-              {gettext("All requests")}<.icon name="hero-arrow-right" class="size-3.5" />
-            </.link>
-          </div>
-          <.empty_state
-            :if={@pending == []}
-            icon="hero-check-circle"
-            title={gettext("Nothing to approve")}
-            message={gettext("New requests appear here.")}
-          />
-          <ul :if={@pending != []} class="space-y-3">
-            <li :for={r <- @pending} id={"pending-#{r.id}"} class="rounded-box bg-base-200/50 p-4">
-              <div class="flex flex-row items-center gap-4">
-                <.thumb_poster poster_path={r.poster_path} title={request_title(r, @locale)} />
-                <div class="min-w-0 flex-1">
-                  <p class="truncate font-medium">
-                    {request_title(r, @locale)}
-                    <span :if={r.year} class="text-base-content/70">({r.year})</span>
+            <div class="divide-y divide-base-300 rounded-box bg-base-200 px-4">
+              <.link
+                :for={{kind, item, attention} <- @attention_items}
+                id={"attention-#{kind}-#{item.id}"}
+                navigate={activity_path(kind, item.id)}
+                class="group flex flex-wrap items-center gap-3 py-4"
+              >
+                <div class="min-w-36 flex-1">
+                  <p class="break-words font-medium group-hover:underline">
+                    {item_title(kind, item, @locale)}
                   </p>
-                  <p class="truncate text-sm text-base-content/70">{r.user.email}</p>
                   <p
-                    :if={audio_pick_label(r.preferred_language)}
-                    class="truncate text-sm text-base-content/70"
+                    :if={reason = item_reason(attention.reason, item)}
+                    class="mt-1 line-clamp-2 text-sm text-base-content/70"
                   >
-                    {gettext("Audio: %{pick}", pick: audio_pick_label(r.preferred_language))}
+                    {reason}
                   </p>
                 </div>
-                <.status_badge id={"dash-request-status-#{r.id}"} kind={:request} status={r.status} />
-              </div>
-              <div class="mt-3 flex flex-wrap items-center gap-2">
-                <form
-                  :if={Requests.approvable_target?(r)}
-                  id={"dashboard-approval-form-#{r.id}"}
-                  phx-submit="approve"
-                  class="flex flex-wrap items-center gap-2"
-                >
-                  <input type="hidden" name="_id" value={r.id} />
-                  <label for={"dashboard-approval-profile-#{r.id}"} class="sr-only">
-                    {gettext("Confirmed media profile for %{title}", title: request_title(r, @locale))}
-                  </label>
-                  <.media_profile_select
-                    id={"dashboard-approval-profile-#{r.id}"}
-                    name="profile_id"
-                    value={default_profile_id(@profiles, r)}
-                    profiles={profiles_for(@profiles, r)}
-                    include_auto={false}
-                    class="select select-sm w-full sm:w-auto"
-                  />
-                  <.button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    phx-disable-with={gettext("Approving…")}
-                  >
-                    {gettext("Approve")}
-                  </.button>
-                </form>
-                <.button
-                  :if={@denying != to_string(r.id)}
-                  variant="ghost"
-                  size="sm"
-                  phx-click="start_deny"
-                  phx-value-id={r.id}
-                >
-                  {gettext("Deny")}
-                </.button>
-                <.deny_form
-                  :if={@denying == to_string(r.id)}
-                  event="deny"
-                  id={r.id}
-                  reason_label={gettext("Denial reason")}
-                  submit_label={gettext("Confirm deny")}
-                  on_cancel="dismiss_deny"
-                  class="flex-1"
+                <.book_state_badge
+                  :if={kind == :book}
+                  kind={item.media_kind}
+                  state={book_badge_state(nil, item.status)}
                 />
-              </div>
-            </li>
-          </ul>
-        </section>
+                <.status_badge :if={kind != :book} kind={kind} status={attention.badge} />
+                <.icon name="hero-chevron-right" class="size-4" />
+              </.link>
+              <.link
+                :if={@stats.pending_accounts > 0}
+                navigate={~p"/users"}
+                class="flex items-center gap-3 py-4 font-medium hover:underline"
+              >
+                <.icon name="hero-exclamation-circle" class="size-5 text-warning" />
+                {gettext("Pending accounts")}
+                <span class="ml-auto tabular-nums">{@stats.pending_accounts}</span>
+                <.icon name="hero-chevron-right" class="size-4" />
+              </.link>
+            </div>
+          </section>
+          <section id="inbox-approvals">
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-xl font-semibold">
+                {gettext("Pending approvals")}
+                <span class="badge badge-sm ml-2 align-middle">{length(@pending)}</span>
+              </h2>
+              <.link
+                navigate={~p"/requests"}
+                class="link link-hover inline-flex items-center gap-1 text-sm"
+              >
+                {gettext("All requests")}<.icon name="hero-arrow-right" class="size-3.5" />
+              </.link>
+            </div>
+            <.empty_state
+              :if={@pending == []}
+              icon="hero-check-circle"
+              title={gettext("Nothing to approve")}
+              message={gettext("New requests appear here.")}
+            />
+            <ul :if={@pending != []} class="divide-y divide-base-300 rounded-box bg-base-200">
+              <li :for={r <- @pending} id={"pending-#{r.id}"} class="p-4">
+                <div class="flex flex-wrap items-center gap-3">
+                  <.thumb_poster poster_path={r.poster_path} title={request_title(r, @locale)} />
+                  <div class="min-w-32 flex-1">
+                    <p class="truncate font-medium">
+                      {request_title(r, @locale)}
+                      <span :if={r.year} class="text-base-content/70">({r.year})</span>
+                    </p>
+                    <p class="truncate text-sm text-base-content/70">{r.user.email}</p>
+                    <p
+                      :if={audio_pick_label(r.preferred_language)}
+                      class="truncate text-sm text-base-content/70"
+                    >
+                      {gettext("Audio: %{pick}", pick: audio_pick_label(r.preferred_language))}
+                    </p>
+                  </div>
+                  <.status_badge id={"dash-request-status-#{r.id}"} kind={:request} status={r.status} />
+                </div>
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                  <form
+                    :if={Requests.approvable_target?(r)}
+                    id={"dashboard-approval-form-#{r.id}"}
+                    phx-submit="approve"
+                    class="flex min-w-0 flex-wrap items-center gap-2"
+                  >
+                    <input type="hidden" name="_id" value={r.id} />
+                    <label for={"dashboard-approval-profile-#{r.id}"} class="sr-only">
+                      {gettext("Confirmed media profile for %{title}",
+                        title: request_title(r, @locale)
+                      )}
+                    </label>
+                    <.media_profile_select
+                      id={"dashboard-approval-profile-#{r.id}"}
+                      name="profile_id"
+                      value={default_profile_id(@profiles, r)}
+                      profiles={profiles_for(@profiles, r)}
+                      include_auto={false}
+                      class="select select-sm w-full sm:w-auto"
+                    />
+                    <.button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      phx-disable-with={gettext("Approving…")}
+                    >
+                      {gettext("Approve")}
+                    </.button>
+                  </form>
+                  <.button
+                    :if={@denying != to_string(r.id)}
+                    variant="ghost"
+                    size="sm"
+                    phx-click="start_deny"
+                    phx-value-id={r.id}
+                  >
+                    {gettext("Deny")}
+                  </.button>
+                  <.deny_form
+                    :if={@denying == to_string(r.id)}
+                    event="deny"
+                    id={r.id}
+                    reason_label={gettext("Denial reason")}
+                    submit_label={gettext("Confirm deny")}
+                    on_cancel="dismiss_deny"
+                    class="flex-1"
+                  />
+                </div>
+              </li>
+            </ul>
+          </section>
 
-        <div class="space-y-6">
+          <section>
+            <div class="mb-3 flex items-center justify-between">
+              <h2 class="text-lg font-semibold">{gettext("Recent activity")}</h2>
+              <.link
+                navigate={~p"/activity"}
+                class="link link-hover inline-flex items-center gap-1 text-sm"
+              >
+                {gettext("View all")}<.icon name="hero-arrow-right" class="size-3.5" />
+              </.link>
+            </div>
+            <.empty_state
+              :if={@recent == []}
+              icon="hero-film"
+              title={gettext("No activity yet")}
+              message={gettext("Request a movie to get started.")}
+            />
+            <ul :if={@recent != []} class="divide-y divide-base-300 rounded-box bg-base-200 px-4">
+              <li
+                :for={m <- @recent}
+                id={"recent-#{m.id}"}
+                class="flex flex-wrap items-center gap-3 py-3"
+              >
+                <.link
+                  navigate={~p"/movies/#{m.id}"}
+                  class="min-w-0 flex-1 flex flex-wrap items-center gap-3"
+                >
+                  <.thumb_poster poster_path={m.poster_path} title={media_title(m, @locale)} />
+                  <span class="min-w-28 flex-1 truncate font-medium">
+                    {media_title(m, @locale)}
+                    <span :if={m.year} class="text-sm text-base-content/70">({m.year})</span>
+                  </span>
+                  <.status_badge
+                    id={"dash-movie-status-#{m.id}"}
+                    kind={:movie}
+                    status={Attention.classify(m).badge}
+                    progress={m.download_progress}
+                    speed={m.download_speed}
+                    eta={m.download_eta}
+                    paused_at={m.download_paused_at}
+                  />
+                </.link>
+                <time
+                  datetime={DateTime.to_iso8601(m.updated_at)}
+                  class="ml-auto whitespace-nowrap text-xs tabular-nums text-base-content/70"
+                >
+                  {format_date(m.updated_at)}
+                </time>
+              </li>
+            </ul>
+          </section>
+          <section>
+            <h2 class="mb-3 text-lg font-semibold">{gettext("Pipeline at a glance.")}</h2>
+            <div class="flex flex-col gap-3 rounded-box border border-base-300 bg-base-200/50 p-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-8">
+              <.stat_card
+                label={gettext("Movies available")}
+                value={@stats.movies_available}
+                suffix={gettext("of %{count} total", count: @stats.movies_total)}
+                icon="hero-film"
+              />
+              <.stat_card
+                label={gettext("In pipeline")}
+                value={@stats.in_pipeline}
+                suffix={
+                  @stats.needs_attention > 0 &&
+                    ngettext(
+                      "%{count} movie needs attention",
+                      "%{count} movies need attention",
+                      @stats.needs_attention
+                    )
+                }
+                icon="hero-arrow-path"
+              />
+              <.stat_card
+                label={gettext("TV wanted")}
+                value={@stats.tv_wanted}
+                suffix={gettext("%{count} series", count: @stats.series_total)}
+                icon="hero-tv"
+              />
+              <.stat_card
+                label={gettext("Pending requests")}
+                value={length(@pending)}
+                suffix={
+                  @stats.downloading > 0 && gettext("%{count} downloading", count: @stats.downloading)
+                }
+                icon="hero-inbox-arrow-down"
+              />
+              <.link navigate={~p"/users"} class="contents">
+                <.stat_card
+                  label={gettext("Pending accounts")}
+                  value={@stats.pending_accounts}
+                  icon="hero-user-plus"
+                />
+              </.link>
+            </div>
+          </section>
+        </div>
+        <div class="min-w-0 space-y-8">
+          <section :if={@available != []} id="available-movies">
+            <h2 class="mb-4 text-xl font-semibold">{gettext("Available movies")}</h2>
+            <div class="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-2">
+              <.link :for={m <- @available} id={"available-#{m.id}"} navigate={~p"/movies/#{m.id}"}>
+                <.media_card
+                  title={media_title(m, @locale)}
+                  year={m.year}
+                  poster_path={m.poster_path}
+                />
+              </.link>
+            </div>
+          </section>
           <section>
             <div class="mb-3 flex items-center justify-between">
               <h2 class="text-lg font-semibold">{gettext("Service health")}</h2>
@@ -723,52 +813,57 @@ defmodule CinderWeb.DashboardLive do
               )}
             </p>
           </section>
-
-          <section>
-            <div class="mb-3 flex items-center justify-between">
-              <h2 class="text-lg font-semibold">{gettext("Recent activity")}</h2>
-              <.link
-                navigate={~p"/activity"}
-                class="link link-hover inline-flex items-center gap-1 text-sm"
-              >
-                {gettext("View all")}<.icon name="hero-arrow-right" class="size-3.5" />
-              </.link>
-            </div>
-            <.empty_state
-              :if={@recent == []}
-              icon="hero-film"
-              title={gettext("No activity yet")}
-              message={gettext("Request a movie to get started.")}
-            />
-            <ul :if={@recent != []} class="space-y-2">
-              <li :for={m <- @recent} class="flex items-center gap-3">
-                <.link
-                  navigate={~p"/movies/#{m.id}"}
-                  class="min-w-0 flex-1 flex items-center gap-3"
-                >
-                  <.status_badge
-                    id={"dash-movie-status-#{m.id}"}
-                    kind={:movie}
-                    status={Attention.classify(m).badge}
-                    progress={m.download_progress}
-                    speed={m.download_speed}
-                    eta={m.download_eta}
-                    paused_at={m.download_paused_at}
-                  />
-                  <span class="truncate">{media_title(m, @locale)}</span>
-                  <span :if={m.year} class="text-sm text-base-content/70">({m.year})</span>
-                </.link>
-                <time
-                  datetime={DateTime.to_iso8601(m.updated_at)}
-                  class="ml-auto whitespace-nowrap text-xs tabular-nums text-base-content/70"
-                >
-                  {format_date(m.updated_at)}
-                </time>
-              </li>
-            </ul>
-          </section>
         </div>
       </div>
+      <section class="mt-8">
+        <div class="mb-3">
+          <h2 class="text-lg font-semibold">{gettext("Run maintenance")}</h2>
+          <p class="text-sm text-base-content/70">
+            {gettext("Run a background pass now without changing its schedule.")}
+          </p>
+        </div>
+        <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <li
+            :for={action <- @maintenance_actions}
+            class="flex items-center justify-between gap-4 rounded-box border border-base-300 bg-base-200/50 p-4"
+          >
+            <div class="min-w-0">
+              <p class="font-medium">{action.label}</p>
+              <p class="text-sm text-base-content/70">{action.description}</p>
+              <p
+                :if={Map.get(@maintenance_results, action.key)}
+                id={"maintenance-result-#{action.id}"}
+                role="status"
+                aria-live="polite"
+                class={[
+                  "mt-1 text-xs font-medium",
+                  Map.get(@maintenance_results, action.key) == :ok && "text-success",
+                  Map.get(@maintenance_results, action.key) == :error && "text-error"
+                ]}
+              >
+                {if Map.get(@maintenance_results, action.key) == :ok,
+                  do: gettext("Completed"),
+                  else: gettext("Failed")}
+              </p>
+            </div>
+            <.button
+              id={"maintenance-#{action.id}"}
+              variant="neutral"
+              size="sm"
+              phx-click="run_maintenance"
+              phx-value-action={action.id}
+              disabled={action.key in @running_maintenance}
+              aria-label={
+                if action.key in @running_maintenance,
+                  do: gettext("Running: %{action}", action: action.label),
+                  else: gettext("Run now: %{action}", action: action.label)
+              }
+            >
+              {if action.key in @running_maintenance, do: gettext("Running…"), else: gettext("Run")}
+            </.button>
+          </li>
+        </ul>
+      </section>
     </Layouts.app>
     """
   end

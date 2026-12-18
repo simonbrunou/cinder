@@ -142,7 +142,7 @@ defmodule Cinder.Catalog.Attention do
   origin and anime hold reason; a grab's mapping status and whether it has an undecided file; a
   series' anime hold reason; a book target's status and whether a grab for it exists), then one
   representative per group is classified here, so the counts never re-encode the rule. Read by
-  the dashboard and, through `attention_count/0`, the Activity nav badge.
+  the dashboard and, through `attention_count/1`, the Activity nav badge.
   """
   @spec counts() :: %{
           movie: %{phase() => non_neg_integer()},
@@ -212,18 +212,65 @@ defmodule Cinder.Catalog.Attention do
     }
   end
 
+  @doc "The most recently updated attention items across the nonempty groups in counts/0."
+  def recent_items(counts, limit) do
+    counts
+    |> Enum.flat_map(fn
+      {_kind, %{attention: 0}} -> []
+      {kind, _} -> recent_group(kind, limit)
+    end)
+    |> Enum.sort_by(fn {_, item, _} -> item.updated_at end, {:desc, DateTime})
+    |> Enum.take(limit)
+  end
+
+  defp recent_group(kind, limit) do
+    kind
+    |> candidates()
+    |> order_by([item], desc: item.updated_at, desc: item.id)
+    |> limit(^limit)
+    |> Repo.all()
+    |> Enum.map(fn item -> {kind, item, classify_item(item)} end)
+    |> Enum.filter(fn {_, _, attention} -> attention.phase == :attention end)
+  end
+
+  defp candidates(:movie) do
+    from m in Movie,
+      where:
+        m.status in ^MovieLifecycle.parked_statuses() or
+          (m.status in [:requested, :searching] and not is_nil(m.anime_hold_reason))
+  end
+
+  defp candidates(:series), do: from(s in Series, where: not is_nil(s.anime_hold_reason))
+
+  defp candidates(:grab) do
+    from g in Grab,
+      as: :grab,
+      where:
+        g.mapping_status in [:needs_mapping, :verification_blocked] or
+          exists(
+            from f in GrabFile, where: f.grab_id == parent_as(:grab).id and is_nil(f.decision)
+          ),
+      preload: [:grab_files, episodes: [season: :series]]
+  end
+
+  defp candidates(:book), do: from(t in BookTarget, where: t.status == :held, preload: :work)
+
+  defp classify_item(%BookTarget{} = target), do: BookAttention.classify(target, false)
+  defp classify_item(item), do: classify(item)
+
   @doc """
   How many movies, grabs, series and book targets need attention: the Activity nav badge (`0`
   hides it).
   """
   @spec attention_count() :: non_neg_integer()
-  def attention_count do
+  @spec attention_count(map()) :: non_neg_integer()
+  def attention_count(counts \\ counts()) do
     %{
       movie: %{attention: movies},
       grab: %{attention: grabs},
       series: %{attention: series},
       book: %{attention: books}
-    } = counts()
+    } = counts
 
     movies + grabs + series + books
   end

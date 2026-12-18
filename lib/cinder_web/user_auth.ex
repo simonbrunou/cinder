@@ -28,16 +28,18 @@ defmodule CinderWeb.UserAuth do
   @doc """
   Logs the user in.
 
-  Redirects to the session's `:user_return_to` path
-  or falls back to the `signed_in_path/1`.
+  Returns to a specific destination, or opens the signed-in user's home for a root or absent return path.
   """
   def log_in_user(conn, user, params \\ %{}) do
     user_return_to = get_session(conn, :user_return_to)
 
     conn
     |> create_or_extend_session(user, params)
-    |> redirect(to: user_return_to || signed_in_path(conn))
+    |> redirect(to: login_destination(user_return_to, user))
   end
+
+  defp login_destination(path, user) when path in [nil, "/"], do: home(Scope.for_user(user))
+  defp login_destination(path, _user), do: path
 
   @doc """
   Logs the user out.
@@ -382,7 +384,7 @@ defmodule CinderWeb.UserAuth do
   end
 
   # Feeds the admin Activity nav badge (`Layouts.app`'s `holds_count` attr): the count of items
-  # that need attention (`Cinder.Catalog.Attention.attention_count/0`).
+  # that need attention (`Cinder.Catalog.Attention.attention_count/1`).
   # Assigns the count on every mount; for a connected admin it also subscribes to the `"movies"`,
   # `"series"` and `"book_targets"` topics those hold states broadcast on and re-reads the count
   # on each status event, so the badge updates live. A page that subscribes to one of these
@@ -406,7 +408,7 @@ defmodule CinderWeb.UserAuth do
         else
           socket
         end
-        |> Phoenix.Component.assign(:holds_count, Attention.attention_count())
+        |> assign_attention()
       else
         Phoenix.Component.assign(socket, :holds_count, nil)
       end
@@ -417,7 +419,7 @@ defmodule CinderWeb.UserAuth do
   @doc "Returns the localized section title for a routed LiveView path."
   def page_title("/"), do: gettext("Discover")
   def page_title("/my-requests"), do: gettext("My requests")
-  def page_title("/dashboard"), do: gettext("Dashboard")
+  def page_title("/dashboard"), do: gettext("Inbox")
   def page_title("/activity"), do: gettext("Activity")
   def page_title("/settings"), do: gettext("Settings")
   def page_title("/requests"), do: gettext("Requests")
@@ -448,11 +450,13 @@ defmodule CinderWeb.UserAuth do
     end)
   end
 
-  @doc "Returns the path to redirect to after log in (admins land on the dashboard)."
+  @doc "Returns the default home for the current scope."
   def signed_in_path(%{assigns: %{current_scope: scope}}),
-    do: if(admin?(scope), do: ~p"/dashboard", else: ~p"/")
+    do: home(scope)
 
   def signed_in_path(_), do: ~p"/"
+
+  defp home(scope), do: if(admin?(scope), do: ~p"/dashboard", else: ~p"/")
 
   @doc """
   Plug for routes that require the user to be authenticated.
@@ -520,10 +524,19 @@ defmodule CinderWeb.UserAuth do
               :series_deleted,
               :book_target_updated
             ] do
-    {:cont, Phoenix.Component.assign(socket, :holds_count, Attention.attention_count())}
+    {:cont, assign_attention(socket)}
   end
 
   defp operator_holds_badge_hook(_message, socket), do: {:cont, socket}
+
+  defp assign_attention(socket) do
+    counts = Attention.counts()
+
+    Phoenix.Component.assign(socket,
+      attention_counts: counts,
+      holds_count: Attention.attention_count(counts)
+    )
+  end
 
   defp active?(%Cinder.Accounts.Scope{user: %{active: true}}), do: true
   defp active?(_), do: false

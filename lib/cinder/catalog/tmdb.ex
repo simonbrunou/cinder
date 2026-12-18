@@ -89,7 +89,8 @@ defmodule Cinder.Catalog.TMDB do
   @doc """
   This week's trending movies + TV, pre-mixed by TMDB. Each result is a
   search-normalized map (movie or TV shape) plus a `:type` key (`:movie | :tv`);
-  person results are dropped.
+  person results are dropped. For a backdrop path starting with "/", the HTTP
+  adapter includes :backdrop_path, :overview and :vote_average. The latter two can be nil.
   """
   @callback trending(locale :: String.t()) :: {:ok, [map()]} | {:error, term()}
 

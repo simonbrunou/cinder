@@ -74,7 +74,6 @@ msgstr "Ajoutez une série depuis Découvrir."
 msgid "Adding…"
 msgstr "Ajout…"
 
-#: lib/cinder_web/components/layouts.ex
 #: lib/cinder_web/live/users_live.ex
 #, elixir-autogen
 msgid "Admin"
@@ -234,11 +233,6 @@ msgstr "Vérification…"
 msgid "Clear saved value"
 msgstr "Effacer la valeur enregistrée"
 
-#: lib/cinder_web/components/layouts.ex
-#, elixir-autogen
-msgid "Close menu"
-msgstr "Fermer le menu"
-
 #: lib/cinder_web/components/core_components.ex
 #: lib/cinder_web/live/book_detail_live.ex
 #: lib/cinder_web/live/users_live.ex
@@ -349,14 +343,6 @@ msgstr "Créer un compte"
 #, elixir-autogen
 msgid "Creating…"
 msgstr "Création…"
-
-#: lib/cinder_web/components/layouts.ex
-#: lib/cinder_web/live/dashboard_live.ex
-#: lib/cinder_web/live/settings_live.ex
-#: lib/cinder_web/user_auth.ex
-#, elixir-autogen
-msgid "Dashboard"
-msgstr "Tableau de bord"
 
 #: lib/cinder_web/components/indexers_component.ex
 #: lib/cinder_web/live/activity_live.ex
@@ -523,11 +509,6 @@ msgstr "E-mail mis à jour."
 #, elixir-autogen
 msgid "Episode file deleted."
 msgstr "Fichier de l'épisode supprimé."
-
-#: lib/cinder_web/components/layouts.ex
-#, elixir-autogen
-msgid "Everyone"
-msgstr "Tout le monde"
 
 #: lib/cinder_web/components/core_components.ex
 #, elixir-autogen
@@ -889,6 +870,7 @@ msgstr "Créer un compte"
 msgid "Remove download after a Usenet import"
 msgstr "Supprimer le téléchargement après un import Usenet"
 
+#: lib/cinder_web/components/discover_components.ex
 #: lib/cinder_web/live/book_discovery_live.ex
 #: lib/cinder_web/live/series_discovery_live.ex
 #, elixir-autogen
@@ -1169,11 +1151,6 @@ msgstr "Cet épisode n'a aucun fichier."
 msgid "That movie can't be cancelled."
 msgstr "Ce film ne peut pas être annulé."
 
-#: lib/cinder_web/components/layouts.ex
-#, elixir-autogen
-msgid "Toggle navigation menu"
-msgstr "Basculer le menu de navigation"
-
 #: lib/cinder_web/live/user_live/registration.ex
 #, elixir-autogen
 msgid "Too many attempts. Try again in a minute."
@@ -1298,6 +1275,7 @@ msgid "You must re-authenticate to access this page."
 msgstr "Vous devez vous ré-authentifier pour accéder à cette page."
 
 #: lib/cinder_web/components/core_components.ex
+#: lib/cinder_web/components/discover_components.ex
 #, elixir-autogen
 msgid "close"
 msgstr "fermer"
@@ -1764,6 +1742,7 @@ msgid "Timed out"
 msgstr "Délai dépassé"
 
 #: lib/cinder_web/live/activity_live.ex
+#: lib/cinder_web/live/dashboard_live.ex
 #, elixir-autogen
 msgid "Unknown series"
 msgstr "Série inconnue"
@@ -6554,15 +6533,11 @@ msgstr "Demander le livre audio"
 msgid "Request eBook"
 msgstr "Demander l’eBook"
 
+#: lib/cinder_web/components/layouts.ex
 #: lib/cinder_web/live/discover_live.ex
 #, elixir-autogen, elixir-format
 msgid "Search movies, TV, and books"
 msgstr "Rechercher films, séries et livres"
-
-#: lib/cinder_web/live/discover_live.ex
-#, elixir-autogen, elixir-format
-msgid "Search movies, TV, and books. Request what you want."
-msgstr "Recherchez films, séries et livres. Demandez ce que vous voulez."
 
 #: lib/cinder_web/live/discover_live.ex
 #, elixir-autogen, elixir-format
@@ -6619,6 +6594,7 @@ msgid "LibreTranslate timeout (milliseconds)"
 msgstr "Délai d’attente LibreTranslate (millisecondes)"
 
 #: lib/cinder_web/components/core_components.ex
+#: lib/cinder_web/live/dashboard_live.ex
 #, elixir-autogen, elixir-format
 msgid "Needs attention"
 msgstr "Intervention requise"
@@ -10425,3 +10401,45 @@ msgstr "Aucune version ne correspond encore à vos règles de taille, de qualit�
 #, elixir-autogen, elixir-format
 msgid "No release matched your size, quality or audio language rules yet. Open it to retry or adjust."
 msgstr "Aucune version ne correspond encore à vos règles de taille, de qualité ou de langue audio. Ouvrez sa page pour réessayer ou ajuster."
+
+#: lib/cinder_web/live/dashboard_live.ex
+#, elixir-autogen, elixir-format
+msgid "Available movies"
+msgstr "Films disponibles"
+
+#: lib/cinder_web/components/discover_components.ex
+#, elixir-autogen, elixir-format
+msgid "Featured movie"
+msgstr "Film à la une"
+
+#: lib/cinder_web/components/discover_components.ex
+#, elixir-autogen, elixir-format
+msgid "Featured series"
+msgstr "Série à la une"
+
+#: lib/cinder_web/live/dashboard_live.ex
+#, elixir-autogen, elixir-format
+msgid "Household inbox"
+msgstr "Boîte de réception du foyer"
+
+#: lib/cinder_web/components/layouts.ex
+#: lib/cinder_web/live/settings_live.ex
+#: lib/cinder_web/user_auth.ex
+#, elixir-autogen, elixir-format
+msgid "Inbox"
+msgstr "Réception"
+
+#: lib/cinder_web/live/discover_live.ex
+#, elixir-autogen, elixir-format
+msgid "More titles"
+msgstr "Titres suivants"
+
+#: lib/cinder_web/live/dashboard_live.ex
+#, elixir-autogen, elixir-format
+msgid "New request"
+msgstr "Nouvelle demande"
+
+#: lib/cinder_web/live/discover_live.ex
+#, elixir-autogen, elixir-format
+msgid "Previous titles"
+msgstr "Titres précédents"

@@ -53,6 +53,7 @@ defmodule Cinder.Catalog.Movie do
 
   @transition_fields [
     :status,
+    :available_at,
     :download_id,
     :download_protocol,
     :release_title,
@@ -83,6 +84,7 @@ defmodule Cinder.Catalog.Movie do
     field :year, :integer
     field :poster_path, :string
     field :status, Ecto.Enum, values: @statuses, default: :requested
+    field :available_at, :utc_datetime
     field :download_id, :string
     field :download_protocol, Ecto.Enum, values: [:torrent, :usenet]
     field :release_title, :string

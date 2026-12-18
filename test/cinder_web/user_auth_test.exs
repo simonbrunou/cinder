@@ -26,7 +26,7 @@ defmodule CinderWeb.UserAuthTest do
         "/" => "Discover",
         "/my-requests" => "My requests",
         "/series/tmdb/123" => "Discover",
-        "/dashboard" => "Dashboard",
+        "/dashboard" => "Inbox",
         "/activity" => "Activity",
         "/settings" => "Settings",
         "/requests" => "Requests",

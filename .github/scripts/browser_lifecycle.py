@@ -517,7 +517,7 @@ def login(page):
     login_form.get_by_label("Email", exact=True).fill(EMAIL)
     login_form.get_by_label("Password", exact=True).fill(PASSWORD)
     page.get_by_role("button", name="Log in only this time", exact=True).click()
-    expect(page).to_have_url(re.compile(r"/$"), timeout=15_000)
+    expect(page).to_have_url(re.compile(r"/dashboard$"), timeout=15_000)
     wait_for_liveview(page)
 
 
@@ -983,11 +983,11 @@ def case_11_passkey_add_then_sign_in(page):
         wait_for_liveview(passkey_page)
         passkey_page.locator("#passkey_login_button").click()
         try:
-            expect(passkey_page).to_have_url(re.compile(r"/$"), timeout=15_000)
+            expect(passkey_page).to_have_url(re.compile(r"/dashboard$"), timeout=15_000)
             expect(passkey_page.get_by_text("Welcome back!")).to_be_visible()
         except AssertionError as error:
             raise CaseFailure(
-                "case 11 (sign in with the passkey): expected '/' and 'Welcome back!', got "
+                "case 11 (sign in with the passkey): expected '/dashboard' and 'Welcome back!', got "
                 f"{passkey_page.url} with flash {flash_texts(passkey_page)!r}"
             ) from error
 
@@ -1541,7 +1541,7 @@ def case_16_setup_dialog_outside_the_setup_form(page):
         cleanup.add(delete_indexer, indexer)
         context = new_case_context(page, cleanup)
         setup = context.new_page()
-        # `login/1` waits for the redirect to `/`, which an open setup sends to `/setup`.
+        # `login/1` waits for the redirect to `/dashboard`, which an open setup sends to `/setup`.
         login(setup)
         # Added before the write: an rpc that times out may still have reopened setup.
         cleanup.add(set_setup_complete, True)

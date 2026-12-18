@@ -39,6 +39,16 @@ defmodule Cinder.Catalog.MovieCatalog do
     Repo.all(from m in Movie, order_by: [desc: m.updated_at], limit: ^limit)
   end
 
+  @doc "Newest available movies, using the catalog entry date when the import date is unknown."
+  def recent_available_movies(limit) do
+    Repo.all(
+      from m in Movie,
+        where: m.status == :available,
+        order_by: [desc: coalesce(m.available_at, m.inserted_at), desc: m.id],
+        limit: ^limit
+    )
+  end
+
   @doc "Fetches a movie by primary key, or `nil`."
   def get_movie_by_id(id), do: Repo.get(Movie, id)
 

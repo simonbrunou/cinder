@@ -22,6 +22,7 @@ defmodule CinderWeb.DiscoverLive do
   require Logger
 
   @picks Language.preferences()
+  @feature_indices ~w(0 1 2 3)
   @book_kinds LibraryKind.books()
 
   # `Phoenix.LiveView.cancel_async/3` unlinks and kills, but it neither demonitors nor drops the
@@ -59,6 +60,7 @@ defmodule CinderWeb.DiscoverLive do
         tmdb_config_path: nil,
         filter: :all,
         trending: [],
+        slide: 0,
         popular: [],
         top_rated: [],
         now_playing: [],
@@ -190,6 +192,10 @@ defmodule CinderWeb.DiscoverLive do
     else
       _ -> {:noreply, socket}
     end
+  end
+
+  def handle_event("feature", %{"index" => index}, socket) when index in @feature_indices do
+    {:noreply, assign(socket, slide: String.to_integer(index))}
   end
 
   # The event payload is client-controlled; ignore any malformed/forged frame.
@@ -426,11 +432,18 @@ defmodule CinderWeb.DiscoverLive do
         # empty state cannot disagree. They did: the notice was filter-gated while the empty
         # state was not, and a video-only filter over a books outage rendered neither.
         books_showing?: assigns.filter in [:all, :book],
-        popular: popular,
-        top_rated: top_rated,
-        now_playing: now_playing,
-        popular_tv: popular_tv,
-        top_rated_tv: top_rated_tv,
+        features:
+          assigns.trending
+          |> Enum.filter(&is_binary(&1[:backdrop_path]))
+          |> Enum.take(length(@feature_indices)),
+        shelves: [
+          {"trending", gettext("Trending this week"), assigns.trending},
+          {"popular", gettext("Popular movies"), popular},
+          {"top-rated", gettext("Top rated movies"), top_rated},
+          {"now-playing", gettext("Now playing"), now_playing},
+          {"popular-tv", gettext("Popular TV"), popular_tv},
+          {"top-rated-tv", gettext("Top rated TV"), top_rated_tv}
+        ],
         genres: genre_list(assigns.genre_media_type),
         genre_results: genre_results
       )
@@ -443,32 +456,36 @@ defmodule CinderWeb.DiscoverLive do
       pending_count={@pending_count}
       holds_count={@holds_count}
     >
-      <.header>
+      <:search>
+        <form id="search-form" phx-change="search" phx-submit="search" role="search">
+          <.icon name="hero-magnifying-glass" class="size-5 shrink-0" />
+          <input
+            type="search"
+            id="query"
+            name="query"
+            value={@query}
+            phx-debounce="300"
+            autocomplete="off"
+            placeholder={gettext("Search movies, TV, and books…")}
+            aria-label={gettext("Search movies, TV, and books")}
+          />
+          <kbd class="hidden sm:block phx-change-loading:sm:hidden" aria-hidden="true">/</kbd>
+          <.icon
+            name="hero-arrow-path"
+            class="hidden size-4 shrink-0 animate-spin phx-change-loading:block"
+          />
+        </form>
+      </:search>
+      <.header home class={[(@features != [] and @query == "") && "sr-only"]}>
         {gettext("Discover")}
-        <:subtitle>{gettext("Search movies, TV, and books. Request what you want.")}</:subtitle>
       </.header>
-
-      <form id="search-form" phx-change="search" phx-submit="search" class="relative mb-8">
-        <label for="query" class="sr-only">{gettext("Search movies, TV, and books")}</label>
-        <input
-          type="text"
-          id="query"
-          name="query"
-          value={@query}
-          phx-debounce="300"
-          autocomplete="off"
-          placeholder={gettext("Search movies, TV, and books…")}
-          class="input input-lg w-full min-h-11 pr-12"
-        />
-        <%!-- Spinner during the (synchronous) TMDB roundtrip — the form carries the phx
-              loading class, the existing app.css custom-variant toggles this descendant. --%>
-        <span
-          class="pointer-events-none absolute right-4 top-1/2 hidden -translate-y-1/2 text-base-content/60 phx-change-loading:block phx-submit-loading:block"
-          aria-hidden="true"
-        >
-          <.icon name="hero-arrow-path" class="size-5 animate-spin" />
-        </span>
-      </form>
+      <.cinema_feature
+        :if={@query == "" and @features != []}
+        features={@features}
+        slide={@slide}
+        request_status={@request_status}
+        movie_status={@movie_status}
+      />
 
       <div
         :if={@results != [] or @book_results != []}
@@ -537,94 +554,40 @@ defmodule CinderWeb.DiscoverLive do
         <p>{gettext("Movie and TV results are still available. Try the book search again later.")}</p>
       </section>
 
-      <section :if={@query == "" and @trending != []} class="mb-10">
-        <h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
-          <.icon name="hero-arrow-trending-up" class="size-5 text-primary" />
-          {gettext("Trending this week")}
-        </h2>
+      <section
+        :for={{id, title, results} <- @shelves}
+        :if={@query == "" and results != []}
+        id={"shelf-#{id}"}
+        class="cinema-shelf"
+        aria-labelledby={"#{id}-heading"}
+      >
+        <div class="mb-4 flex items-center justify-between gap-3">
+          <h2 id={"#{id}-heading"} class="text-xl font-semibold sm:text-2xl">{title}</h2>
+          <div class="flex shrink-0 gap-2">
+            <.button
+              :for={
+                {direction, icon, label} <- [
+                  {"prev", "hero-chevron-left", gettext("Previous titles")},
+                  {"next", "hero-chevron-right", gettext("More titles")}
+                ]
+              }
+              type="button"
+              class="btn-circle"
+              variant="neutral"
+              size="sm"
+              aria-controls={id}
+              aria-label={label}
+              data-direction={direction}
+              phx-click={JS.dispatch("cinder:shelf")}
+            >
+              <.icon name={icon} class="size-4" />
+            </.button>
+          </div>
+        </div>
         <.media_grid
-          id="trending"
-          results={@trending}
-          request_status={@request_status}
-          movie_status={@movie_status}
-          series_request_status={@series_request_status}
-          available_series={@available_series}
-          movie_profiles={@movie_profiles}
-        />
-      </section>
-
-      <section :if={@query == "" and @popular != []} class="mb-10">
-        <h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
-          <.icon name="hero-fire" class="size-5 text-primary" />
-          {gettext("Popular movies")}
-        </h2>
-        <.media_grid
-          id="popular"
-          results={@popular}
-          request_status={@request_status}
-          movie_status={@movie_status}
-          series_request_status={@series_request_status}
-          available_series={@available_series}
-          movie_profiles={@movie_profiles}
-        />
-      </section>
-
-      <section :if={@query == "" and @top_rated != []} class="mb-10">
-        <h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
-          <.icon name="hero-star" class="size-5 text-primary" />
-          {gettext("Top rated movies")}
-        </h2>
-        <.media_grid
-          id="top-rated"
-          results={@top_rated}
-          request_status={@request_status}
-          movie_status={@movie_status}
-          series_request_status={@series_request_status}
-          available_series={@available_series}
-          movie_profiles={@movie_profiles}
-        />
-      </section>
-
-      <section :if={@query == "" and @now_playing != []} class="mb-10">
-        <h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
-          <.icon name="hero-play-circle" class="size-5 text-primary" />
-          {gettext("Now playing")}
-        </h2>
-        <.media_grid
-          id="now-playing"
-          results={@now_playing}
-          request_status={@request_status}
-          movie_status={@movie_status}
-          series_request_status={@series_request_status}
-          available_series={@available_series}
-          movie_profiles={@movie_profiles}
-        />
-      </section>
-
-      <section :if={@query == "" and @popular_tv != []} class="mb-10">
-        <h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
-          <.icon name="hero-fire" class="size-5 text-primary" />
-          {gettext("Popular TV")}
-        </h2>
-        <.media_grid
-          id="popular-tv"
-          results={@popular_tv}
-          request_status={@request_status}
-          movie_status={@movie_status}
-          series_request_status={@series_request_status}
-          available_series={@available_series}
-          movie_profiles={@movie_profiles}
-        />
-      </section>
-
-      <section :if={@query == "" and @top_rated_tv != []} class="mb-10">
-        <h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
-          <.icon name="hero-star" class="size-5 text-primary" />
-          {gettext("Top rated TV")}
-        </h2>
-        <.media_grid
-          id="top-rated-tv"
-          results={@top_rated_tv}
+          id={id}
+          results={results}
+          shelf
           request_status={@request_status}
           movie_status={@movie_status}
           series_request_status={@series_request_status}

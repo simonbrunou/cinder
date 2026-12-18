@@ -67,15 +67,8 @@ with sync_playwright() as playwright:
     login_form.get_by_label("Password", exact=True).fill(PASSWORD)
     page.get_by_role("button", name="Log in only this time", exact=True).click()
 
-    expect(page).to_have_url(re.compile(r"/$"), timeout=15_000)
-    expect(page.get_by_role("heading", name="Discover", exact=True)).to_be_visible()
-    wait_for_liveview(page)
-
-    page.get_by_role("link", name="Dashboard", exact=True).click()
-    # Discover and the Dashboard sit in different live_sessions, so this click is a full page load,
-    # not a live navigation. A loaded runner took 4.2 s from click to connect (#1041), so it gets
-    # the login redirect's 15 s instead of the 5 s default.
     expect(page).to_have_url(re.compile(r"/dashboard$"), timeout=15_000)
+    expect(page.get_by_role("heading", name="Household inbox", exact=True)).to_be_visible()
     wait_for_liveview(page)
     # Dashboard health list is rendered only after Health.check_all/0 completes. Health probes
     # now run concurrently (Cinder.Health.check_all/0 via Task.async_stream), so the sweep's
@@ -89,6 +82,12 @@ with sync_playwright() as playwright:
         output = Path(SCREENSHOT_DIR)
         output.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=output / "dashboard.png", full_page=True)
+
+    page.get_by_role("link", name="Discover", exact=True).click()
+    # Inbox and Discover use different live sessions. Allow for a full page load (#1041).
+    expect(page).to_have_url(re.compile(r"/$"), timeout=15_000)
+    expect(page.get_by_role("heading", name="Discover", exact=True)).to_be_visible()
+    wait_for_liveview(page)
 
     page.get_by_role("link", name="Library", exact=True).click()
     expect(page).to_have_url(re.compile(r"/library$"))

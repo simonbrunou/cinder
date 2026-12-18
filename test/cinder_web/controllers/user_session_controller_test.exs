@@ -210,6 +210,21 @@ defmodule CinderWeb.UserSessionControllerTest do
       assert Phoenix.Flash.get(conn.assigns.flash, :error) == "Invalid email or password"
     end
 
+    test "an admin returns to a protected library link or lands in the inbox", %{conn: conn} do
+      admin = admin_fixture() |> set_password()
+      params = %{"user" => %{"email" => admin.email, "password" => valid_user_password()}}
+
+      for {entry, destination} <- [
+            {~p"/library?type=movie", ~p"/library?type=movie"},
+            {~p"/", ~p"/dashboard"}
+          ] do
+        signed_out = get(conn, entry)
+        assert redirected_to(signed_out) == ~p"/users/log-in"
+        signed_in = signed_out |> recycle() |> post(~p"/users/log-in", params)
+        assert redirected_to(signed_in) == destination
+      end
+    end
+
     test "logs the user in with return to", %{conn: conn, user: user} do
       user = set_password(user)
 

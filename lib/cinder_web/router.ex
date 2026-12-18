@@ -78,6 +78,10 @@ defmodule CinderWeb.Router do
     pipe_through :browser
 
     get "/locale/:locale", LocaleController, :update
+  end
+
+  scope "/", CinderWeb do
+    pipe_through [:browser, :require_authenticated_user]
 
     live_session :authenticated,
       on_mount: [
@@ -125,6 +129,10 @@ defmodule CinderWeb.Router do
       live "/books/:id", BookDetailLive
       live "/calendar", CalendarLive
     end
+  end
+
+  scope "/", CinderWeb do
+    pipe_through :browser
 
     live_session :setup,
       on_mount: [

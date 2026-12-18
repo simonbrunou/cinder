@@ -9,6 +9,88 @@ defmodule CinderWeb.DiscoverComponents do
 
   alias Cinder.Requests.Target
 
+  attr :features, :list, required: true
+  attr :slide, :integer, required: true
+  attr :request_status, :map, required: true
+  attr :movie_status, :map, required: true
+
+  def cinema_feature(assigns) do
+    item = Enum.at(assigns.features, assigns.slide, hd(assigns.features))
+
+    assigns =
+      assign(assigns,
+        item: item,
+        state: title_state(item.tmdb_id, assigns.request_status, assigns.movie_status)
+      )
+
+    ~H"""
+    <section class="cinema-feature" aria-labelledby="feature-title">
+      <img
+        id={"backdrop-#{@item.type}-#{@item.tmdb_id}"}
+        data-poster
+        src={poster_url(@item.backdrop_path, "w1280")}
+        alt=""
+        fetchpriority="high"
+      />
+      <div class="feature-copy">
+        <p class="flex items-center gap-2 text-sm font-semibold text-(--color-focus-ring)">
+          <.icon name="hero-fire-solid" class="size-5" />
+          {if @item.type == :movie, do: gettext("Featured movie"), else: gettext("Featured series")}
+        </p>
+        <h2 id="feature-title" aria-live="polite">{@item.title}</h2>
+        <div class="flex flex-wrap items-center gap-4 text-sm">
+          <span
+            :if={is_number(@item[:vote_average]) and @item.vote_average > 0}
+            class="flex items-center gap-1"
+          >
+            <.icon name="hero-star" class="size-4" />
+            {CinderWeb.LiveHelpers.rating(@item.vote_average)}
+          </span>
+          <span :if={@item.year}>{@item.year}</span>
+        </div>
+        <p :if={is_binary(@item[:overview])} class="mt-4 line-clamp-3 leading-relaxed opacity-85">
+          {@item.overview}
+        </p>
+        <div class="mt-6 flex flex-wrap items-center gap-3">
+          <%= if @item.type == :movie do %>
+            <.button
+              :if={@state in [:none, :denied]}
+              type="button"
+              class="px-5"
+              popovertarget={"request-#{@item.tmdb_id}"}
+            >
+              <.icon name="hero-plus" class="size-5" />{gettext("Request")}
+            </.button>
+            <.status_badge :if={@state != :none} kind={:request} status={@state} />
+            <.button
+              navigate={~p"/movie/tmdb/#{@item.tmdb_id}"}
+              class="min-h-11 px-5"
+              variant="neutral"
+            >
+              <.icon name="hero-information-circle" class="size-5" />{gettext("Details")}
+            </.button>
+          <% else %>
+            <.button navigate={~p"/series/tmdb/#{@item.tmdb_id}"} class="min-h-11 px-5">
+              {gettext("View seasons")}<.icon name="hero-arrow-right" class="size-4" />
+            </.button>
+          <% end %>
+        </div>
+      </div>
+      <div :if={length(@features) > 1} class="feature-picker">
+        <button
+          :for={{item, index} <- Enum.with_index(@features)}
+          type="button"
+          aria-pressed={to_string(item == @item)}
+          aria-label={item.title}
+          phx-click="feature"
+          phx-value-index={index}
+        ></button>
+      </div>
+    </section>
+    """
+  end
+
+  attr :shelf, :boolean, default: false
   attr :id, :string, required: true
   attr :results, :list, required: true
   attr :request_status, :map, required: true
@@ -20,7 +102,13 @@ defmodule CinderWeb.DiscoverComponents do
   # One grid for search results, trending, person credits, and collection parts alike.
   def media_grid(assigns) do
     ~H"""
-    <div id={@id} class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+    <div
+      id={@id}
+      class={[
+        @shelf && "shelf-track",
+        !@shelf && "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4"
+      ]}
+    >
       <.media_card
         :for={r <- @results}
         id={"#{@id}-#{r.type}-#{r.tmdb_id}"}
@@ -36,10 +124,12 @@ defmodule CinderWeb.DiscoverComponents do
           title={r.title}
           original_language={r.original_language}
           profiles={@movie_profiles}
+          shelf={@shelf}
         />
         <.tv_result_action
           :if={r.type == :tv}
           state={tv_title_state(r.tmdb_id, @series_request_status, @available_series)}
+          title={r.title}
           tmdb_id={r.tmdb_id}
         />
         <.person_result_action
@@ -184,6 +274,8 @@ defmodule CinderWeb.DiscoverComponents do
   attr :original_language, :string, default: nil
   attr :profiles, :list, required: true
 
+  attr :shelf, :boolean, required: true
+
   defp result_action(assigns) do
     ~H"""
     <.status_badge
@@ -192,26 +284,58 @@ defmodule CinderWeb.DiscoverComponents do
       status={@state}
       class="h-auto break-words text-center"
     />
-    <form
-      :if={@state in [:none, :denied]}
-      id={"add-form-#{@tmdb_id}"}
-      phx-submit="add"
-      class="flex flex-col gap-1"
+    <.button
+      :if={@shelf and @state in [:none, :denied]}
+      type="button"
+      variant="ghost"
+      class="shelf-add btn-circle min-w-11"
+      popovertarget={"request-#{@tmdb_id}"}
+      aria-label={gettext("Add %{title}", title: @title)}
     >
-      <input type="hidden" name="tmdb_id" value={@tmdb_id} />
-      <.language_select original_label={original_option_label(@original_language)} />
-      <.media_profile_select profiles={@profiles} />
-      <.button
-        type="submit"
-        variant="primary"
-        size="sm"
-        class="w-full"
-        aria-label={gettext("Add %{title}", title: @title)}
-        phx-disable-with={gettext("Adding…")}
+      <.icon name="hero-plus" class="size-5" />
+    </.button>
+    <div
+      :if={@state in [:none, :denied]}
+      id={"request-#{@tmdb_id}"}
+      popover={@shelf && "auto"}
+      role={@shelf && "dialog"}
+      aria-label={@shelf && gettext("Add %{title}", title: @title)}
+      class={@shelf && "request-panel"}
+    >
+      <div :if={@shelf} class="mb-4 flex items-center justify-between gap-4">
+        <h3 class="text-xl font-semibold">{@title}</h3>
+        <.button
+          type="button"
+          variant="ghost"
+          class="btn-circle min-w-11"
+          popovertarget={"request-#{@tmdb_id}"}
+          popovertargetaction="hide"
+          autofocus
+          aria-label={gettext("close")}
+        >
+          <.icon name="hero-x-mark" class="size-5" />
+        </.button>
+      </div>
+      <form
+        id={"add-form-#{@tmdb_id}"}
+        phx-submit="add"
+        class="flex flex-col gap-1"
       >
-        {gettext("Add")}
-      </.button>
-    </form>
+        <input type="hidden" name="tmdb_id" value={@tmdb_id} />
+        <.language_select original_label={original_option_label(@original_language)} />
+        <.media_profile_select profiles={@profiles} />
+        <.button
+          type="submit"
+          variant="primary"
+          size="sm"
+          class="w-full"
+          aria-label={gettext("Add %{title}", title: @title)}
+          phx-disable-with={gettext("Adding…")}
+        >
+          {gettext("Add")}
+        </.button>
+      </form>
+    </div>
     <.button
       navigate={~p"/movie/tmdb/#{@tmdb_id}"}
       variant="ghost"
@@ -227,6 +351,8 @@ defmodule CinderWeb.DiscoverComponents do
   attr :state, :atom, required: true
   attr :tmdb_id, :integer, required: true
 
+  attr :title, :string, required: true
+
   # TV cards keep the season-picker link always (a show can be re-browsed for more seasons); the
   # badge is additive, unlike the movie card where an active state replaces the Add form.
   defp tv_result_action(assigns) do
@@ -237,7 +363,13 @@ defmodule CinderWeb.DiscoverComponents do
       status={@state}
       class="h-auto break-words text-center"
     />
-    <.button navigate={~p"/series/tmdb/#{@tmdb_id}"} variant="primary" size="sm" class="w-full">
+    <.button
+      navigate={~p"/series/tmdb/#{@tmdb_id}"}
+      aria-label={"#{gettext("View seasons")} · #{@title}"}
+      variant="primary"
+      size="sm"
+      class="w-full"
+    >
       {gettext("View seasons")}<.icon name="hero-arrow-right" class="size-3.5" />
     </.button>
     """

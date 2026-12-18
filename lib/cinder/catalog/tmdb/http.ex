@@ -174,8 +174,8 @@ defmodule Cinder.Catalog.TMDB.HTTP do
       {:ok, %{status: 200, body: %{"results" => results}}} when is_list(results) ->
         {:ok,
          Enum.flat_map(results, fn
-           %{"media_type" => "movie"} = item -> [Map.put(normalize(item), :type, :movie)]
-           %{"media_type" => "tv"} = item -> [Map.put(normalize_tv(item), :type, :tv)]
+           %{"media_type" => "movie"} = item -> [put_backdrop(tag_movie(item), item)]
+           %{"media_type" => "tv"} = item -> [put_backdrop(tag_tv(item), item)]
            _person -> []
          end)}
 
@@ -186,6 +186,16 @@ defmodule Cinder.Catalog.TMDB.HTTP do
         error(other)
     end
   end
+
+  defp put_backdrop(result, %{"backdrop_path" => "/" <> _ = path} = item) do
+    Map.merge(result, %{
+      backdrop_path: path,
+      overview: item["overview"],
+      vote_average: item["vote_average"]
+    })
+  end
+
+  defp put_backdrop(result, _item), do: result
 
   @impl true
   def popular_movies(locale), do: movie_list("/3/movie/popular", locale)

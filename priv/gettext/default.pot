@@ -73,7 +73,6 @@ msgstr ""
 msgid "Adding…"
 msgstr ""
 
-#: lib/cinder_web/components/layouts.ex
 #: lib/cinder_web/live/users_live.ex
 #, elixir-autogen
 msgid "Admin"
@@ -231,11 +230,6 @@ msgstr ""
 msgid "Clear saved value"
 msgstr ""
 
-#: lib/cinder_web/components/layouts.ex
-#, elixir-autogen
-msgid "Close menu"
-msgstr ""
-
 #: lib/cinder_web/components/core_components.ex
 #: lib/cinder_web/live/book_detail_live.ex
 #: lib/cinder_web/live/users_live.ex
@@ -343,14 +337,6 @@ msgstr ""
 #: lib/cinder_web/live/users_live.ex
 #, elixir-autogen
 msgid "Creating…"
-msgstr ""
-
-#: lib/cinder_web/components/layouts.ex
-#: lib/cinder_web/live/dashboard_live.ex
-#: lib/cinder_web/live/settings_live.ex
-#: lib/cinder_web/user_auth.ex
-#, elixir-autogen
-msgid "Dashboard"
 msgstr ""
 
 #: lib/cinder_web/components/indexers_component.ex
@@ -512,11 +498,6 @@ msgstr ""
 #: lib/cinder_web/live/series_detail_live.ex
 #, elixir-autogen
 msgid "Episode file deleted."
-msgstr ""
-
-#: lib/cinder_web/components/layouts.ex
-#, elixir-autogen
-msgid "Everyone"
 msgstr ""
 
 #: lib/cinder_web/components/core_components.ex
@@ -879,6 +860,7 @@ msgstr ""
 msgid "Remove download after a Usenet import"
 msgstr ""
 
+#: lib/cinder_web/components/discover_components.ex
 #: lib/cinder_web/live/book_discovery_live.ex
 #: lib/cinder_web/live/series_discovery_live.ex
 #, elixir-autogen
@@ -1157,11 +1139,6 @@ msgstr ""
 msgid "That movie can't be cancelled."
 msgstr ""
 
-#: lib/cinder_web/components/layouts.ex
-#, elixir-autogen
-msgid "Toggle navigation menu"
-msgstr ""
-
 #: lib/cinder_web/live/user_live/registration.ex
 #, elixir-autogen
 msgid "Too many attempts. Try again in a minute."
@@ -1286,6 +1263,7 @@ msgid "You must re-authenticate to access this page."
 msgstr ""
 
 #: lib/cinder_web/components/core_components.ex
+#: lib/cinder_web/components/discover_components.ex
 #, elixir-autogen
 msgid "close"
 msgstr ""
@@ -1743,6 +1721,7 @@ msgid "Timed out"
 msgstr ""
 
 #: lib/cinder_web/live/activity_live.ex
+#: lib/cinder_web/live/dashboard_live.ex
 #, elixir-autogen
 msgid "Unknown series"
 msgstr ""
@@ -6272,14 +6251,10 @@ msgstr ""
 msgid "Request eBook"
 msgstr ""
 
+#: lib/cinder_web/components/layouts.ex
 #: lib/cinder_web/live/discover_live.ex
 #, elixir-autogen, elixir-format
 msgid "Search movies, TV, and books"
-msgstr ""
-
-#: lib/cinder_web/live/discover_live.ex
-#, elixir-autogen, elixir-format
-msgid "Search movies, TV, and books. Request what you want."
 msgstr ""
 
 #: lib/cinder_web/live/discover_live.ex
@@ -6335,6 +6310,7 @@ msgid "LibreTranslate timeout (milliseconds)"
 msgstr ""
 
 #: lib/cinder_web/components/core_components.ex
+#: lib/cinder_web/live/dashboard_live.ex
 #, elixir-autogen, elixir-format
 msgid "Needs attention"
 msgstr ""
@@ -10079,4 +10055,46 @@ msgstr ""
 #: lib/cinder_web/live_helpers.ex
 #, elixir-autogen, elixir-format
 msgid "No release matched your size, quality or audio language rules yet. Open it to retry or adjust."
+msgstr ""
+
+#: lib/cinder_web/live/dashboard_live.ex
+#, elixir-autogen, elixir-format
+msgid "Available movies"
+msgstr ""
+
+#: lib/cinder_web/components/discover_components.ex
+#, elixir-autogen, elixir-format
+msgid "Featured movie"
+msgstr ""
+
+#: lib/cinder_web/components/discover_components.ex
+#, elixir-autogen, elixir-format
+msgid "Featured series"
+msgstr ""
+
+#: lib/cinder_web/live/dashboard_live.ex
+#, elixir-autogen, elixir-format
+msgid "Household inbox"
+msgstr ""
+
+#: lib/cinder_web/components/layouts.ex
+#: lib/cinder_web/live/settings_live.ex
+#: lib/cinder_web/user_auth.ex
+#, elixir-autogen, elixir-format
+msgid "Inbox"
+msgstr ""
+
+#: lib/cinder_web/live/discover_live.ex
+#, elixir-autogen, elixir-format
+msgid "More titles"
+msgstr ""
+
+#: lib/cinder_web/live/dashboard_live.ex
+#, elixir-autogen, elixir-format
+msgid "New request"
+msgstr ""
+
+#: lib/cinder_web/live/discover_live.ex
+#, elixir-autogen, elixir-format
+msgid "Previous titles"
 msgstr ""

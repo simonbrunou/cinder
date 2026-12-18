@@ -576,13 +576,7 @@ defmodule CinderWeb.SeriesDetailComponents do
               the eight cells renders unconditionally — an omitted cell would pull the ones after
               it into the wrong track.
 
-              2xl, not xl: beside the 16rem sidebar the eight tracks plus their gaps need ~1060px,
-              which a 1280px viewport (960px of content) cannot give. Measured there, the row
-              either starves the title to ~94px or wraps the action buttons on every row; the
-              two-line flow layout below the breakpoint is strictly better at that width. The
-              12rem floor on the title track keeps that failure mode from reappearing on a
-              pathological season: the content-sized tracks then run short of free space and the
-              language chips wrap, instead of the `1fr` absorbing every shrink. --%>
+              The title track has a 12rem minimum at 2xl. --%>
         <ul class="divide-y divide-base-200 2xl:grid 2xl:grid-cols-[auto_auto_minmax(12rem,1fr)_auto_auto_auto_auto_auto]">
           <li
             :for={ep <- season.episodes}

@@ -14,9 +14,7 @@ defmodule CinderWeb.Layouts do
   @doc """
   Renders your app layout.
 
-  This function is typically invoked from every template,
-  and it often contains your application menu, sidebar,
-  or similar.
+  Signed-in pages share a header with role-specific navigation and account controls.
 
   ## Examples
 
@@ -39,6 +37,7 @@ defmodule CinderWeb.Layouts do
     doc:
       "items needing an operator action, for the admin Activity nav badge; assigned by :operator_holds_badge"
 
+  slot :search
   slot :inner_block, required: true
 
   def app(assigns) do
@@ -53,97 +52,88 @@ defmodule CinderWeb.Layouts do
       {gettext("Skip to content")}
     </a>
 
-    <div :if={@signed_in?} class="drawer lg:drawer-open">
-      <%!-- The open state lives only in the browser. Without ignore, every page patch re-applies
-           the server's unchecked input and snaps the mobile drawer shut. --%>
-      <input
-        id="nav-drawer"
-        type="checkbox"
-        class="drawer-toggle"
-        aria-label={gettext("Toggle navigation menu")}
-        phx-update="ignore"
-      />
-
-      <div class="drawer-content flex min-h-screen flex-col">
-        <header class="navbar relative justify-center border-b border-base-300/60 bg-base-100 lg:hidden">
-          <label
-            for="nav-drawer"
-            class="btn btn-ghost btn-square absolute left-2"
-            aria-label={gettext("Open menu")}
-          >
-            <.icon name="hero-bars-3" class="size-6" />
-          </label>
-          <.brand icon_class="size-7" wordmark_class="text-lg" />
-        </header>
-
-        <main
-          id="main"
-          class="mx-auto w-full max-w-6xl flex-1 px-4 py-8 pb-20 sm:px-6 lg:px-8 2xl:max-w-[110rem]"
+    <div :if={@signed_in?} class={["app-frame", @admin? && "operator"]}>
+      <header class="app-bar">
+        <a href={if @admin?, do: ~p"/dashboard", else: ~p"/"} class="app-logo">
+          <.brand icon_class="size-10" wordmark_class="text-2xl" />
+        </a>
+        <nav class="app-links" aria-label={gettext("Primary")}>
+          <ul>
+            <.nav_item
+              :if={@admin?}
+              navigate={~p"/dashboard"}
+              label={gettext("Inbox")}
+              icon="hero-inbox"
+              current_path={@current_path}
+            />
+            <.nav_item
+              navigate={~p"/"}
+              label={gettext("Discover")}
+              icon="hero-magnifying-glass"
+              current_path={@current_path}
+            />
+            <.nav_item
+              navigate={~p"/my-requests"}
+              label={gettext("My requests")}
+              icon="hero-bookmark"
+              current_path={@current_path}
+            />
+            <%= if @admin? do %>
+              <.nav_item
+                navigate={~p"/library"}
+                label={gettext("Library")}
+                icon="hero-rectangle-stack"
+                current_path={@current_path}
+              />
+              <.nav_item
+                navigate={~p"/activity"}
+                label={gettext("Activity")}
+                icon="hero-bolt"
+                current_path={@current_path}
+                badge={@holds_count}
+                badge_label={gettext("%{count} need attention", count: @holds_count)}
+              />
+              <.nav_item
+                navigate={~p"/requests"}
+                label={gettext("Requests")}
+                icon="hero-inbox-arrow-down"
+                current_path={@current_path}
+                badge={@pending_count}
+              />
+            <% end %>
+          </ul>
+        </nav>
+        <div class="app-search">
+          <%= if @search == [] do %>
+            <.link navigate={~p"/#query"} class="search-shortcut">
+              <.icon name="hero-magnifying-glass" class="size-5" />
+              <span>{gettext("Search movies, TV, and books")}</span>
+            </.link>
+          <% else %>
+            {render_slot(@search)}
+          <% end %>
+        </div>
+        <details
+          id="account-menu"
+          phx-hook="DisclosureState"
+          class="account-menu"
+          phx-click-away={JS.remove_attribute("open")}
+          phx-window-keydown={JS.remove_attribute("open")}
+          phx-key="Escape"
         >
-          {render_slot(@inner_block)}
-        </main>
-      </div>
-
-      <div class="drawer-side z-20">
-        <label for="nav-drawer" aria-label={gettext("Close menu")} class="drawer-overlay"></label>
-        <aside class="flex h-dvh w-64 flex-col gap-2 overflow-y-auto border-r border-base-300/60 bg-base-200 p-4">
-          <a
-            href={if @admin?, do: ~p"/dashboard", else: ~p"/"}
-            class="mb-2 flex items-center gap-2 px-2"
-          >
-            <.brand icon_class="size-8" wordmark_class="text-xl" />
-          </a>
-
-          <nav aria-label={gettext("Primary")} class="flex min-h-0 flex-1 flex-col gap-2">
-            <ul class="menu w-full gap-1 px-0">
-              <li class="menu-title text-base-content/70">{gettext("Everyone")}</li>
-              <.nav_item
-                navigate={~p"/"}
-                label={gettext("Discover")}
-                icon="hero-magnifying-glass"
-                current_path={@current_path}
-              />
-              <.nav_item
-                navigate={~p"/my-requests"}
-                label={gettext("My requests")}
-                icon="hero-bookmark"
-                current_path={@current_path}
-              />
-
+          <summary aria-label={gettext("Open menu")}>
+            <span>{String.upcase(String.first(@current_scope.user.email) || "")}</span>
+            <.icon name="hero-bars-3" class="size-5" />
+          </summary>
+          <div class="account-panel">
+            <p class="truncate px-2 py-1 text-sm text-base-content/70">{@current_scope.user.email}</p>
+            <ul class="menu w-full px-0 gap-1">
               <%= if @admin? do %>
-                <li class="menu-title mt-2 text-base-content/70">{gettext("Admin")}</li>
-                <.nav_item
-                  navigate={~p"/dashboard"}
-                  label={gettext("Dashboard")}
-                  icon="hero-squares-2x2"
-                  current_path={@current_path}
-                />
-                <.nav_item
-                  navigate={~p"/requests"}
-                  label={gettext("Requests")}
-                  icon="hero-inbox-arrow-down"
-                  current_path={@current_path}
-                  badge={@pending_count}
-                />
                 <.nav_item
                   navigate={~p"/issues"}
                   label={gettext("Issues")}
                   icon="hero-flag"
                   current_path={@current_path}
-                />
-                <.nav_item
-                  navigate={~p"/library"}
-                  label={gettext("Library")}
-                  icon="hero-rectangle-stack"
-                  current_path={@current_path}
-                />
-                <.nav_item
-                  navigate={~p"/activity"}
-                  label={gettext("Activity")}
-                  icon="hero-bolt"
-                  current_path={@current_path}
-                  badge={@holds_count}
-                  badge_label={gettext("%{count} need attention", count: @holds_count)}
                 />
                 <.nav_item
                   navigate={~p"/calendar"}
@@ -171,34 +161,27 @@ defmodule CinderWeb.Layouts do
                   current_path={@current_path}
                 />
               <% end %>
+              <.nav_item
+                navigate={~p"/users/settings"}
+                label={gettext("Account")}
+                icon="hero-user-circle"
+                current_path={@current_path}
+              />
+              <li>
+                <.link href={~p"/users/log-out"} method="delete" class="flex items-center gap-3">
+                  <.icon name="hero-arrow-right-start-on-rectangle" class="size-5" />{gettext(
+                    "Log out"
+                  )}
+                </.link>
+              </li>
             </ul>
-            <div class="mt-auto flex flex-col gap-3 border-t border-base-300/60 pt-3">
-              <div class="flex items-center justify-between gap-2">
-                <.theme_toggle />
-                <.locale_switcher />
-              </div>
-              <div class="px-2 text-xs text-base-content/70 truncate">
-                {@current_scope.user.email}
-              </div>
-              <ul class="menu w-full gap-1 px-0">
-                <.nav_item
-                  navigate={~p"/users/settings"}
-                  label={gettext("Account")}
-                  icon="hero-user-circle"
-                  current_path={@current_path}
-                />
-                <li>
-                  <.link href={~p"/users/log-out"} method="delete" class="flex items-center gap-3">
-                    <.icon name="hero-arrow-right-start-on-rectangle" class="size-5" /> {gettext(
-                      "Log out"
-                    )}
-                  </.link>
-                </li>
-              </ul>
+            <div class="flex flex-wrap justify-between gap-2 border-t border-base-300 pt-3">
+              <.theme_toggle /><.locale_switcher />
             </div>
-          </nav>
-        </aside>
-      </div>
+          </div>
+        </details>
+      </header>
+      <main id="main" class="app-main">{render_slot(@inner_block)}</main>
     </div>
 
     <main
@@ -224,7 +207,7 @@ defmodule CinderWeb.Layouts do
 
   defp brand(assigns) do
     ~H"""
-    <span class="inline-flex items-center gap-2">
+    <span class="inline-flex items-center gap-1">
       <span class={[@icon_class, "relative shrink-0"]} aria-hidden="true">
         <img
           src={~p"/images/logo-reverse.svg"}
@@ -241,7 +224,7 @@ defmodule CinderWeb.Layouts do
           alt=""
         />
       </span>
-      <span class={[@wordmark_class, "font-display font-bold tracking-[0.18em]"]}>CINDER</span>
+      <span class={[@wordmark_class, "font-display font-bold tracking-wide"]}>CINDER</span>
     </span>
     """
   end
