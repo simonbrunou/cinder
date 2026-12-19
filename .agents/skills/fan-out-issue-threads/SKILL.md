@@ -10,9 +10,9 @@ merges it and runs a retro. You plan, launch, watch, verify and report, and the 
 code. The user reads your thread, not the children. For worker agents inside one session instead
 of T3 threads, see the `direct-parallel-worker-agents` skill.
 
-The **run record** of one issue is its thread id, PR, merge sha, main CI result, filed issues
-and top retro items. Keep one per issue in a state file at
-`/tmp/fan-out-<parent or thread id>/state.md`, so a context reset loses nothing.
+The **run record** of one issue is its thread id, PR, merge sha, main CI result, filed issues,
+findings not filed, queued retro fixes and retro candidates not applied. Keep one per issue in a
+state file at `/tmp/fan-out-<parent or thread id>/state.md`, so a context reset loses nothing.
 
 ## 1. Collect the queue
 
@@ -88,7 +88,10 @@ landed.
 Fill [brief-template.md](brief-template.md) per issue, with the repo's values from its table. Its
 "CI and merge" and "Tests" sections hold the rules that save CI time: one `{{TEST}}` run per PR,
 one push per review round, a re-run of the red job alone. Change such a rule in the template, so
-every brief carries it. The `{{HOW}}` block depends on the issue:
+every brief carries it. The template's "Findings you leave" and "Retro" sections adapt the Filing
+rule and step 3's retro rules of the T3 task "Nightly ready-for-agent queue", whose step 1e reads
+the queue files. When you change one of these rules in the template, report the matching prompt
+change to the user. The `{{HOW}}` block depends on the issue:
 
 - For a refactor, the thread designs two interfaces with the `codebase-design` skill and posts
   the chosen one on the issue before coding. When the issue already proposes the interface, one
@@ -124,9 +127,8 @@ Cycle `t3_thread_wait` over the running threads with 15-20 minute timeouts, and 
 line each cycle. Each cycle also checks:
 
 - **Your queue**, read and emptied as the global CLAUDE.md's "T3 threads" section says.
-- **New PRs and their CI**, in every repo the run touches and in nix. Two open `retro/*` PRs
-  that change the same file are twins. Tell the later thread to close its PR, or to fold what it
-  adds into the earlier one (nix#55 and nix#59, cinder#909 and cinder#911).
+- **New PRs and their CI**, in every repo the run touches. Retro fixes open none: the threads
+  queue them for the nightly batch.
 - **CI overlap.** When two diversif runs queue together anyway, tell the later thread to cancel
   its run (`POST /actions/runs/<id>/cancel`) and rerun it once the other's E2E job ends.
   `GET /actions/runs` shows a queued run as `waiting`, and `GET /actions/tasks` leaves it out.
@@ -156,20 +158,22 @@ for later launches.
 Read the REPORT block with one call, `t3_thread_read` with `view: "messages"`, `limit: 6` and
 `afterPosition` at the thread's `itemCount` minus 12. When it is missing, rebuild the record from
 Forgejo and the thread's `activity` view, and count the miss in the summary. Post each finished
-run's record in your own thread, with what changed in one or two sentences. When a retro item
+run's record in your own thread, with what changed in one or two sentences. When a problem
 recurs, add its fix to the brief for the remaining launches and say so.
 
 ## 7. Wrap up
 
-- On the parent issue, if there is one, tick the checklist and list every `needs-triage` issue
-  the run filed.
-- For each retro item two or more threads reported, verify the claim on `origin/main` and file
-  the repo-scoped ones as `needs-triage` issues. Name the rest (user-level config, other repos)
-  in the final summary.
+- On the parent issue, if there is one, tick the checklist and list every issue the run filed.
+- A repeat across threads does not by itself qualify a finding for an issue. The template's
+  "Findings you leave" rule binds you too: a finding that meets it and that no thread filed gets
+  an issue or a comment on its open twin, once you verified the claim on `origin/main`. The rest
+  stays in the summary.
 - Take every merge sha from the forge, since threads mix up merge and deploy shas. List each
   repo's PRs closed during the run with `GET /pulls?state=closed&sort=recentclose` and read
   `merged` and `merge_commit_sha`.
 - List every PR an earlier run left open, with its CI state and the
   `git merge-tree --write-tree origin/main <head sha>` exit code, under what waits on the user.
-- The final summary holds every run record, the behaviour changes a user can see, the recurring
-  retro items with where each landed, and anything waiting on the user.
+- The final summary holds each run's PR, merge sha and main CI result, the behaviour changes a
+  user can see, and anything waiting on the user. Four lists merge the rest of the run records,
+  each problem once with its threads: issues filed, findings not filed, retro fixes queued (by
+  path) and retro candidates not applied.

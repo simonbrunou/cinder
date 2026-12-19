@@ -122,49 +122,82 @@ write.
 - A negative test (asserting nothing happened) starts from a state that would otherwise act,
   waits for async work, and gets a mutation check. Break the fix, see it go red, restore.
 
-## Issues you leave
+## Findings you leave
 
-Each finding you deliberately leave, and anything you found but did not fix, becomes its own
-Forgejo issue (the `forgejo-issues` skill) with `Part of #{{PARENT}}` on its first line, Problem
-and Done-when sections, and the label `needs-triage`. Search the open issues first so you file
-no twin. Link each from #{{N}}.
+- File a `needs-triage` issue only for a defect a user of the deployed app or its data can hit, a
+  security problem, or a check that failed on code your change did not touch. Say which kind of
+  failure it is (a flake, an outage, a red baseline), and call it a flake only when a re-run
+  passed. This bullet binds neither the red-`main` issue of "CI and merge" nor the
+  `ready-for-human` issue of "Retro".
+- Run the `forgejo-issues` skill's twin search (`forgejo.py search`) as that skill says: before
+  the create, right after it and right before your report. When an open issue describes the same
+  failure, comment your sighting there instead. When only a closed one does, file anew and link it.
+- An issue you file has `Part of #{{PARENT}}` on its first line, the red-`main` one aside, then
+  Problem and Done-when sections. Link it from #{{N}}.
+- List everything else you found and did not fix (a missing check, docs that drifted, an
+  agent-tooling gap) under "Found, not filed" in the report, one line each naming the repo and
+  file, with what it cost you. Leave out a review finding you fixed in your own PR, and a finding
+  you weigh as a retro candidate, which goes under "Retro" alone.
 
 ## Retro
 
-After the merge, or after you stop without merging, run a retrospective on this thread's own
-session. `/retro` is user-only, so Read `~/.config/skillshare/skills/retro/SKILL.md` and follow
-its steps by hand. No user reads this thread, so skip its "present to the user" step and apply
-every candidate, one PR per fix.
+After the merge, or after you stop without merging, run the `drain-retro` skill on this thread's
+own session, and apply the rules below to its candidates. Open no PR for a candidate: the next
+nightly queue reviews the queued ones and applies or drops each.
 
-- In cinder, a candidate that asks for a new test rule, a new trap bullet or a new fence follows
-  `docs/agents/testing.md` "When a test is owed": the incident goes in the PR body or the issue,
-  and the candidate becomes an issue labelled `ready-for-human`, with no PR.
-- A fix goes in the repo that owns the file. {{REPO}} owns its `AGENTS.md`, `docs/agents/`,
-  `CODING_STANDARDS.md`, skills, lint and CI. The nix flake (git.sbrn.eu/simonbrunou/nix) owns
-  the global CLAUDE.md (`claude/CLAUDE.md`) and the global skills (`agents/skills/`).
-- Work on nix in a worktree of its own, never on a branch of the shared `~/Projects/nix` clone.
-  Run `git -C ~/Projects/nix fetch origin`, then
-  `git -C ~/Projects/nix worktree add <tmpdir> -b retro/{{REPO}}-{{N}}-<slug> origin/main`, and
-  `git -C ~/Projects/nix worktree remove <tmpdir>` after the merge.
-- Other threads run retros at the same time, in the same files. Right before you open a fix PR,
-  list the target repo's open PRs and read the diff of each `retro/*` PR that touches your file.
-  When one already carries your fix, push onto it or skip yours.
-- Run the `code-review` skill on each fix PR and fix its findings, then merge it under the target
-  repo's Merge authority once CI is green, following the CI rules above. On a fix PR in
-  {{REPO}}, brief and start the reviewers as the review bullet under "How" says. In nix,
-  `just build` must also exit 0 in the worktree, and a PR on a path its Merge authority leaves to
-  the user stays open for the report.
-- After a nix merge on sbrn, roll it out in `~/Projects/nix` as nix's Merge authority says.
-  Another thread may be rolling out there at the same time. When the clone is dirty or a step
-  fails, leave the clone as it is and name the failure in the report, as that section says.
+- **Clean run.** Decide from your session's transcript. The run is clean when it had no red run
+  you did not plan (a red-first test or a mutation probe is planned), no review finding you fixed,
+  and no other failed tool call (an error, a timeout, a refused command) that you retried or
+  worked around. Then skip the retro and write `Retro: clean run` in the report. When you cannot
+  read the transcript, run the retro.
+- **Human decision first.** In cinder, a candidate that asks for a new test rule, a new trap
+  bullet or a new fence follows `docs/agents/testing.md` "When a test is owed", whatever the bar
+  below says: the incident goes in the PR body or the issue, and the candidate becomes an issue
+  labelled `ready-for-human`, with no queue file. Search for its twin first, as above.
+- **The bar.** Any other candidate passes only when its change is one of two kinds:
+  - It adds a deterministic check (a lint rule, a test, a CI job, a hook or a guard script) in
+    {{REPO}} or in a local nix skill's `scripts/`. You ran the check on your branch's base commit,
+    or on a copy with your fix reverted, and it went red on this session's failure. In cinder, a
+    test also belongs to a kept class of "When a test is owed".
+  - It fixes a wrong fact (a flag, key, path, command or output shape) or adds a missing pointer
+    to an existing doc, in a doc, one of {{REPO}}'s own skills or a local nix skill. It adds no net
+    words to its file: cut stale or duplicated text there, and give `wc -w` before and after.
+
+  A new instruction to remember, check or phrase something never passes.
+- **Target repo.** A fix goes in the repo that owns the file. {{REPO}} owns its `AGENTS.md`,
+  `docs/agents/`, `CODING_STANDARDS.md`, its own skills, lint, CI and scripts. The nix flake
+  (git.sbrn.eu/simonbrunou/nix) owns the local skills (`agents/skills/`), their `scripts/`
+  included, which is where a script that sessions in other repos need goes. Read nix at its
+  fetched `origin/main`, and leave the branch and files of the shared `~/Projects/nix` clone alone.
+- **Proposals, never queued.** A change to the global CLAUDE.md (nix `claude/CLAUDE.md`, a link to
+  `ai/global-rules.md`), and a change to a vendored skill (one listed in nix
+  `agents/skills/.metadata.json`).
+- **Queue file.** Write each candidate that passes as one file,
+  `~/.local/state/nightly-queue/retro/<target repo>/<yyyy-mm-dd>-{{REPO}}-{{N}}-<slug>.md`. Create
+  the directory, write the file as `<name>.md.tmp`, and rename it to `<name>.md` once complete. It
+  holds:
+  - this thread's link, the target file, and the `origin/main` SHA of the target repo you read;
+  - the exact change: a unified diff against that `origin/main`, or the full new text of a short
+    section;
+  - the bar it passes, and what the problem cost this session in minutes;
+  - the evidence. For a check: the command, the repo and commit it ran on, the PR whose fix you
+    reverted there if you did, and its red output. For a fact or pointer fix: the `wc -w` counts
+    before and after.
+- **Report.** "Retro, queued" lists each file's path with one line on its change. "Retro, not
+  applied" lists each candidate below the bar and each proposal (quote a CLAUDE.md change in
+  full), with what it cost. Leave out of both a review finding you fixed in your own PR, but a
+  check that would have caught it before review is a candidate like any other. A
+  `ready-for-human` issue goes under "Filed".
 
 ## Done when
 
 - The PR is merged with CI green, you read the CI run of the newest `main` commit or `AGENTS.md`
   let you skip it, and the deploy check passed. #{{N}} is closed or, when its Agent Brief keeps it
   open, relabelled and commented on. Or you stopped with a stated reason.
-- Every issue you left is filed and linked from #{{N}}.
-- The retro ran, and each of its fixes is merged or listed with the reason it stayed open.
+- Every finding you left is an issue linked from #{{N}}, a comment on its open twin, a line under
+  "Found, not filed" or a retro candidate.
+- The run was clean, or the retro ran and each of its candidates is a queue file, a
+  `ready-for-human` issue or a line under "Retro, not applied".
 
 If CI stays red on your diff or a correctness finding survives two fix rounds, stop without
 merging, run the retro, and say so.
@@ -180,9 +213,14 @@ Tests: <the test result line>
 Change: <one line on what changed for the user or the code>
 Main CI: <green on <sha> | red on <sha>: #<issue> | skipped: same tree as <pushed sha> | n/a>
 Deploy: <ok | failed: <what> | n/a>
-Filed: <#n title; #n title | none>
-Retro fixes:
-- <repo>#<pr> <title>: merged <sha> | open: <reason> | skipped: <reason>
+Filed: <#n title; commented on #n | none>
+Found, not filed:
+- <repo> <file>: <finding>, <cost> | none
+Retro: <clean run | ran>
+Retro, queued:
+- <queue file path>: <one line on its change> | none
+Retro, not applied:
+- <candidate or proposal>: <reason>, <cost> | none
 ```
 
 Then settle the thread with `t3_thread_organize` as the last call of that same turn, and end the
