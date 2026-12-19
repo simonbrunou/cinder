@@ -14,7 +14,8 @@ only `test/`, `.forgejo/workflows/`, `scripts/`, `.gitignore`, `AGENTS.md`, `doc
   `### Internal`, each followed by its entries. Nothing goes above the first heading, and no other
   line starting with a Markdown heading (`#` to `######` then a space) or with `##` sits at
   column 0.
-- Wrap its prose at 100 columns, an entry's later lines indented two spaces under its `- `.
+- Wrap every line at 100 columns, links and code included, an entry's later lines indented two
+  spaces under its `- `. `mix test` fails on a wider line.
 
 ```markdown
 ### Fixed
