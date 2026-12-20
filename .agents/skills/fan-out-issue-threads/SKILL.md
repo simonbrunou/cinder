@@ -7,8 +7,7 @@ description: "Use when fanning out a queue of Forgejo issues to one T3 thread ea
 
 You are the orchestrator. Each issue gets its own top-level T3 thread that fixes it, reviews it,
 merges it and runs a retro. You plan, launch, watch, verify and report, and the threads write the
-code. The user reads your thread, not the children. For worker agents inside one session instead
-of T3 threads, see the `direct-parallel-worker-agents` skill.
+code. The user reads your thread, not the children.
 
 The **run record** of one issue is its thread id, PR, merge sha, main CI result, filed issues,
 findings not filed, queued retro fixes and retro candidates not applied. Keep one per issue in a
