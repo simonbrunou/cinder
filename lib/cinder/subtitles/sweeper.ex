@@ -1,8 +1,9 @@
 defmodule Cinder.Subtitles.Sweeper do
   @moduledoc """
-  Periodic subtitle backfill. Each tick, for every imported movie/episode, fetches any missing
-  wanted-language sidecar via `Cinder.Subtitles.fetch_missing/3`, halting the tick once a download
-  hits the daily quota (406). It re-derives its work from the DB + filesystem, so it recovers
+  Periodic subtitle backfill. Each tick, for every library file of a movie or an episode, fetches
+  any missing wanted-language sidecar via `Cinder.Subtitles.fetch_missing/3`, halting the tick once
+  a download hits the daily quota (406). A file that holds several episodes is fetched once, for all
+  of them (#2236). It re-derives its work from the DB + filesystem, so it recovers
   cleanly after a crash and catches subtitles uploaded after a release landed. 12h default,
   `:start_poller`-gated. A blank `subtitle_languages` setting makes each pass a no-op.
 
@@ -47,7 +48,7 @@ defmodule Cinder.Subtitles.Sweeper do
 
     units =
       Enum.flat_map(Catalog.list_available_movies_with_file(), &movie_units/1) ++
-        Enum.flat_map(Catalog.list_episodes_with_file(), &episode_units/1)
+        episode_units(Catalog.list_episodes_with_file())
 
     # reduce_while so a quota hit halts the whole tick — see fetch_unit/3. Returns :ok either way.
     Enum.reduce_while(units, :ok, &fetch_unit(&1, &2, own_track_until))
@@ -69,10 +70,16 @@ defmodule Cinder.Subtitles.Sweeper do
     end
   end
 
-  defp episode_units(episode) do
-    Enum.map(Episode.file_paths(episode), fn path ->
-      {"episode #{episode.id}", fn -> Subtitles.episode_criteria(episode) end, path, :tv}
-    end)
+  # One unit per file, in the order the episodes list them.
+  defp episode_units(episodes) do
+    held = for episode <- episodes, path <- Episode.file_paths(episode), do: {path, episode}
+    by_path = Enum.group_by(held, &elem(&1, 0), &elem(&1, 1))
+
+    for path <- held |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
+      episodes = Map.fetch!(by_path, path)
+      label = "episode " <> Enum.map_join(episodes, ", ", &to_string(&1.id))
+      {label, fn -> Subtitles.episode_file_criteria(path, episodes) end, path, :tv}
+    end
   end
 
   defp movie_units(%Movie{} = movie) do

@@ -66,6 +66,26 @@ defmodule Cinder.Catalog.SeriesCatalog do
     )
   end
 
+  @doc """
+  The episodes whose file, or one of whose parts, is the library file `path`, in season and episode
+  order, preloaded as `list_episodes_with_file/0` does. A file can hold several episodes.
+  """
+  def list_episodes_at_path(path) do
+    Repo.all(
+      from e in Episode,
+        join: season in assoc(e, :season),
+        where:
+          e.file_path == ^path or
+            fragment(
+              "EXISTS (SELECT 1 FROM json_each(?) WHERE value = ?)",
+              e.part_file_paths,
+              ^path
+            ),
+        order_by: [season.season_number, e.episode_number],
+        preload: [:episode_coordinates, season: :series]
+    )
+  end
+
   @doc "Fetches a series by TMDB id, or `nil`."
   def get_series_by_tmdb_id(tmdb_id), do: Repo.get_by(Series, tmdb_id: tmdb_id)
 

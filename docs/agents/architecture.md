@@ -148,6 +148,9 @@ exceptions each own the tables named here and nothing derived:
   `subtitle_sweep_run`, the subtitle sweep's last pass, for `Cinder.Subtitles.Sweeper` (#2115).
 - `lib/cinder/subtitles/download_rejection.ex` (`Cinder.Subtitles.DownloadRejection`) is the one
   writer of `subtitle_download_rejections`, the downloads that failed the timing check (#2232).
+- `lib/cinder/subtitles/coverage_rejection.ex` (`Cinder.Subtitles.CoverageRejection`) is the one
+  writer of `subtitle_coverage_rejections`, the ID matches refused for a file of several episodes
+  that they do not cover (#2236).
 
 A new exception is legitimate only when a plan calls it out. When it lands, add it to this list.
 

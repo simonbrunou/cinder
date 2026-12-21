@@ -54,14 +54,13 @@ defmodule Cinder.Library.PostImport do
   end
 
   # One fetch per physical file: a combined-episode file (S01E01-E02) is the dest of every episode
-  # it covers, and concurrent fetches would race/overwrite the shared sidecar (issue #141) — the
-  # lowest-numbered covered episode names the provider query.
+  # it covers, and concurrent fetches would race/overwrite the shared sidecar (issue #141). That
+  # fetch covers each episode whose row holds `dest` when it runs, which can be more than the
+  # `episodes` this import staged (#2236).
   @doc false
   def fetch_episode_subtitles([_ | _] = episodes, dest, release_sidecars) do
-    episode = Enum.min_by(episodes, &{&1.season.season_number, &1.episode_number})
-
     fetch_subtitles(
-      fn -> Cinder.Subtitles.episode_criteria(episode) end,
+      fn -> Cinder.Subtitles.episode_file_criteria(dest, episodes) end,
       dest,
       :tv,
       release_sidecars

@@ -24,8 +24,8 @@ defmodule Cinder.Subtitles.OwnTrack do
   @doc """
   Whether to look at the file's tracks (which reads the whole file) before searching OpenSubtitles.
 
-  At import (`fresh: true`), always: the criteria are built from the record as it was before this
-  file landed, so its recorded streams describe the previous file or nothing. The answer is kept
+  At import (`fresh: true`), always: a movie's criteria are built from the record as it was before
+  this file landed, so its recorded streams describe the previous file or nothing. The answer is kept
   per file (`Cinder.Subtitles.TrackProbe`), so later sweeps of the same file read it from there.
   Otherwise only when the import probe recorded a stream in `language`. That list also counts
   image-based (PGS) streams, so a match is necessary, not sufficient: `select/2` decides on the

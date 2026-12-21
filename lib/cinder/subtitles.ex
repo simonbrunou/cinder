@@ -7,9 +7,11 @@ defmodule Cinder.Subtitles do
   """
 
   require Logger
+  alias Cinder.Catalog
   alias Cinder.Catalog.{Episode, Movie, Series}
   alias Cinder.Library.Sidecars
-  alias Cinder.Subtitles.{DownloadRejection, Fetcher, Manifest, Moviehash, OwnTrack}
+  alias Cinder.Subtitles.{Coverage, CoverageRejection, DownloadRejection}
+  alias Cinder.Subtitles.{Fetcher, Manifest, Moviehash, OwnTrack}
   alias Cinder.Subtitles.{SidecarTransaction, Srt, TrackProbe, TrackRejection, WantedLanguage}
   alias Cinder.Subtitles.Sync.{Timing, TimingGrammar, Worker}
 
@@ -53,6 +55,29 @@ defmodule Cinder.Subtitles do
       episode: q_episode,
       embedded_subtitles: episode.imported_embedded_subtitles
     }
+  end
+
+  @doc """
+  Subtitle-search criteria for the episode file `path`. The import and the sweep both build them
+  here, when the fetch runs. A file one episode holds gets `episode_criteria/1`. One that several
+  hold gets the criteria of each under `searches:`, in episode order, and the subtitle languages
+  any of their rows recorded (#2236).
+
+  The episodes are the ones whose rows hold `path` now. `episodes`, the ones the caller knows,
+  stand in when no row does, such as for a file replaced since.
+  """
+  @spec episode_file_criteria(String.t(), [Episode.t()]) :: map()
+  def episode_file_criteria(path, [_ | _] = episodes) do
+    held = with [] <- Catalog.list_episodes_at_path(path), do: episodes
+
+    case Enum.map(held, &episode_criteria/1) do
+      [criteria] ->
+        criteria
+
+      searches ->
+        codes = Enum.flat_map(searches, &(&1.embedded_subtitles || []))
+        %{searches: searches, embedded_subtitles: Enum.uniq(codes)}
+    end
   end
 
   # The scene {season, episode} from the highest-precedence "scene" coordinate mapping this
@@ -128,8 +153,9 @@ defmodule Cinder.Subtitles do
   defp fetch_languages(criteria_base, languages, video_path, kind) do
     criteria_base = with_moviehash(criteria_base, video_path)
     moviehash = Map.get(criteria_base, :moviehash)
+    cache = criteria_base |> Map.get(:searches, [criteria_base]) |> length() |> local_cache()
 
-    case Enum.reduce_while(languages, {:ok, local_cache()}, fn language, {:ok, cache} ->
+    case Enum.reduce_while(languages, {:ok, cache}, fn language, {:ok, cache} ->
            fetch_language(criteria_base, video_path, kind, language, moviehash, cache)
          end) do
       {:quota_exceeded, _cache} -> :quota_exceeded
@@ -256,16 +282,14 @@ defmodule Cinder.Subtitles do
   defp own_track_time?(_criteria), do: true
 
   defp search(criteria_base, video_path, kind, language, moviehash, state, cache) do
-    criteria = Map.put(criteria_base, :languages, [language])
+    {searches, criteria} = Map.pop(criteria_base, :searches, [%{}])
+    criteria = Map.put(criteria, :languages, [language])
 
-    case provider().search(criteria) do
+    case search_each(searches, criteria, video_path, language) do
       {:ok, results} ->
-        case best(results, language) do
-          {:hash, result} ->
-            provider_result(result, :hash, video_path, kind, language, moviehash, state, cache)
-
-          {:id, result} ->
-            provider_result(result, :id, video_path, kind, language, moviehash, state, cache)
+        case best(results, language, &downloadable(&1, video_path, language, moviehash, cache)) do
+          {match, result} ->
+            provider_result(result, match, video_path, kind, language, moviehash, state, cache)
 
           :rejected ->
             fill_missing(video_path, kind, language, moviehash, state, cache)
@@ -278,21 +302,54 @@ defmodule Cinder.Subtitles do
         Logger.info("OpenSubtitles daily download quota reached; pausing subtitle fetch this run")
         {:quota_exceeded, cache}
 
-      {:error, reason} ->
-        Logger.warning(
-          "subtitle fetch for #{video_path} (#{language}) failed: #{inspect(reason)}"
-        )
-
-        {:ok, cache}
-
-      other ->
-        Logger.warning(
-          "subtitle search for #{video_path} (#{language}) failed: #{inspect(other)}"
-        )
-
+      :failed ->
         {:ok, cache}
     end
   end
+
+  # The results of one search per episode of the file, judged together (#2236), or those of the
+  # first search that lists a hash match, which wins whatever the others answer. A failed search
+  # leaves the others only that match to find: without its answer an ID match is not the best one,
+  # nor an empty answer the last word, so the language ends there.
+  defp search_each(searches, criteria, video_path, language) do
+    Enum.reduce_while(searches, {:ok, []}, fn search, answer ->
+      case provider().search(Map.merge(criteria, search)) do
+        {:ok, results} ->
+          add_results(answer, results, language)
+
+        {:error, :quota_exceeded} = quota ->
+          {:halt, quota}
+
+        {:error, reason} ->
+          Logger.warning(
+            "subtitle fetch for #{video_path} (#{language}) failed: #{inspect(reason)}"
+          )
+
+          {:cont, :failed}
+
+        other ->
+          Logger.warning(
+            "subtitle search for #{video_path} (#{language}) failed: #{inspect(other)}"
+          )
+
+          {:cont, :failed}
+      end
+    end)
+  end
+
+  defp add_results(answer, results, language) do
+    case {best(results, language), answer} do
+      {{:hash, _result}, _answer} -> {:halt, {:ok, results}}
+      {_best, {:ok, earlier}} -> {:cont, {:ok, earlier ++ results}}
+      {_best, :failed} -> {:cont, :failed}
+    end
+  end
+
+  # The ID matches a fetch may download: for a file of several episodes, not one refused for it.
+  defp downloadable(results, _video_path, _language, _moviehash, %{episodes: 1}), do: results
+
+  defp downloadable(results, video_path, language, moviehash, _cache),
+    do: CoverageRejection.without_held(results, moviehash || video_path, language)
 
   defp provider_result(result, match, video_path, kind, language, moviehash, state, cache) do
     target = sidecar_path(video_path, language)
@@ -302,10 +359,12 @@ defmodule Cinder.Subtitles do
       not writable?(state, language, exists?) ->
         {:ok, cache}
 
-      match == :id and exists? and
-          (Manifest.origin(state, language) == "opensubtitles_id" or
-             keep_verified?(state, moviehash, language)) ->
+      match == :id and exists? and keep_from_id?(state, moviehash, language) ->
         {:ok, cache}
+
+      match == :id and cache.episodes > 1 ->
+        pick = %{file_id: result.file_id, origin: "opensubtitles_id", missing?: not exists?}
+        shared_id_result(pick, video_path, kind, language, moviehash, state, cache)
 
       true ->
         origin = if match == :hash, do: "opensubtitles_hash", else: "opensubtitles_id"
@@ -314,18 +373,65 @@ defmodule Cinder.Subtitles do
     end
   end
 
+  defp keep_from_id?(state, moviehash, language) do
+    Manifest.origin(state, language) == "opensubtitles_id" or
+      keep_verified?(state, moviehash, language)
+  end
+
+  # An ID match for a file of several episodes is judged against the video's length. With no length
+  # it is not downloaded, which would cost quota for nothing, and nothing is stored: the next fetch
+  # asks again.
+  defp shared_id_result(pick, video_path, kind, language, moviehash, state, cache) do
+    case duration(video_path, cache) do
+      {nil, cache} ->
+        Logger.warning(
+          "subtitle download for #{video_path} (#{language}) skipped: the file holds " <>
+            "#{cache.episodes} episodes and its length is unknown"
+        )
+
+        fill_missing(video_path, kind, language, moviehash, state, cache)
+
+      {duration_ms, cache} ->
+        pick = Map.put(pick, :duration_ms, duration_ms)
+        download_and_commit(pick, video_path, kind, language, moviehash, state, cache)
+    end
+  end
+
+  # The video's length in ms, or nil. Probed once per fetch.
+  defp duration(video_path, %{duration_ms: :unknown} = cache) do
+    duration_ms = probe_duration(media_info(), video_path)
+    {duration_ms, %{cache | duration_ms: duration_ms}}
+  end
+
+  defp duration(_video_path, %{duration_ms: duration_ms} = cache), do: {duration_ms, cache}
+
+  defp probe_duration(nil, _video_path), do: nil
+
+  defp probe_duration(impl, video_path) do
+    with {:ok, %{duration: seconds}} when is_number(seconds) <- impl.probe(video_path),
+         duration_ms when duration_ms > 0 <- round(seconds * 1_000) do
+      duration_ms
+    else
+      _unknown -> nil
+    end
+  end
+
   defp download_and_commit(pick, video_path, kind, language, moviehash, state, cache) do
     target = sidecar_path(video_path, language)
 
     case provider().download(pick.file_id) do
       {:ok, content} ->
-        case Timing.validate(content, Path.extname(target)) do
+        case check_download(content, pick, target, cache.episodes) do
           :ok ->
             commit(video_path, kind, language, moviehash, pick.origin, target, content,
               missing?: pick.missing?
             )
 
             {:ok, cache}
+
+          {:empty_parts, parts} ->
+            refuse_download(pick.file_id, parts, video_path, language, moviehash, cache.episodes)
+            fill_missing(video_path, kind, language, moviehash, state, cache)
 
           {:error, _reason} ->
             reject_download(pick.file_id, content, video_path, language)
@@ -352,8 +458,37 @@ defmodule Cinder.Subtitles do
     end
   end
 
-  # The next fetch then picks another result (`best/2`), so a fetch downloads at most one file per
-  # language. The log says which rule failed, never the text (#2232).
+  # Only an ID match for a file of several episodes carries `duration_ms`.
+  defp check_download(content, pick, target, episodes) do
+    extension = Path.extname(target)
+
+    with :ok <- Timing.validate(content, extension),
+         %{duration_ms: duration_ms} <- pick,
+         {:ok, cues} <- Timing.cue_times(content, extension),
+         [_ | _] = parts <- Coverage.empty_parts(cues, duration_ms, episodes) do
+      {:empty_parts, parts}
+    else
+      {:error, _reason} = error -> error
+      _passed -> :ok
+    end
+  end
+
+  # A subtitle that leaves part of the file empty is refused for this video and language only
+  # (`CoverageRejection`). While the refusal holds, no fetch of the pair takes it as an ID match, and
+  # while three hold, none takes any ID match.
+  defp refuse_download(file_id, parts, video_path, language, moviehash, episodes) do
+    Logger.warning(
+      "subtitle download #{file_id} for #{video_path} (#{language}) does not cover the file's " <>
+        "#{episodes} episodes: no cue starts in part #{Enum.join(parts, ", ")} " <>
+        "of #{Coverage.parts(episodes)}"
+    )
+
+    CoverageRejection.reject(file_id, moviehash || video_path, language)
+  end
+
+  # While the rejection holds, a fetch considers the other results only (`best/3`). The fetch that
+  # stores it tries none of them, so a fetch downloads at most one file per language. The log says
+  # which rule failed, never the text (#2232).
   defp reject_download(file_id, content, video_path, language) do
     {code, fault} = TimingGrammar.srt_fault(content)
 
@@ -364,8 +499,9 @@ defmodule Cinder.Subtitles do
     DownloadRejection.reject(file_id, code)
   end
 
-  # The local fallback when the search has results but each one it could use is rejected, now or
-  # earlier (#2232). It fills a missing sidecar only. After an empty answer the fallback can also
+  # The local fallback when the search has results but each one it could use is rejected (#2232) or
+  # refused for this file (#2236), now or earlier, or the file's unknown length keeps an ID match
+  # from being judged. It fills a missing sidecar only. After an empty answer the fallback can also
   # replace an `opensubtitles_id` sidecar with an embedded track. Here a later result would
   # replace that track again, and so on.
   defp fill_missing(video_path, kind, language, moviehash, state, cache) do
@@ -907,9 +1043,10 @@ defmodule Cinder.Subtitles do
   end
 
   # The result to download, or `:rejected` when each one the language could use holds a rejection
-  # (`DownloadRejection`), or nil when there is none. The search answer is a remote service's, so a
-  # `file_id` that is neither an integer nor a string is not one it could use.
-  defp best(results, language) do
+  # (`DownloadRejection`) or is an ID match `downloadable` drops, or nil when there is none. The
+  # search answer is a remote service's, so a `file_id` that is neither an integer nor a string is
+  # not one it could use.
+  defp best(results, language, downloadable \\ & &1) do
     usable =
       Enum.filter(results, fn result ->
         candidate_language = Map.get(result, :language)
@@ -922,16 +1059,16 @@ defmodule Cinder.Subtitles do
     candidates = DownloadRejection.without_held(usable)
 
     case Enum.filter(candidates, &Map.get(&1, :moviehash_match, false)) do
-      [] when candidates == [] and usable != [] -> :rejected
-      [] -> candidates |> Enum.max_by(&Map.get(&1, :downloads, 0), fn -> nil end) |> tag(:id)
-      matches -> matches |> Enum.max_by(&Map.get(&1, :downloads, 0)) |> tag(:hash)
+      [] -> candidates |> downloadable.() |> best_id(usable)
+      matches -> {:hash, Enum.max_by(matches, &Map.get(&1, :downloads, 0))}
     end
   end
 
-  defp file_id?(file_id), do: is_integer(file_id) or is_binary(file_id)
+  defp best_id([], []), do: nil
+  defp best_id([], _usable), do: :rejected
+  defp best_id(results, _usable), do: {:id, Enum.max_by(results, &Map.get(&1, :downloads, 0))}
 
-  defp tag(nil, _match), do: nil
-  defp tag(result, match), do: {match, result}
+  defp file_id?(file_id), do: is_integer(file_id) or is_binary(file_id)
 
   defp writable?(state, language, exists?), do: not exists? or Manifest.managed?(state, language)
 
@@ -1153,8 +1290,11 @@ defmodule Cinder.Subtitles do
 
   defp lock_id(video_path), do: {{__MODULE__, video_path}, self()}
 
-  defp local_cache do
+  # `episodes` is how many the file holds, so more than 1 for a file several share (#2236).
+  defp local_cache(episodes) do
     %{
+      episodes: episodes,
+      duration_ms: :unknown,
       tracks: :unknown,
       extracted: %{},
       timing_rejected: MapSet.new(),

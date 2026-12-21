@@ -581,14 +581,39 @@ When no hash match is available, Cinder falls back to the movie/episode IDs (IMD
 plus season/episode for TV). ID matches are provisional and are rechecked on later sweeps, so a
 later hash-matched subtitle can replace one that may not match an atypical release's framerate.
 
-When OpenSubtitles gives no file it can use, Cinder can fall back to an embedded subtitle track or
-an SRT next to the video. For each configured language, that fallback runs in two cases:
+**A video that holds several episodes**, such as `S01E01-E02`, is fetched once for all of them.
+Cinder searches OpenSubtitles for each episode whose entry points at that file, stops at the first
+search that lists a hash match it can use, and otherwise judges the answers together. A hash match
+is used whichever episode it is listed under. An ID match is listed for one episode, so Cinder
+checks that its cues cover the whole file before it saves one: it cuts the video's length into two
+equal parts per episode, and at least one cue must start in each part. When one does not:
 
-- The search answers and lists no result Cinder can use. The fallback then tries to fill a missing
-  sidecar, and it can replace a sidecar Cinder manages with an embedded track.
+- Cinder does not save it, tries to store the refusal, and logs `does not cover the file's`, the
+  number of episodes and the parts with no cue.
+- For 30 days from a stored refusal, it does not download that match again for that video and
+  language. While three refusals hold for the same video and language, it downloads no ID match for
+  them. Hash matches have no such limit.
+- A video whose length `ffprobe` cannot tell gets no ID match, and nothing is stored: the next fetch
+  tries again.
+- When the search for one of the episodes fails, the fetch ends there for that language, unless
+  another episode's search lists a hash match.
+
+The check does not remove a subtitle that an earlier version saved for one episode of such a video.
+No ID match replaces it. A hash match can, and so can one of the video's own subtitle tracks. To
+have Cinder look again, delete the file, and the next sweep treats it as missing. When it then finds
+neither a match it can use nor a local source, the video has no sidecar in that language.
+
+When OpenSubtitles gives no file it can use, Cinder can fall back to an embedded subtitle track or
+an SRT next to the video. For each configured language, that fallback runs in three cases:
+
+- The search answers, for each episode the video holds, and lists no result Cinder can use. The
+  fallback then tries to fill a missing sidecar, and it can replace a sidecar Cinder manages with an
+  embedded track.
 - The file Cinder downloads fails the timing check, or each result it can use failed that check in
   the last 30 days. The fallback then only tries to fill a missing sidecar and leaves an existing
   one alone.
+- The video holds several episodes, and the ID match Cinder downloads does not cover it, or the
+  rules above let Cinder download none of the listed ones. The fallback is limited the same way.
 
 It does not run when the search fails, or when the download fails with an error or on the spent
 daily quota. If the local source needs translation, Cinder sends its lines to a separately
@@ -636,9 +661,11 @@ results; among what's left, the one with the most downloads wins.
 **Quota:** a free OpenSubtitles account allows **20 subtitle downloads/day**. Searching doesn't
 count against it, so the 12h sweep costs nothing for a subtitle whose search lists no result to
 download. A download can use up quota even when its file then fails the timing check. Once Cinder
-has stored the rejection, later sweeps do not download that file again for 30 days. When a download
-fails on the spent daily quota, the sweep stops there and leaves the remaining languages and titles,
-their local fallback included, to a later sweep. Downloads resume automatically the next day.
+has stored the rejection, later sweeps do not download that file again for 30 days. The same goes
+for an ID match that does not cover a video holding several episodes, for that video and language.
+When a download fails on the spent daily quota, the sweep stops there and leaves the remaining
+languages and titles, their local fallback included, to a later sweep. Downloads resume
+automatically the next day.
 
 **Don't want to hand Cinder OpenSubtitles credentials?** Both Jellyfin and Plex have their own
 subtitle plugins that fetch subtitles independently, with zero Cinder-side configuration — the

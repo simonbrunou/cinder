@@ -24,5 +24,5 @@
   disk error. Cinder no longer writes that subtitle over either file. In a language Cinder already
   manages for the video, another source in the same fetch, or a later fetch, can still replace the
   file you placed.
-- **A subtitle language listed twice in Settings, such as `fr, FR`, is now searched at most once per
-  fetch (#2232).** Each entry could run its own search and download a file of its own.
+- **A subtitle language listed twice in Settings, such as `fr, FR`, now counts once in each fetch
+  (#2232).** Each entry could run its own search and download a file of its own.

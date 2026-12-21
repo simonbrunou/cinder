@@ -120,6 +120,7 @@ defmodule Cinder.Catalog do
   defdelegate set_series_monitor_strategy(series, strategy), to: SeriesCatalog
   defdelegate list_episodes_with_file(), to: SeriesCatalog
   defdelegate list_episodes_with_file(series_id), to: SeriesCatalog
+  defdelegate list_episodes_at_path(path), to: SeriesCatalog
   defdelegate available_season_keys(), to: SeriesCatalog
   defdelegate available_season_keys(tmdb_id), to: SeriesCatalog
   defdelegate season_progress_keys(tmdb_id \\ nil), to: SeriesCatalog
