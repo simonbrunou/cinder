@@ -587,6 +587,20 @@ local source needs translation, Cinder calls a separately self-hosted LibreTrans
 its URL and optional API key in **Subtitles**. LibreTranslate is never contacted when OpenSubtitles
 returns a result or an error.
 
+That fallback passes over a sparse embedded track, one so short beside another track of the video
+that it may hold only the on-screen signs. A track is sparse when it has fewer than 200 lines and
+fewer than a tenth of the lines of the video's longest text track, and that longest track has at
+least 200. The longest track counts even when it is forced or for the hearing impaired. Cinder
+counts a track's subtitle packets and does not read its text, so the rule is a guess. A track it
+could not count is never sparse. Cinder neither writes a sparse track as the sidecar nor
+translates it. For a missing sidecar it goes on to the next track in that language, then to a
+subtitle file in that language next to the video. After that, with LibreTranslate set up, it tries
+to translate the first default track that is neither forced nor sparse, or, when it cannot use
+that track, a subtitle file in another language. When none of these gives a subtitle, Cinder
+writes no sidecar, and players can still show the track inside the video.
+Cinder does not remove a sidecar it wrote earlier because it came from a sparse track. To have
+Cinder look for that subtitle again on its next sweep, delete the file.
+
 An ASS track can hold vector drawings: shapes written as commands such as `m 0 0 l 100 0`, marked
 by a `\p1` tag. Cinder leaves them out of every track it extracts, whether for the video's own
 track, the embedded fallback or a translation. An event that held only a drawing gives no cue, and

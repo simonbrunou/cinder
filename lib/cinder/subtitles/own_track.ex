@@ -8,11 +8,17 @@ defmodule Cinder.Subtitles.OwnTrack do
   for a Cantonese request does not, nor a "por" track for a "pt-br" request), not forced, and at
   least #{200} cues, which rules out signs and songs tracks. A track that is not for the hearing
   impaired is preferred, then the longest.
+
+  The same minimum tells a sparse track from a full one (`sparse?/2`), for the fallback that takes
+  shorter tracks when the search finds nothing.
   """
 
   alias Cinder.Subtitles.WantedLanguage
 
   @min_cues 200
+
+  # A sparse track holds under a tenth of the cues of the file's longest track (#2237).
+  @sparse_ratio 10
 
   @doc """
   Whether to look at the file's tracks (which reads the whole file) before searching OpenSubtitles.
@@ -50,4 +56,24 @@ defmodule Cinder.Subtitles.OwnTrack do
     end)
     |> List.first()
   end
+
+  @doc """
+  Whether `track` holds so few cues beside the longest of `tracks`, the file's text tracks, that
+  it is taken for a part of the dialogue, such as the on-screen signs (#2237). Its count is under
+  #{@min_cues} and under a tenth of the file's largest count, which is at least #{@min_cues}.
+  A count is the probe's `packet_count`: the text is not read, so this is a guess.
+
+  The largest count can be that of any text track: the only full one can be forced or for the
+  hearing impaired. A count of 0 or an absent one means the probe could not count, so such a track
+  is never sparse. A file with no track of #{@min_cues} cues has no sparse track.
+  """
+  @spec sparse?(map(), [map()]) :: boolean()
+  def sparse?(track, tracks) do
+    count = cue_count(track)
+    largest = tracks |> Enum.map(&cue_count/1) |> Enum.max(fn -> 0 end)
+
+    count > 0 and count < @min_cues and largest >= @min_cues and count * @sparse_ratio < largest
+  end
+
+  defp cue_count(track), do: Map.get(track, :packet_count, 0)
 end

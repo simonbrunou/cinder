@@ -397,6 +397,90 @@ defmodule Cinder.SubtitlesTest do
     end
   end
 
+  # #2237: each row is a file whose search finds nothing, with what the fetch must write. A track is
+  # `{language, cue count, flags}`, its index its place in the row, and its content names it, so the
+  # sidecar tells which one it came from. `wrote: {:embedded, index}` or `{:translated, source}`
+  # with the track's index or `:sidecar`. `nil` is no target, `:kept` the bytes of the one `held:`.
+  @sparse_rows [
+    # A sparse track is passed over, and the default track is translated.
+    %{tracks: [{"eng", 500, [:default?]}, {"fre", 2, []}], wrote: {:translated, 1}},
+    %{
+      tracks: [{"eng", 529, [:default?, :hearing_impaired?]}, {"spa", 15, []}, {"fre", 5, []}],
+      wrote: {:translated, 1}
+    },
+    %{tracks: [{"eng", 500, [:default?]}, {"fre", 2, []}], translator: false, wrote: nil},
+    # The full track is forced: it still tells the sparse one, and is no source itself.
+    %{
+      tracks: [{"eng", 498, [:default?, :forced?, :hearing_impaired?]}, {"fre", 1, []}],
+      sidecar: "en",
+      wrote: {:translated, :sidecar}
+    },
+    # A sparse default track is no source either.
+    %{tracks: [{"fre", 2, [:default?]}, {"eng", 500, []}], wrote: nil},
+    %{
+      tracks: [{"fre", 2, [:default?]}, {"eng", 500, []}],
+      sidecar: "en",
+      wrote: {:translated, :sidecar}
+    },
+    %{
+      wanted: "en",
+      tracks: [{"und", 1, [:default?]}, {"und", 380, [:default?]}],
+      wrote: {:translated, 2}
+    },
+    # The next track in the language comes before a translation.
+    %{
+      tracks: [{"fre", 2, []}, {"fre", 150, []}, {"eng", 500, [:default?]}],
+      wrote: {:embedded, 2}
+    },
+    # The limits: a tenth of the largest count, and 200 cues for the largest and the track.
+    %{tracks: [{"eng", 500, [:default?]}, {"fre", 49, []}], wrote: {:translated, 1}},
+    %{tracks: [{"eng", 500, [:default?]}, {"fre", 50, []}], wrote: {:embedded, 2}},
+    %{tracks: [{"eng", 200, [:default?]}, {"fre", 2, []}], wrote: {:translated, 1}},
+    %{
+      tracks: [{"eng", 200, [:default?]}, {"spa", 501, []}, {"fre", 50, []}],
+      wrote: {:translated, 1}
+    },
+    %{tracks: [{"eng", 199, [:default?]}, {"fre", 2, []}], wrote: {:embedded, 2}},
+    %{tracks: [{"eng", 21_747, [:default?]}, {"fre", 199, []}], wrote: {:translated, 1}},
+    %{tracks: [{"eng", 21_747, [:default?]}, {"fre", 200, []}], wrote: {:embedded, 2}},
+    %{tracks: [{"eng", 21_747, [:default?]}, {"fre", 627, []}], wrote: {:embedded, 2}},
+    %{tracks: [{"eng", 404, [:default?]}, {"fre", 72, []}], wrote: {:embedded, 2}},
+    # No other track is full, or the count is unknown (0 or absent).
+    %{
+      tracks: [{"eng", 1, [:default?]}, {"eng", 182, [:hearing_impaired?]}, {"fre", 1, []}],
+      wrote: {:embedded, 3}
+    },
+    %{tracks: [{"fre", 6, []}], wrote: {:embedded, 1}},
+    %{tracks: [{"eng", 500, [:default?]}, {"fre", 0, []}], wrote: {:embedded, 2}},
+    %{tracks: [{"eng", 500, [:default?]}, {"fre", nil, []}], wrote: {:embedded, 2}},
+    # A sidecar written from a sparse track (`held:`) stays, also with a longer track behind it.
+    # Once deleted it is not written again. One written from a longer track stays too.
+    %{tracks: [{"eng", 500, [:default?]}, {"fre", 2, []}], held: 2, wrote: :kept},
+    %{tracks: [{"fre", 2, []}, {"fre", 150, []}, {"eng", 500, []}], held: 1, wrote: :kept},
+    %{tracks: [{"fre", 2, []}, {"fre", 150, []}, {"eng", 500, []}], held: 2, wrote: :kept},
+    %{
+      tracks: [{"eng", 500, [:default?]}, {"fre", 2, []}],
+      held: 2,
+      deleted: true,
+      wrote: {:translated, 1}
+    }
+  ]
+
+  test "a track with a small part of the file's dialogue is neither a sidecar nor a source",
+       %{tmp_dir: tmp} do
+    ConfigCase.put_env(:media_info, Cinder.Library.MediaInfoMock)
+    stub(Cinder.Subtitles.ProviderMock, :search, fn _ -> {:ok, []} end)
+    stub(Cinder.Library.MediaServerMock, :scan, fn :movies -> :ok end)
+    stub_translate()
+
+    for {row, number} <- Enum.with_index(@sparse_rows, 1) do
+      video = Path.join(tmp, "movies/R#{number}/M.mkv")
+      put!(video, "video")
+      put_moviehash!(131_072 + number)
+      assert {row, sparse_row_result(row, video, 131_072 + number)} == {row, row.wrote}
+    end
+  end
+
   # #1434: a track the base language of a wanted code with a subtag takes is a tolerated match, so
   # the local fallback extracts it once the search finds nothing.
   test "a wanted pt-br extracts a lone non-forced por track when the search finds nothing", %{
@@ -669,6 +753,61 @@ defmodule Cinder.SubtitlesTest do
       tracks: %{"fr" => entry}
     })
   end
+
+  # What the fetch of one `@sparse_rows` row wrote, in the form of its `wrote:`.
+  defp sparse_row_result(row, video, size) do
+    language = Map.get(row, :wanted, "fr")
+    target = Subtitles.sidecar_path(video, language)
+    ConfigCase.put_config(Cinder.Subtitles.Provider.OpenSubtitles, languages: language)
+    stub(Cinder.Subtitles.TranslatorMock, :configured?, fn -> Map.get(row, :translator, true) end)
+    tracks = row.tracks |> Enum.with_index(1) |> Enum.map(&row_track/1)
+    stub_reads(video, {:ok, tracks}, Map.new(tracks, &{&1.index, {:ok, cue(&1.index)}}))
+    if row[:sidecar], do: put!(Subtitles.sidecar_path(video, row.sidecar), cue(:sidecar))
+    if row[:held], do: put_held!(row, video, size)
+
+    extracted = for {:extract, index} <- effects(%{imdb_id: "tt1"}, video), do: index
+    origin = get_in(Manifest.read(video).tracks, [language, :origin])
+    translated? = received_translate?()
+
+    case {File.read(target), extracted, translated?} do
+      {{:error, :enoent}, [], false} -> nil
+      {{:ok, content}, extracted, _} -> written(content, extracted, origin, translated?)
+    end
+  end
+
+  # The sidecar's content names its source, and the reads, the translator call and the recorded
+  # origin must agree with it.
+  defp written(content, extracted, origin, translated?) do
+    sources = [:held, :sidecar | extracted]
+
+    case {Enum.find(sources, &(content == cue(&1))), extracted, origin, translated?} do
+      {:held, [], "embedded", false} -> :kept
+      {:sidecar, [], "translated", true} -> {:translated, :sidecar}
+      {index, [index], "translated", true} -> {:translated, index}
+      {index, [index], "embedded", false} -> {:embedded, index}
+    end
+  end
+
+  defp row_track({{language, count, flags}, index}) do
+    track = track(index, language, [packet_count: count] ++ Enum.map(flags, &{&1, true}))
+    if count, do: track, else: Map.delete(track, :packet_count)
+  end
+
+  defp put_held!(row, video, size) do
+    moviehash = Moviehash.compute(size, @zeros, @zeros)
+    put_embedded!(video, cue(:held), source_moviehash: moviehash, source_track: row.held)
+    if row[:deleted], do: File.rm!(target(video))
+  end
+
+  defp received_translate? do
+    receive do
+      {:translate, _language} -> true
+    after
+      0 -> false
+    end
+  end
+
+  defp cue(text), do: "1\n00:00:01,000 --> 00:00:02,000\n#{text}\n\n"
 
   defp removal_log(video) do
     log =

@@ -451,10 +451,16 @@ defmodule Cinder.Subtitles do
     # the candidates ranked ahead of its track are tried: a busy disk fails an extraction the way a
     # damaged file does, and must not leave a lesser track in place for good (#1071).
     #
+    # A sparse candidate is passed over unextracted (`OwnTrack.sparse?/2`): it would stand as the
+    # full subtitle (#2237). It is dropped after the ranking, so a target whose entry records a
+    # sparse track of this very file (`held`) still gives way only to the candidates ahead of it.
+    #
     # With the target in place nothing else is looked for. A translation could not replace it, so
     # the default track is not extracted for one (#861), and a sidecar in the same language would
     # be copied over it again on every sweep (#1070).
-    case first_passing(video_path, moviehash, ranked_ahead(candidates, held), cache) do
+    full_enough = candidates |> ranked_ahead(held) |> Enum.reject(&OwnTrack.sparse?(&1, tracks))
+
+    case first_passing(video_path, moviehash, full_enough, cache) do
       {nil, cache} when exists? ->
         {nil, cache}
 
@@ -520,14 +526,18 @@ defmodule Cinder.Subtitles do
     end
   end
 
-  # None when the default track did not parse for this moviehash, when the timing check rejected
+  # The first default track that is neither forced nor sparse (#2237): a translation of a sparse one
+  # would stand as the full subtitle too.
+  #
+  # None when that track did not parse for this moviehash, when the timing check rejected
   # it, or when it is itself one of the candidates in the wanted language. The cascade passed such
   # a candidate over because it did not extract or failed the timing check. A translation keeps
   # the cue times of its source, so translating it would write the rejected times as the sidecar
   # (#1072). The timing rejection may come from the own track, an embedded candidate or an
   # earlier translation (#1109), stored for this moviehash or kept for this fetch.
   defp default_track(tracks, candidates, moviehash, cache) do
-    track = Enum.find(tracks, &(&1.default? and not &1.forced?))
+    track =
+      Enum.find(tracks, &(&1.default? and not &1.forced? and not OwnTrack.sparse?(&1, tracks)))
 
     cond do
       is_nil(track) or track in candidates -> nil
