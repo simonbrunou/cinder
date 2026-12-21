@@ -1,8 +1,8 @@
 defmodule CinderWeb.SettingsLive do
   @moduledoc """
   In-app configuration for external services, mounted at `/settings`. Values persist
-  to the DB (secrets encrypted) and overlay the app env on save. Admin-gated by the
-  `:admin` live_session (`CinderWeb.UserAuth.require_admin`); also hosts the
+  to the DB (secrets encrypted) and overlay the app env on save. Only admins can
+  open this page. It also hosts the
   `auto_approve_all` toggle and the quality-upgrade sweep's on/off switch (both
   save on change, outside the main form).
 

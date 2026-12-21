@@ -83,11 +83,12 @@ defmodule CinderWeb.Router do
   scope "/", CinderWeb do
     pipe_through [:browser, :require_authenticated_user]
 
-    live_session :authenticated,
+    live_session :app,
       on_mount: [
         {CinderWeb.Locale, :default},
         {CinderWeb.UserAuth, :require_authenticated},
         {CinderWeb.UserAuth, :require_active},
+        {CinderWeb.UserAuth, :require_app_access},
         {CinderWeb.UserAuth, :require_setup},
         {CinderWeb.UserAuth, :current_path},
         {CinderWeb.UserAuth, :pending_requests_badge},
@@ -100,19 +101,7 @@ defmodule CinderWeb.Router do
       live "/series/tmdb/:tmdb_id", SeriesDiscoveryLive
       live "/person/tmdb/:tmdb_id", EntityDiscoveryLive, :person
       live "/collection/tmdb/:tmdb_id", EntityDiscoveryLive, :collection
-    end
 
-    live_session :admin,
-      on_mount: [
-        {CinderWeb.Locale, :default},
-        {CinderWeb.UserAuth, :require_authenticated},
-        {CinderWeb.UserAuth, :require_active},
-        {CinderWeb.UserAuth, :require_admin},
-        {CinderWeb.UserAuth, :require_setup},
-        {CinderWeb.UserAuth, :current_path},
-        {CinderWeb.UserAuth, :pending_requests_badge},
-        {CinderWeb.UserAuth, :operator_holds_badge}
-      ] do
       live "/dashboard", DashboardLive
       live "/activity", ActivityLive
       live "/subtitle-sync", SubtitleSyncLive

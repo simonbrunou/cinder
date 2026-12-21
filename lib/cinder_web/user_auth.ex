@@ -297,6 +297,24 @@ defmodule CinderWeb.UserAuth do
     end
   end
 
+  # One live session keeps the connection across the main tabs. Only these views
+  # are open to every active user. New views require admin access by default.
+  @household_views [
+    CinderWeb.DiscoverLive,
+    CinderWeb.MyRequestsLive,
+    CinderWeb.MovieDiscoveryLive,
+    CinderWeb.BookDiscoveryLive,
+    CinderWeb.SeriesDiscoveryLive,
+    CinderWeb.EntityDiscoveryLive
+  ]
+
+  def on_mount(:require_app_access, _params, _session, %{view: view} = socket)
+      when view in @household_views,
+      do: {:cont, socket}
+
+  def on_mount(:require_app_access, params, session, socket),
+    do: on_mount(:require_admin, params, session, socket)
+
   def on_mount(:require_admin, _params, _session, socket) do
     if admin?(socket.assigns[:current_scope]) do
       {:cont, socket}

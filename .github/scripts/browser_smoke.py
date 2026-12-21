@@ -84,7 +84,6 @@ with sync_playwright() as playwright:
         page.screenshot(path=output / "dashboard.png", full_page=True)
 
     page.get_by_role("link", name="Discover", exact=True).click()
-    # Inbox and Discover use different live sessions. Allow for a full page load (#1041).
     expect(page).to_have_url(re.compile(r"/$"), timeout=15_000)
     expect(page.get_by_role("heading", name="Discover", exact=True)).to_be_visible()
     wait_for_liveview(page)

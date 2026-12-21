@@ -10,6 +10,8 @@ defmodule CinderWeb.AuthorizationTest do
     stub(Cinder.Catalog.TMDBMock, :popular_movies, fn _ -> {:ok, []} end)
     stub(Cinder.Catalog.TMDBMock, :top_rated_movies, fn _ -> {:ok, []} end)
     stub(Cinder.Catalog.TMDBMock, :now_playing_movies, fn _ -> {:ok, []} end)
+    stub(Cinder.Catalog.TMDBMock, :popular_tv, fn _ -> {:ok, []} end)
+    stub(Cinder.Catalog.TMDBMock, :top_rated_tv, fn _ -> {:ok, []} end)
     :ok
   end
 
@@ -53,6 +55,19 @@ defmodule CinderWeb.AuthorizationTest do
   test "an admin reaches /", %{conn: conn} do
     conn = log_in_user(conn, admin_fixture())
     assert {:ok, _lv, _html} = live(conn, ~p"/")
+  end
+
+  test "an admin can navigate between My requests and Activity in one live session", %{conn: conn} do
+    conn = log_in_user(conn, admin_fixture())
+    {:ok, requests, _} = live(conn, ~p"/my-requests")
+    assert {:ok, activity, _} = live_redirect(requests, to: ~p"/activity")
+    assert {:ok, _, _} = live_redirect(activity, to: ~p"/my-requests")
+  end
+
+  test "a non-admin navigating live from My requests to Activity is sent home", %{conn: conn} do
+    conn = log_in_user(conn, user_fixture())
+    {:ok, requests, _} = live(conn, ~p"/my-requests")
+    assert {:error, {:redirect, %{to: "/"}}} = live_redirect(requests, to: ~p"/activity")
   end
 
   # /admin/dashboard (LiveDashboard, admin-only in every env) and /dev/mailbox (dev-only) share

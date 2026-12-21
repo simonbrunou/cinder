@@ -14,8 +14,7 @@ defmodule CinderWeb.AdminAuthTest do
     end)
   end
 
-  # /status now requires authentication (admin live_session), so the Basic-auth
-  # tests use the always-public login page to exercise the plug pipeline.
+  # Exercise the Basic auth plug on a page that needs no signed-in user.
   test "with no credentials configured, the login page is reachable (auth is opt-in)", %{
     conn: conn
   } do

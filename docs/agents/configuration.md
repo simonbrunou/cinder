@@ -124,8 +124,8 @@ site:
 
 ## Access gates
 
-- `/settings` requires an admin account (`UserAuth` `:require_admin`, inside the `:admin`
-  live_session).
+- `/settings` requires an admin account. The `:app` live session runs `UserAuth`
+  `:require_app_access`, which calls `:require_admin` for views outside `@household_views`.
 - An optional HTTP Basic gate (`plug :basic_auth` in the `:browser` and `:api` pipelines,
   `router.ex`) fronts every browser route and the `/api/v1` scope as defense in depth. It is a
   no-op when `CINDER_BASIC_AUTH_USER` and `CINDER_BASIC_AUTH_PASSWORD` are both unset, and fails

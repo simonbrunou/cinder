@@ -45,7 +45,7 @@ You have no memory between runs. This prompt tells you what to load and how to o
 **Key locations to read:** `CinderWeb.RequestHelpers.add/4` (`lib/cinder_web/request_helpers.ex` — builds `target_type: "movie"`, reads `user = socket.assigns.current_scope.user`, calls `Requests.create_request(user, attrs)` in a `start_async`, never Catalog directly; shared by `DiscoverLive`, `MovieDiscoveryLive`, `EntityDiscoveryLive`); `series_discovery_live.ex` (`request_season` / season-request handlers, both routed through `create_request`); `my_requests_live.ex` (re-request); `Cinder.Requests.WatchlistSync.request_one/2` (background Plex-watchlist sync — also goes through `create_request`, so it inherits the gate and the quota); `requests.ex` `create_request/2`, `create_request_for/4`, `create_pending/2`, `over_quota?/2`, `pending_over_quota?/1`, `approve_target/3` (+ `quota_check/1`), `approve_request/3`, and `lib/cinder/requests/approval/*.ex`; `catalog/movie_catalog.ex` `find_or_create_at_requested/2`, `do_insert_at_requested/2`, `add_movie/1` (re-exported by the delegates-only `catalog.ex`); `catalog/movie_lifecycle.ex` `adopt/3`; `settings.ex` `auto_approve_all?/0` (`get("auto_approve_all") == "true"`, nil → false); `settings_live.ex` auto_approve_all toggle (admin-only write).
 
 **RED FLAGS (flag if exploitable):**
-- A non-admin-reachable LiveView/controller (anything under `live_session :authenticated`, or a new user-open route) calling `Catalog.add_movie/1`, `find_or_create_at_requested/2`, or `find_or_create_series_at_requested/4` directly — bypasses `create_request`.
+- A non-admin-reachable LiveView/controller (a member of `@household_views`, or a new user-open route) calling `Catalog.add_movie/1`, `find_or_create_at_requested/2`, or `find_or_create_series_at_requested/4` directly — bypasses `create_request`.
 - A new `Repo.insert` of a `%Movie{}` at `:requested` (or `%Episode{}`/`%Grab{}` in wanted state) anywhere outside an `Approval` adapter's `create/2` called from `approve_target/3`.
 - `create_pending/2` gaining ANY Catalog call or movie insert — the non-admin path must write only a `:pending` Request.
 - The `create_request/2` → `create_request_for/4` branch weakened: role check removed/inverted, the `or` widened, a non-admin falling into the `{:insert, …}` approval, or `approver_id` defaulting to a user id for a non-admin (it is `nil` unless `user.role == :admin`).
@@ -71,11 +71,10 @@ You have no memory between runs. This prompt tells you what to load and how to o
 
 ## Invariant 2 — Role/route gating
 
-**The property:** every sensitive route lives inside the `:admin` live_session (or a scope piped through `require_admin`), and every authz/attribution decision reads the **server-side** `socket.assigns.current_scope` / `current_user` (or `conn.assigns.current_scope`) — never a client-supplied role/user_id. Role is set server-side only and is never castable from params.
+**The property:** every admin route requires an admin on direct visits and on live navigation, and every authz/attribution decision reads the **server-side** `socket.assigns.current_scope` / `current_user` (or `conn.assigns.current_scope`) — never a client-supplied role/user_id. Role is set server-side only and is never castable from params.
 
 **Route map (read `router.ex` — re-derive it, the route list grows):**
-- `live_session :authenticated`: user-open, on_mount `[Locale, require_authenticated, require_active, require_setup, current_path, pending_requests_badge, operator_holds_badge]` (NO require_admin). Routes today: `/` DiscoverLive, `/my-requests`, `/movie/tmdb/:tmdb_id`, `/series/tmdb/:tmdb_id`, `/person/tmdb/:tmdb_id` and `/collection/tmdb/:tmdb_id` (EntityDiscoveryLive).
-- `live_session :admin`: the same chain plus `{UserAuth, :require_admin}`. Every sensitive route: `/dashboard`, `/activity`, `/settings`, `/requests` (approval queue), `/issues`, `/users`, `/library`, `/library/adopt`, `/movies/:id`, `/series/:id` (monitor toggles), `/calendar`.
+- `live_session :app` authenticates the user and checks that the account is active. Before setup and badge hooks, `UserAuth`'s `:require_app_access` checks the destination `socket.view`. Only `@household_views` skip `:require_admin`. Check each route and action of any view added to that list.
 - `live_session :setup`: require_authenticated + require_admin, **deliberately omits** :require_setup (would loop on `/setup`) and `:require_active`. Route `/setup`.
 - `scope "/admin"`: LiveDashboard, admin-only in EVERY env — `pipe_through [:browser, :require_authenticated_user, :require_admin]` AND an `on_mount [require_authenticated, require_admin]` (the pipeline gates the dead render, the on_mount gates the live socket).
 - `scope "/dev"`: compile-env gated (`Application.compile_env(:cinder, :dev_routes)`) AND `[:browser, :require_authenticated_user, :require_admin]`. Only the Swoosh mailbox preview.
@@ -85,21 +84,21 @@ You have no memory between runs. This prompt tells you what to load and how to o
 - Bare public routes with no auth plug at all: `GET /healthz` (HealthController) and `GET /locale/:locale` (LocaleController, inside `:browser`).
 - RedirectController GETs: `/series`,`/status`,`/grabs`,`/movies` are public 302-only to canonical paths (`/`, `/activity`, `/library`).
 
-**Auth predicates (read `user_auth.ex`):** `on_mount` hooks `:mount_current_scope`, `:require_authenticated`, `:require_active`, `:require_sudo_mode`, `:require_admin` (`admin?(scope)` else halt), `:require_setup`, `:current_path`, `:pending_requests_badge`, `:operator_holds_badge`; plugs `require_authenticated_user/2` and `require_admin/2`; `admin?/1` (the SINGLE source of truth — pattern-matches `%Cinder.Accounts.Scope{user: %{role: :admin}}`, everything else false); `active?/1` (same shape on `%{active: true}`); `enforce_setup?/0` (`Application.get_env(:cinder, :enforce_setup, true)`).
+**Auth predicates (read `user_auth.ex`):** `on_mount` hooks `:mount_current_scope`, `:require_authenticated`, `:require_active`, `:require_sudo_mode`, `:require_app_access`, `:require_admin` (`admin?(scope)` else halt), `:require_setup`, `:current_path`, `:pending_requests_badge`, `:operator_holds_badge`; plugs `require_authenticated_user/2` and `require_admin/2`; `admin?/1` (the SINGLE source of truth — pattern-matches `%Cinder.Accounts.Scope{user: %{role: :admin}}`, everything else false); `active?/1` (same shape on `%{active: true}`); `enforce_setup?/0` (`Application.get_env(:cinder, :enforce_setup, true)`).
 
 **Role assignment (read `accounts.ex` / `user.ex`):** `register_user/2` (first-user-becomes-admin via `count_admins() == 0` inside a txn, applied with `Ecto.Changeset.put_change(:role, role)` and `put_change(:active, bootstrap_admin?)` — server-computed, never from params; the first registration additionally REQUIRES a valid bootstrap token — `valid_bootstrap_token?/1`, constant-time — or the txn rolls back `:invalid_bootstrap_token`); `user.ex` `registration_changeset/3` casts ONLY `[:email, :password]` (`:role` is never castable, and no other user-facing changeset casts it either); `create_user/2` + `update_user_role/3` (admin-managed, `put_change` from server attrs; `update_user_role` re-checks `count_admins() == 0` and rolls back `:last_admin`).
 
 **RED FLAGS:**
-- A new sensitive LiveView (settings/users/dashboard/activity/library/calendar/requests/series-detail/setup or any admin tool) added under `:authenticated` or a fresh scope WITHOUT `{CinderWeb.UserAuth, :require_admin}` in its on_mount chain.
+- A new sensitive LiveView (settings/users/dashboard/activity/library/calendar/requests/series-detail/setup or any admin tool) reachable without the `:require_admin` check, including through a live redirect.
 - A new controller/forward route piped through `:browser` but missing `require_authenticated_user` and/or `require_admin`.
 - A `handle_event`/`mount` reading role, user_id, or admin-ness from params / phx-value instead of `socket.assigns.current_scope` / `current_user`.
 - `registration_changeset` (or any user-facing changeset) adding `:role` to its cast list, or a `put_change(:role, ...)` fed from request params.
-- `enforce_setup` defaulted to false in prod config, or `:require_setup` / `:require_active` dropped from `:authenticated`/`:admin`.
+- `enforce_setup` defaulted to false in prod config, or `:require_setup` / `:require_active` dropped from `:app`.
 - `admin?/1` broadened beyond the exact `%Scope{user: %{role: :admin}}` match, or a second ad-hoc admin check that doesn't read the scope.
-- An admin route moved into `:authenticated`, or `require_admin` removed from on_mount, during a refactor.
+- An admin view added to `@household_views`, or a role check based on a client-supplied path.
 
 **LEGITIMATE — do NOT flag:**
-- `/`, `/my-requests`, `/movie/tmdb/:tmdb_id`, `/series/tmdb/:tmdb_id`, `/person/tmdb/:tmdb_id`, `/collection/tmdb/:tmdb_id` are intentionally user-open (discovery + requester flow); pipeline entry is gated downstream by `Requests.create_request`, not by route role.
+- `/`, `/my-requests`, `/movie/tmdb/:tmdb_id`, `/book/:provider/:foreign_id`, `/series/tmdb/:tmdb_id`, `/person/tmdb/:tmdb_id`, `/collection/tmdb/:tmdb_id` are intentionally user-open (discovery + requester flow); pipeline entry is gated downstream by `Requests.create_request`, not by route role.
 - `/users/register`, `/users/log-in`, `/pending` intentionally public — registration must stay open for first-user-admin, and `/pending` is what a not-yet-activated account sees.
 - `/healthz` public and unauthenticated by design (container/uptime probe).
 - `/users/settings`, confirm-email, `/users/update-password`, `/users/delete-account`, `/users/export` are authenticated-not-admin self-service (act on current user only).

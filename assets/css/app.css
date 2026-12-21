@@ -315,6 +315,17 @@ a:not(.btn):focus-visible {
   outline-offset: 2px;
 }
 
+/* Defer layout and paint for distant Library cards. Reserve space until the
+   browser has measured a row and let focus rings extend beyond the card. */
+:is(#movies-list, #series-list, #books-list) > :not(:focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--library-card-height, 26rem);
+  overflow-clip-margin: 0.5rem;
+}
+#books-list {
+  --library-card-height: 14rem;
+}
+
 /* Poster cards: library_live wraps every media_card in a plain <a> ("block max-w-xs") that
    receives focus, while the .card div inside it never does (no tabindex — nothing here is
    faked-focusable) — so daisyUI's own `.card:focus-visible { outline-color: currentColor }`

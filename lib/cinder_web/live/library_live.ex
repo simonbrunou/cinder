@@ -23,7 +23,7 @@ defmodule CinderWeb.LibraryLive do
   patch uses `replace: true` so a run of select changes doesn't bury the previous page under
   history entries — Back from `/movies/:id` still returns to the sorted list.
 
-  Admin-gated by the `:admin` live_session; every mutation routes through the existing
+  Only admins can open this page. Every mutation routes through the existing
   `Catalog`/`Books` functions. The books tab writes only `Books.pause_target/1` and
   `resume_target/1` — heavier decisions (retry, blocklist, grab) stay on `/books/:id`.
   Live via the `movies` + `series` topics unconditionally, matching how both tabs' counts are
