@@ -4,13 +4,14 @@ defmodule Cinder.SubtitlesTest do
   # and a test overrides only the call it is about (the video's moviehash, a failing write).
   use Cinder.DataCase, async: false
 
-  import Cinder.Test.BarrierFilesystem, only: [fail_once: 1]
+  import Cinder.Test.BarrierFilesystem, only: [fail_in_order: 1, fail_once: 1]
   import Mox
   import ExUnit.CaptureLog
 
   alias Cinder.ConfigCase
   alias Cinder.Library.Filesystem.Disk
   alias Cinder.Subtitles
+  alias Cinder.Subtitles.DownloadRejection
   alias Cinder.Subtitles.Manifest
   alias Cinder.Subtitles.Moviehash
   alias Cinder.Subtitles.TrackRejection
@@ -481,6 +482,181 @@ defmodule Cinder.SubtitlesTest do
     end
   end
 
+  # #2232: a download the timing check refuses is stored by its OpenSubtitles file, and no fetch
+  # downloads it again while the rejection holds. The videos here have no moviehash.
+  describe "a rejected OpenSubtitles download" do
+    @html "<html><body>Error 503</body></html>"
+
+    setup %{video: video} do
+      ConfigCase.put_env(:media_info, Cinder.Library.MediaInfoMock)
+      stub(Cinder.Library.MediaServerMock, :scan, fn :movies -> :ok end)
+      stub_reads(video, {:ok, []}, %{})
+      stub_translate()
+      :ok
+    end
+
+    test "is not downloaded again for 30 days, and a new rejection starts a new 30 days", %{
+      video: video
+    } do
+      stub_provider([result(1, "fr")], %{1 => {:ok, @html}})
+
+      assert downloads(video) == [1]
+      assert downloads(video) == []
+
+      age_rejections!(30 * 86_400 - 60)
+      assert downloads(video) == []
+
+      age_rejections!(30 * 86_400)
+      assert downloads(video) == [1]
+      assert downloads(video) == []
+    end
+
+    test "leaves the next result to the next fetch and fills the missing sidecar meanwhile", %{
+      video: video
+    } do
+      put!(Subtitles.sidecar_path(video, "en"), cue("Hello"))
+      results = [result(1, "fr", downloads: 2), result(2, "fr")]
+      stub_provider(results, %{1 => {:ok, @html}, 2 => {:ok, cue("Bonjour")}})
+
+      assert downloads(video) == [1]
+      assert File.read!(target(video)) == cue("Hello")
+      assert Manifest.read(video).tracks["fr"].origin == "translated"
+
+      assert downloads(video) == [2]
+      assert File.read!(target(video)) == cue("Bonjour")
+      assert Manifest.read(video).tracks["fr"].origin == "opensubtitles_id"
+    end
+
+    # After an empty answer the fallback would replace this sidecar with the embedded track.
+    test "never makes the fallback replace a sidecar that is there", %{video: video} do
+      put!(target(video), cue("Bonjour"))
+
+      put_manifest!(video, %{
+        video_moviehash: nil,
+        tracks: %{"fr" => %{origin: "opensubtitles_id", file: "M.fr.srt"}}
+      })
+
+      stub_reads(video, {:ok, [track(2, "fre")]}, %{2 => {:ok, cue("Track")}})
+      stub_provider([result(1, "fr", moviehash_match: true)], %{1 => {:ok, @html}})
+
+      assert downloads(video) == [1]
+      assert downloads(video) == []
+
+      # A sidecar Cinder cannot look at is not a missing one. The first `lstat` is the mode repair's.
+      failure = %{operation: :lstat, source_contains: "M.fr.srt", reason: :eio}
+      fail_in_order([failure, failure])
+      assert downloads(video) == []
+
+      refute_received {:extract, _index}
+      assert File.read!(target(video)) == cue("Bonjour")
+      assert Manifest.read(video).tracks["fr"].origin == "opensubtitles_id"
+    end
+
+    test "is not a download that failed, which the next fetch tries again", %{video: video} do
+      put!(Subtitles.sidecar_path(video, "en"), cue("Hello"))
+
+      for error <- [{:http, 500}, :quota_exceeded] do
+        stub_provider([result(1, "fr")], %{1 => {:error, error}})
+
+        assert downloads(video) == [1]
+        assert downloads(video) == [1]
+      end
+
+      refute_received {:translate, _language}
+      refute File.exists?(target(video))
+      assert Repo.all(DownloadRejection) == []
+    end
+  end
+
+  # Each source a sidecar is written from (#2232). A copy and a translation fill a missing one only.
+  # The manifest manages the language, so it alone would not keep the placed file.
+  test "a fetch replaces the sidecar it found, not one placed while it read its source", %{
+    tmp_dir: tmp
+  } do
+    ConfigCase.put_env(:media_info, Cinder.Library.MediaInfoMock)
+    stub(Cinder.Library.MediaServerMock, :scan, fn :movies -> :ok end)
+
+    for {source, found?} <- [
+          own_track: true,
+          embedded: true,
+          download: true,
+          own_track: false,
+          embedded: false,
+          download: false,
+          copy: false,
+          translation: false
+        ] do
+      video = Path.join(tmp, "movies/#{source}-#{found?}/M.mkv")
+      put!(video, "video")
+      managed = %{"fr" => %{origin: "opensubtitles_id", file: "M.fr.srt"}}
+      put_manifest!(video, %{video_moviehash: nil, tracks: managed})
+      if found?, do: put!(target(video), cue("Found"))
+      place = fn -> if not found?, do: put!(target(video), cue("Placed")) end
+      criteria = stub_source(source, video, place)
+
+      capture_log(fn -> assert :ok = Subtitles.fetch_missing(criteria, video, :movies) end)
+      written = if found?, do: cue("Source"), else: cue("Placed")
+      assert {source, File.read!(target(video))} == {source, written}
+    end
+  end
+
+  test "marking a sidecar whose check fails keeps the record of its download", %{video: video} do
+    put!(target(video), cue("Bonjour"))
+    managed = %{"fr" => %{origin: "opensubtitles_id", file: "M.fr.srt"}}
+    put_manifest!(video, %{video_moviehash: nil, tracks: managed})
+    fail_once(%{operation: :lstat, source_contains: "M.fr.srt", reason: :eio})
+
+    capture_log(fn -> Subtitles.mark_release_sidecars(video, ["fr"]) end)
+    assert Manifest.read(video).tracks["fr"].origin == "opensubtitles_id"
+  end
+
+  # #2232: `{the default French track's cues, the cues of each sidecar, the lines translated}`. The
+  # sidecars are in languages other than the wanted English. A drawing cue does not count.
+  @default_or_sidecar_rows [
+    {95, [1_899], 1_899},
+    {95, [191], 191},
+    {95, [190], 95},
+    {95, [100, 300], 300},
+    {95, [{:drawings, 500}], 95},
+    {0, [1_899], 95},
+    {nil, [1_899], 95}
+  ]
+
+  test "a default track under half the cues of a sidecar is not the translation source", %{
+    tmp_dir: tmp
+  } do
+    ConfigCase.put_config(Cinder.Subtitles.Provider.OpenSubtitles, languages: "en")
+    ConfigCase.put_env(:media_info, Cinder.Library.MediaInfoMock)
+    stub(Cinder.Library.MediaServerMock, :scan, fn :movies -> :ok end)
+    stub_provider([], %{})
+    test = self()
+
+    # `fr` before `de`, so the sidecar of 100 cues is listed before the one of 300.
+    stub(Cinder.Library.FilesystemMock, :find_files, fn dir ->
+      with {:ok, files} <- Disk.find_files(dir), do: {:ok, Enum.sort(files, :desc)}
+    end)
+
+    stub(Cinder.Subtitles.TranslatorMock, :translate, fn lines, "en" ->
+      send(test, {:lines, length(lines)})
+      {:ok, lines}
+    end)
+
+    for {{count, sidecars, lines} = row, number} <- Enum.with_index(@default_or_sidecar_rows) do
+      video = Path.join(tmp, "movies/D#{number}/M.mkv")
+      put!(video, "video")
+      default = track(2, "fre", default?: true, packet_count: count)
+      default = if count, do: default, else: Map.delete(default, :packet_count)
+      stub_reads(video, {:ok, [default]}, %{2 => {:ok, cues(95)}})
+
+      for {cues, language} <- Enum.zip(sidecars, ["fr", "de"]),
+          do: put!(Subtitles.sidecar_path(video, language), cues(cues))
+
+      extracted = for {:extract, index} <- effects(%{imdb_id: "tt1"}, video), do: index
+      assert_received {:lines, sent}
+      assert {row, sent, extracted} == {row, lines, if(lines == 95, do: [2], else: [])}
+    end
+  end
+
   # #1434: a track the base language of a wanted code with a subtag takes is a tolerated match, so
   # the local fallback extracts it once the search finds nothing.
   test "a wanted pt-br extracts a lone non-forced por track when the search finds nothing", %{
@@ -808,6 +984,92 @@ defmodule Cinder.SubtitlesTest do
   end
 
   defp cue(text), do: "1\n00:00:01,000 --> 00:00:02,000\n#{text}\n\n"
+
+  defp cues({:drawings, count}), do: cues(count, "m 0 0 l 100 0 100 100")
+  defp cues(count), do: cues(count, "Line")
+
+  defp cues(count, text) do
+    Enum.map_join(1..count, fn number ->
+      [hours, minutes, seconds] =
+        for unit <- [3_600, 60, 1],
+            do: number |> div(unit) |> rem(60) |> to_string() |> String.pad_leading(2, "0")
+
+      "#{number}\n#{hours}:#{minutes}:#{seconds},000 --> #{hours}:#{minutes}:#{seconds},500\n" <>
+        "#{text}\n\n"
+    end)
+  end
+
+  # Every search answers `results`, and each download is reported and answered from `files`.
+  defp stub_provider(results, files) do
+    test = self()
+    stub(Cinder.Subtitles.ProviderMock, :search, fn _ -> {:ok, results} end)
+
+    stub(Cinder.Subtitles.ProviderMock, :download, fn file_id ->
+      send(test, {:download, file_id})
+      Map.fetch!(files, file_id)
+    end)
+  end
+
+  # Makes `source` the one a fetch writes `fr` from, runs `place` as it is read, or as its lines
+  # are translated, and returns the criteria of that fetch.
+  defp stub_source(source, video, place) do
+    read = fn ->
+      place.()
+      {:ok, cue("Source")}
+    end
+
+    tracks =
+      case source do
+        :own_track -> [own_track(2, "fre")]
+        :embedded -> [track(2, "fre")]
+        _other -> []
+      end
+
+    if source == :copy, do: put!(Subtitles.sidecar_path(video, "fre"), cue("Source"))
+    if source == :translation, do: put!(Subtitles.sidecar_path(video, "en"), cue("Hello"))
+    results = if source == :download, do: [result(1, "fr", moviehash_match: true)], else: []
+
+    stub(Cinder.Library.MediaInfoMock, :subtitle_tracks, fn ^video -> {:ok, tracks} end)
+    stub(Cinder.Library.MediaInfoMock, :extract_subtitle, fn ^video, 2 -> read.() end)
+    stub(Cinder.Subtitles.ProviderMock, :search, fn _ -> {:ok, results} end)
+    stub(Cinder.Subtitles.ProviderMock, :download, fn 1 -> read.() end)
+
+    stub(Cinder.Library.FilesystemMock, :read, fn path ->
+      if String.ends_with?(path, ".fre.srt"), do: place.()
+      Disk.read(path)
+    end)
+
+    stub(Cinder.Subtitles.TranslatorMock, :translate, fn lines, "fr" ->
+      place.()
+      {:ok, lines}
+    end)
+
+    if source == :own_track,
+      do: %{imdb_id: "tt1", embedded_subtitles: ["fre"]},
+      else: %{imdb_id: "tt1"}
+  end
+
+  # The files one fetch downloads, in order.
+  defp downloads(video) do
+    log =
+      capture_log(fn -> Subtitles.fetch_missing(%{imdb_id: "tt1"}, video, :movies) end)
+
+    refute log =~ "crashed"
+    drain_downloads([])
+  end
+
+  defp drain_downloads(acc) do
+    receive do
+      {:download, file_id} -> drain_downloads([file_id | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp age_rejections!(seconds) do
+    rejected_at = DateTime.add(DateTime.utc_now(:second), -seconds)
+    assert {1, _} = Repo.update_all(DownloadRejection, set: [rejected_at: rejected_at])
+  end
 
   defp removal_log(video) do
     log =

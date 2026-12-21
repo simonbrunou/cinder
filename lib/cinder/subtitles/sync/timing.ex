@@ -32,7 +32,9 @@ defmodule Cinder.Subtitles.Sync.Timing do
 
   # An own track, an embedded track or a default track as a translation source that this rejects
   # is never extracted again for its file (`Cinder.Subtitles.TrackRejection`): accepting more here
-  # means deleting the `:timing` rejections.
+  # means deleting the `:timing` rejections. A download it rejects is not downloaded again for 30
+  # days (`Cinder.Subtitles.DownloadRejection`): accepting more means deleting its rows too, all or
+  # by the `reason` that no longer applies.
   @spec validate(binary(), String.t()) :: :ok | {:error, atom()}
   def validate(source, extension) when is_binary(source) and is_binary(extension) do
     extension = String.downcase(extension)

@@ -581,13 +581,31 @@ When no hash match is available, Cinder falls back to the movie/episode IDs (IMD
 plus season/episode for TV). ID matches are provisional and are rechecked on later sweeps, so a
 later hash-matched subtitle can replace one that may not match an atypical release's framerate.
 
-After an empty successful OpenSubtitles response, Cinder can fall back to an embedded subtitle track
-or an SRT that shipped with the release. It only creates the configured target languages. If that
-local source needs translation, Cinder calls a separately self-hosted LibreTranslate instance; set
-its URL and optional API key in **Subtitles**. LibreTranslate is never contacted when OpenSubtitles
-returns a result or an error.
+When OpenSubtitles gives no file it can use, Cinder can fall back to an embedded subtitle track or
+an SRT next to the video. For each configured language, that fallback runs in two cases:
 
-That fallback passes over a sparse embedded track, one so short beside another track of the video
+- The search answers and lists no result Cinder can use. The fallback then tries to fill a missing
+  sidecar, and it can replace a sidecar Cinder manages with an embedded track.
+- The file Cinder downloads fails the timing check, or each result it can use failed that check in
+  the last 30 days. The fallback then only tries to fill a missing sidecar and leaves an existing
+  one alone.
+
+It does not run when the search fails, or when the download fails with an error or on the spent
+daily quota. If the local source needs translation, Cinder sends its lines to a separately
+self-hosted LibreTranslate instance; set its URL and optional API key in **Subtitles**. Only this
+fallback sends subtitle text to LibreTranslate.
+
+Cinder tries to store each OpenSubtitles file that failed the timing check. For 30 days it does not
+download a stored file again, for any video or language, and picks among the search's other results.
+A fetch downloads at most one file per language, so the next result waits for a later fetch. When
+that one passes, it can replace a sidecar the fallback wrote. No other ID match is downloaded over a
+sidecar that came from one. After the 30 days Cinder can download the rejected file again. Only
+content that fails the timing check again starts a new 30 days: a download that ends in an HTTP
+error does not. The log line `failed validation` says why the file was rejected: an empty body, an
+HTML page, UTF-16 or binary content, or how many of its SRT blocks failed, with the position of the
+first one and the rule it broke. It holds no subtitle text.
+
+The fallback passes over a sparse embedded track, one so short beside another track of the video
 that it may hold only the on-screen signs. A track is sparse when it has fewer than 200 lines and
 fewer than a tenth of the lines of the video's longest text track, and that longest track has at
 least 200. The longest track counts even when it is forced or for the hearing impaired. Cinder
@@ -595,9 +613,11 @@ counts a track's subtitle packets and does not read its text, so the rule is a g
 could not count is never sparse. Cinder neither writes a sparse track as the sidecar nor
 translates it. For a missing sidecar it goes on to the next track in that language, then to a
 subtitle file in that language next to the video. After that, with LibreTranslate set up, it tries
-to translate the first default track that is neither forced nor sparse, or, when it cannot use
-that track, a subtitle file in another language. When none of these gives a subtitle, Cinder
-writes no sidecar, and players can still show the track inside the video.
+to translate the first default track that is neither forced nor sparse. It takes a subtitle file in
+another language instead when it cannot use that track, or when that file has more than twice the
+lines Cinder counted in the track, not counting the file's cues that are only a drawing. When none
+of these gives a subtitle, Cinder writes no sidecar, and players can still show the track inside the
+video.
 Cinder does not remove a sidecar it wrote earlier because it came from a sparse track. To have
 Cinder look for that subtitle again on its next sweep, delete the file.
 
@@ -614,9 +634,11 @@ Candidate subtitles are filtered to exclude **hearing-impaired** and **machine-t
 results; among what's left, the one with the most downloads wins.
 
 **Quota:** a free OpenSubtitles account allows **20 subtitle downloads/day**. Searching doesn't
-count against it, so the 12h sweep re-checking for still-missing subtitles costs nothing extra.
-Once the daily quota is spent, downloads simply stop for the rest of that tick (logged, not
-retried) and resume automatically the next day.
+count against it, so the 12h sweep costs nothing for a subtitle whose search lists no result to
+download. A download can use up quota even when its file then fails the timing check. Once Cinder
+has stored the rejection, later sweeps do not download that file again for 30 days. When a download
+fails on the spent daily quota, the sweep stops there and leaves the remaining languages and titles,
+their local fallback included, to a later sweep. Downloads resume automatically the next day.
 
 **Don't want to hand Cinder OpenSubtitles credentials?** Both Jellyfin and Plex have their own
 subtitle plugins that fetch subtitles independently, with zero Cinder-side configuration — the

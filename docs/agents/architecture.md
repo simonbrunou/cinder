@@ -146,6 +146,8 @@ exceptions each own the tables named here and nothing derived:
   writer of `definitions_update_run`, its runs' outcome.
 - `lib/cinder/subtitles/sweep_run.ex` (`Cinder.Subtitles.SweepRun`) is the one writer of
   `subtitle_sweep_run`, the subtitle sweep's last pass, for `Cinder.Subtitles.Sweeper` (#2115).
+- `lib/cinder/subtitles/download_rejection.ex` (`Cinder.Subtitles.DownloadRejection`) is the one
+  writer of `subtitle_download_rejections`, the downloads that failed the timing check (#2232).
 
 A new exception is legitimate only when a plan calls it out. When it lands, add it to this list.
 

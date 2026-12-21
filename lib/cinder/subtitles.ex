@@ -9,12 +9,13 @@ defmodule Cinder.Subtitles do
   require Logger
   alias Cinder.Catalog.{Episode, Movie, Series}
   alias Cinder.Library.Sidecars
-  alias Cinder.Subtitles.{Fetcher, Manifest, Moviehash, OwnTrack, SidecarTransaction}
-  alias Cinder.Subtitles.{Srt, TrackProbe, TrackRejection, WantedLanguage}
-  alias Cinder.Subtitles.Sync.{Timing, Worker}
+  alias Cinder.Subtitles.{DownloadRejection, Fetcher, Manifest, Moviehash, OwnTrack}
+  alias Cinder.Subtitles.{SidecarTransaction, Srt, TrackProbe, TrackRejection, WantedLanguage}
+  alias Cinder.Subtitles.Sync.{Timing, TimingGrammar, Worker}
 
   # Book roots must never authorize subtitle sidecar reads, writes or deletes.
-  import Cinder.Subtitles.SafeFile, only: [fs: 0, safe_destination: 1, sha256: 1]
+  import Cinder.Subtitles.SafeFile,
+    only: [check_destination: 1, fs: 0, safe_destination: 1, sha256: 1]
 
   @doc """
   Subtitle-search criteria for a movie: imdb + tmdb id (the provider prefers imdb), plus the
@@ -71,7 +72,7 @@ defmodule Cinder.Subtitles do
 
   defp scene_numbering(_episode), do: nil
 
-  @doc "Configured subtitle languages (downcased). `[]` — feature off — when the setting is blank."
+  @doc "Configured subtitle languages (downcased, each once). `[]` — feature off — when the setting is blank."
   @spec wanted_languages() :: [String.t()]
   def wanted_languages do
     provider_config()
@@ -80,6 +81,7 @@ defmodule Cinder.Subtitles do
     |> String.split(",", trim: true)
     |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
     |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
   end
 
   @doc "The ordinary media-server sidecar path: `video.lang.srt`."
@@ -188,9 +190,10 @@ defmodule Cinder.Subtitles do
   defp own_track(criteria_base, video_path, kind, language, moviehash, state, cache) do
     target = sidecar_path(video_path, language)
 
-    if OwnTrack.wanted?(criteria_base, language) and own_track_time?(criteria_base) and
-         writable?(state, language, sidecar_exists?(target)) and
-         not Manifest.manual_sync?(state, language) do
+    with true <- OwnTrack.wanted?(criteria_base, language) and own_track_time?(criteria_base),
+         exists? = sidecar_exists?(target),
+         true <- writable?(state, language, exists?),
+         false <- Manifest.manual_sync?(state, language) do
       {tracks, cache} = subtitle_tracks(video_path, moviehash, cache)
       enqueue = if Map.get(criteria_base, :fresh), do: :fresh, else: :background
       track = OwnTrack.select(tracks, language)
@@ -198,7 +201,8 @@ defmodule Cinder.Subtitles do
       case timed_content(video_path, moviehash, track, cache) do
         {{:ok, content}, cache} ->
           commit(video_path, kind, language, moviehash, "own_track", target, content,
-            enqueue: enqueue
+            enqueue: enqueue,
+            missing?: not exists?
           )
 
           {:committed, cache}
@@ -207,7 +211,7 @@ defmodule Cinder.Subtitles do
           {:none, cache}
       end
     else
-      {:none, cache}
+      _skipped -> {:none, cache}
     end
   end
 
@@ -263,6 +267,9 @@ defmodule Cinder.Subtitles do
           {:id, result} ->
             provider_result(result, :id, video_path, kind, language, moviehash, state, cache)
 
+          :rejected ->
+            fill_missing(video_path, kind, language, moviehash, state, cache)
+
           nil ->
             local_fallback(video_path, kind, language, moviehash, state, cache)
         end
@@ -301,26 +308,29 @@ defmodule Cinder.Subtitles do
         {:ok, cache}
 
       true ->
-        download_and_commit(result, match, video_path, kind, language, moviehash, target, cache)
+        origin = if match == :hash, do: "opensubtitles_hash", else: "opensubtitles_id"
+        pick = %{file_id: result.file_id, origin: origin, missing?: not exists?}
+        download_and_commit(pick, video_path, kind, language, moviehash, state, cache)
     end
   end
 
-  defp download_and_commit(result, match, video_path, kind, language, moviehash, target, cache) do
-    case provider().download(result.file_id) do
-      {:ok, content} ->
-        origin = if match == :hash, do: "opensubtitles_hash", else: "opensubtitles_id"
+  defp download_and_commit(pick, video_path, kind, language, moviehash, state, cache) do
+    target = sidecar_path(video_path, language)
 
+    case provider().download(pick.file_id) do
+      {:ok, content} ->
         case Timing.validate(content, Path.extname(target)) do
           :ok ->
-            commit(video_path, kind, language, moviehash, origin, target, content)
-
-          {:error, reason} ->
-            Logger.warning(
-              "subtitle download for #{video_path} (#{language}) failed validation: #{inspect(reason)}"
+            commit(video_path, kind, language, moviehash, pick.origin, target, content,
+              missing?: pick.missing?
             )
-        end
 
-        {:ok, cache}
+            {:ok, cache}
+
+          {:error, _reason} ->
+            reject_download(pick.file_id, content, video_path, language)
+            fill_missing(video_path, kind, language, moviehash, state, cache)
+        end
 
       {:error, :quota_exceeded} ->
         Logger.info("OpenSubtitles daily download quota reached; pausing subtitle fetch this run")
@@ -342,6 +352,28 @@ defmodule Cinder.Subtitles do
     end
   end
 
+  # The next fetch then picks another result (`best/2`), so a fetch downloads at most one file per
+  # language. The log says which rule failed, never the text (#2232).
+  defp reject_download(file_id, content, video_path, language) do
+    {code, fault} = TimingGrammar.srt_fault(content)
+
+    Logger.warning(
+      "subtitle download #{file_id} for #{video_path} (#{language}) failed validation: #{fault}"
+    )
+
+    DownloadRejection.reject(file_id, code)
+  end
+
+  # The local fallback when the search has results but each one it could use is rejected, now or
+  # earlier (#2232). It fills a missing sidecar only. After an empty answer the fallback can also
+  # replace an `opensubtitles_id` sidecar with an embedded track. Here a later result would
+  # replace that track again, and so on.
+  defp fill_missing(video_path, kind, language, moviehash, state, cache) do
+    if sidecar_exists?(sidecar_path(video_path, language)),
+      do: {:ok, cache},
+      else: local_fallback(video_path, kind, language, moviehash, state, cache)
+  end
+
   # The search ran first, so an OpenSubtitles match still replaces an embedded sidecar.
   defp local_fallback(video_path, kind, language, moviehash, state, cache) do
     target = sidecar_path(video_path, language)
@@ -357,11 +389,12 @@ defmodule Cinder.Subtitles do
       case source do
         {:embedded, content, index} ->
           commit(video_path, kind, language, moviehash, "embedded", target, content,
-            source_track: index
+            source_track: index,
+            missing?: not exists?
           )
 
         {:direct, content, origin} ->
-          commit(video_path, kind, language, moviehash, origin, target, content)
+          commit(video_path, kind, language, moviehash, origin, target, content, missing?: true)
 
         {:translate, srt} ->
           translate_and_commit(video_path, kind, language, moviehash, target, srt)
@@ -497,8 +530,9 @@ defmodule Cinder.Subtitles do
   # A sidecar in the language is copied first (`sidecar_source/4`): a subtitle written in the
   # language beats a machine translation (#523, #1308). Only when the copy takes nothing is the
   # default track the translation source, then a sidecar in another language
-  # (`translation_sidecar/4`). So a copy leaves the default track unextracted and the translator
-  # uncalled for this language.
+  # (`translation_sidecar/5`), unless such a sidecar outnumbers it (`OwnTrack.outnumbered?/2`,
+  # #2232). So a copy leaves the default track unextracted and the translator uncalled for this
+  # language.
   #
   # The default track is only a translation source, so it is not extracted when no translation
   # can come of it (#861). Every sweep used to extract it and drop the result. With no translator,
@@ -519,9 +553,16 @@ defmodule Cinder.Subtitles do
     if is_nil(track) or not translator().configured?() do
       translation_sidecar(video_path, language, candidates, cache)
     else
-      case default_srt(video_path, moviehash, track, cache) do
+      # A sidecar written before #2233 can hold drawing cues, which no translation sends.
+      outnumbers? = &OwnTrack.outnumbered?(track, length(Srt.without_drawings(&1).cues))
+
+      with {nil, cache} <-
+             translation_sidecar(video_path, language, candidates, cache, outnumbers?),
+           {:none, cache} <- default_srt(video_path, moviehash, track, cache) do
+        translation_sidecar(video_path, language, candidates, cache)
+      else
+        {{:translate, _srt}, _cache} = longer_sidecar -> longer_sidecar
         {{:ok, srt}, cache} -> {{:translate, srt}, cache}
-        {:none, cache} -> translation_sidecar(video_path, language, candidates, cache)
       end
     end
   end
@@ -607,7 +648,7 @@ defmodule Cinder.Subtitles do
   # A same-language sidecar with no flag wins over a hearing-impaired one, as in
   # `Cinder.Subtitles.OwnTrack.select/2`. One that cannot be read or fails the timing check is
   # passed over for the next one (#1109), as the embedded cascade passes over a track. With none
-  # left, it answers the sidecars other than the target, where `translation_sidecar/4` looks for a
+  # left, it answers the sidecars other than the target, where `translation_sidecar/5` looks for a
   # translation source among the other languages.
   defp sidecar_source(video_path, language, target, cache) do
     {sidecars, cache} = srt_sidecars(video_path, cache)
@@ -635,14 +676,17 @@ defmodule Cinder.Subtitles do
   # check and parses (#1270). One in the wanted language is left out: the copy passed it over, and
   # translating it would write it into its own language with origin `translated`. The pick is made
   # for each wanted language, so the source picked for one is never taken for the language it is
-  # in.
-  defp translation_sidecar(video_path, language, candidates, cache) do
+  # in. `use?` can refuse a parsed one, and the next is then tried.
+  defp translation_sidecar(video_path, language, candidates, cache, use? \\ fn _srt -> true end) do
     candidates
     |> Enum.reject(fn {path, _flags} -> WantedLanguage.sidecar?(language, path) end)
     |> Enum.reduce_while({nil, cache}, fn {path, _flags}, {nil, cache} ->
-      case sidecar_srt(video_path, path, cache) do
-        {{:ok, srt}, cache} -> {:halt, {{:translate, srt}, cache}}
-        {:none, cache} -> {:cont, {nil, cache}}
+      {result, cache} = sidecar_srt(video_path, path, cache)
+
+      with {:ok, srt} <- result, true <- use?.(srt) do
+        {:halt, {{:translate, srt}, cache}}
+      else
+        _unusable -> {:cont, {nil, cache}}
       end
     end)
   end
@@ -792,7 +836,9 @@ defmodule Cinder.Subtitles do
   defp commit_translation(video_path, kind, language, moviehash, target, rendered) do
     case Timing.validate(rendered, ".srt") do
       :ok ->
-        commit(video_path, kind, language, moviehash, "translated", target, rendered)
+        commit(video_path, kind, language, moviehash, "translated", target, rendered,
+          missing?: true
+        )
 
       {:error, reason} ->
         Logger.warning(
@@ -802,14 +848,16 @@ defmodule Cinder.Subtitles do
     end
   end
 
-  # `opts`: `enqueue:` (`:fresh`, the default, or `:background`) and `source_track:`, the embedded
-  # track the content came from.
-  defp commit(video_path, kind, language, moviehash, origin, target, content, opts \\ []) do
+  # `opts`: `enqueue:` (`:fresh`, the default, or `:background`), and `source_track:` and
+  # `missing?:` as `SidecarTransaction.replace/5` takes them. A sidecar that appeared since the
+  # fetch found none is the user's, and a copy or a translation is made for a missing one only.
+  defp commit(video_path, kind, language, moviehash, origin, target, content, opts) do
     sidecar = %{video_path: video_path, sidecar_path: target, language: language}
+    {enqueue, opts} = Keyword.pop(opts, :enqueue, :fresh)
 
-    case SidecarTransaction.replace(sidecar, content, origin, moviehash, opts[:source_track]) do
+    case SidecarTransaction.replace(sidecar, content, origin, moviehash, opts) do
       :ok ->
-        after_commit(video_path, kind, language, origin, Keyword.get(opts, :enqueue, :fresh))
+        after_commit(video_path, kind, language, origin, enqueue)
 
       {:error, {:manifest, error}} ->
         Logger.warning(
@@ -858,32 +906,59 @@ defmodule Cinder.Subtitles do
     end
   end
 
+  # The result to download, or `:rejected` when each one the language could use holds a rejection
+  # (`DownloadRejection`), or nil when there is none. The search answer is a remote service's, so a
+  # `file_id` that is neither an integer nor a string is not one it could use.
   defp best(results, language) do
-    candidates =
+    usable =
       Enum.filter(results, fn result ->
         candidate_language = Map.get(result, :language)
 
         is_binary(candidate_language) and String.downcase(candidate_language) == language and
           not Map.get(result, :hearing_impaired, false) and
-          not Map.get(result, :ai_translated, false) and not is_nil(Map.get(result, :file_id))
+          not Map.get(result, :ai_translated, false) and file_id?(Map.get(result, :file_id))
       end)
 
+    candidates = DownloadRejection.without_held(usable)
+
     case Enum.filter(candidates, &Map.get(&1, :moviehash_match, false)) do
+      [] when candidates == [] and usable != [] -> :rejected
       [] -> candidates |> Enum.max_by(&Map.get(&1, :downloads, 0), fn -> nil end) |> tag(:id)
       matches -> matches |> Enum.max_by(&Map.get(&1, :downloads, 0)) |> tag(:hash)
     end
   end
+
+  defp file_id?(file_id), do: is_integer(file_id) or is_binary(file_id)
 
   defp tag(nil, _match), do: nil
   defp tag(result, match), do: {match, result}
 
   defp writable?(state, language, exists?), do: not exists? or Manifest.managed?(state, language)
 
-  defp sidecar_exists?(path) do
-    with {:ok, path} <- safe_destination(path),
-         {:ok, _stat} <- fs().lstat(path),
-         do: true,
-         else: (_ -> false)
+  # Only a confirmed absence counts as missing. A path that cannot be checked, or that Cinder may
+  # not write, may hold the user's subtitle, so it counts as there (#2232).
+  defp sidecar_exists?(target) do
+    case sidecar_state(target) do
+      :present ->
+        true
+
+      :missing ->
+        false
+
+      {:unknown, reason} ->
+        Logger.warning("subtitle sidecar check failed for #{target}: #{inspect(reason)}")
+        true
+    end
+  end
+
+  defp sidecar_state(target) do
+    with {:ok, path} <- check_destination(target),
+         {:ok, _stat} <- fs().lstat(path) do
+      :present
+    else
+      {:error, :enoent} -> :missing
+      {:error, reason} -> {:unknown, reason}
+    end
   end
 
   defp with_moviehash(criteria_base, video_path) do
@@ -980,7 +1055,7 @@ defmodule Cinder.Subtitles do
   end
 
   defp put_release_sidecar(video_path, moviehash, language, target, markable, state) do
-    if sidecar_exists?(target) and markable?(markable, state, language, target) and
+    if sidecar_state(target) == :present and markable?(markable, state, language, target) and
          not keep_registered?(state, moviehash, language, target) do
       case Manifest.put(
              video_path,

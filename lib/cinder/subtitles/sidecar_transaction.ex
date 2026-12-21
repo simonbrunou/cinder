@@ -267,17 +267,18 @@ defmodule Cinder.Subtitles.SidecarTransaction do
   `{:error, {:write, error}}` and `{:error, {:manifest, error}}` carry the failing call's own
   return value.
 
-  `source_track` is the index of the embedded track the bytes came from, recorded for origin
-  `embedded` only.
+  Options: `source_track:`, the index of the embedded track the bytes came from, recorded for
+  origin `embedded` only; `missing?: true`, when the caller found no sidecar. One the snapshot sees
+  then appeared since, so it is left alone too (#2232).
   """
-  @spec replace(sidecar(), iodata(), String.t(), String.t() | nil, non_neg_integer() | nil) ::
+  @spec replace(sidecar(), iodata(), String.t(), String.t() | nil, keyword()) ::
           :ok | {:error, {:write | :manifest, term()}}
   def replace(
         %{video_path: video_path, language: language} = sidecar,
         content,
         origin,
         moviehash,
-        source_track \\ nil
+        opts \\ []
       ) do
     content = IO.iodata_to_binary(content)
 
@@ -288,7 +289,7 @@ defmodule Cinder.Subtitles.SidecarTransaction do
         previous_sync =
           Manifest.replacement_cleanup_sync(state, language) || Manifest.sync(state, language)
 
-        publish_replacement(sidecar, content, origin, moviehash, source_track, previous_sync)
+        publish_replacement(sidecar, content, origin, moviehash, opts, previous_sync)
 
       error ->
         {:error, {:manifest, error}}
@@ -300,10 +301,11 @@ defmodule Cinder.Subtitles.SidecarTransaction do
          content,
          origin,
          moviehash,
-         source_track,
+         opts,
          previous_sync
        ) do
     with {:ok, previous} <- snapshot(target),
+         :ok <- replaceable(previous, Keyword.get(opts, :missing?, false)),
          :ok <- publish_fetched(target, previous, content) do
       case Manifest.put(
              video_path,
@@ -313,7 +315,7 @@ defmodule Cinder.Subtitles.SidecarTransaction do
              target,
              sha256(content),
              previous_sync,
-             source_track
+             opts[:source_track]
            ) do
         :ok ->
           retire_replaced(video_path, language, target, previous_sync)
@@ -342,6 +344,9 @@ defmodule Cinder.Subtitles.SidecarTransaction do
         :ok
     end
   end
+
+  defp replaceable(bytes, true) when is_binary(bytes), do: {:error, :concurrent_change}
+  defp replaceable(_previous, _missing?), do: :ok
 
   # The sidecar's bytes, or `:absent`: what `AtomicFile.swap/3` publishes from.
   defp snapshot(target) do

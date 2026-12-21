@@ -10,7 +10,8 @@ defmodule Cinder.Subtitles.OwnTrack do
   impaired is preferred, then the longest.
 
   The same minimum tells a sparse track from a full one (`sparse?/2`), for the fallback that takes
-  shorter tracks when the search finds nothing.
+  shorter tracks when OpenSubtitles gives no file it can use. `outnumbered?/2` compares the default
+  track with a sidecar for the same fallback.
   """
 
   alias Cinder.Subtitles.WantedLanguage
@@ -73,6 +74,18 @@ defmodule Cinder.Subtitles.OwnTrack do
     largest = tracks |> Enum.map(&cue_count/1) |> Enum.max(fn -> 0 end)
 
     count > 0 and count < @min_cues and largest >= @min_cues and count * @sparse_ratio < largest
+  end
+
+  @doc """
+  Whether `track`, as a translation source, holds under half the `cues` of a sidecar that could be
+  translated instead (#2232): a default track of 95 cues beside a sidecar of 1,899. `sparse?/2`
+  cannot tell such a track when the file has no longer one. A count of 0 or an absent one is
+  unknown, so that track is never outnumbered.
+  """
+  @spec outnumbered?(map(), non_neg_integer()) :: boolean()
+  def outnumbered?(track, cues) do
+    count = cue_count(track)
+    count > 0 and count * 2 < cues
   end
 
   defp cue_count(track), do: Map.get(track, :packet_count, 0)

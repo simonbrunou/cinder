@@ -13,6 +13,7 @@
   passes over one it cannot read or that fails the timing check. When it copies a file, it does not
   extract the default track to translate it for that subtitle and does not call LibreTranslate for
   it. Only when it copies none does it try to translate the first default track that is neither
-  forced nor sparse (#2237), then, when it cannot use that track, a subtitle file in another
-  language, as before. This change does not replace a subtitle Cinder translated earlier while such
-  a file sat beside the video.
+  forced nor sparse (#2237), or a subtitle file in another language when it cannot use that track,
+  as before, or when that file has more than twice the track's cues, not counting the file's cues
+  that are only a drawing (#2232). This change does not replace a subtitle Cinder translated earlier
+  while such a file sat beside the video.
