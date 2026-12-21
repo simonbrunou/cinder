@@ -68,6 +68,7 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
 
   alias Cinder.Acquisition.Language
   alias Cinder.BoundedCommand
+  alias Cinder.Library.MediaInfo.AssDrawings
   alias Cinder.LowPriority
 
   @ignored ~w(und unknown)
@@ -100,7 +101,8 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
   # evicted per file with `posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` (no root needed; verified
   # 0 resident pages via `fincore` before each run) so every read actually hits disk. This exact
   # `subtitle_track_args/1` command, cold: 0.31s/0.66s/1.48s across the three sizes — linear in
-  # file size, user-CPU alone holding at ~0.02-0.03s/GB throughout; `ffmpeg_args/2` below showed
+  # file size, user-CPU alone holding at ~0.02-0.03s/GB throughout; the extraction command (then
+  # SRT output only, before #2233 added the ASS copy of `ffmpeg_args/3`) showed
   # the identical linear, CPU-negligible shape (0.27s/0.68s/1.50s cold). So this bound is sized by
   # I/O THROUGHPUT, not CPU or packet count — extrapolating the measured CPU rate to 80GB adds
   # only ~2s against the ~1024s I/O term below. The one number that arithmetic still can't touch —
@@ -131,7 +133,7 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
   # have taken anyway.
   #
   # `extract_subtitle/2` shares this exact bound and reasoning, not `probe/1`/`probe_policy/1`'s
-  # 10s: `ffmpeg_args/2` (`-i <path> -map 0:<index> -c:s srt -f srt pipe:1`) has to demux the
+  # 10s: `ffmpeg_args/3` (`-i <path> -map 0:<index> -c:s srt -f srt pipe:1 ...`) has to demux the
   # whole input from start to EOF to extract a COMPLETE subtitle track, for the same reason
   # `-count_packets` does — a subtitle stream's packets are interleaved with every other stream's
   # throughout the container, not stored contiguously. The cold-cache measurement above (0.27s/
@@ -149,6 +151,11 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
   # prod box (measured 2026-10-13), so about 7 minutes per 45-minute episode and 20+ for a long
   # film. 90 minutes leaves room for a 3-hour film on a busy box.
   @shot_changes_timeout_ms 5_400_000
+  # The second step of `extract_subtitle/2` converts the extracted ASS, with its drawings removed,
+  # and never reads the video. Monogatari S00E18's `en` sidecar, drawings included, held 14.3 MB
+  # (#2233). On the dev host, during a full `mix test`, ffmpeg 9.1 converted an 18 MB ASS of
+  # 150,000 events in 2.2 s.
+  @drawing_strip_timeout_ms 60_000
 
   @impl true
   def probe(path), do: run_probe(path, &parse/1)
@@ -197,17 +204,75 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
     e -> {:error, e}
   end
 
+  # One read of the video writes the track twice: as SRT on stdout, and as ASS to a temporary file,
+  # where the `\\p` tags that mark a vector drawing survive (#2233). The SRT comes back as it is
+  # when the ASS holds no drawing text. Otherwise the drawings leave the ASS, and a second ffmpeg
+  # run, under its own deadline, converts that small file to SRT. ASS times hold hundredths of a
+  # second, so that SRT's times are rounded to 10 ms. Any failure of that step is the extraction's
+  # error: the SRT with the drawings in it never comes back.
   @impl true
   def extract_subtitle(path, index) do
-    with {:ok, {executable, args}} <- low_priority(ffmpeg_bin(), ffmpeg_args(path, index)) do
-      case run_stderr_apart(executable, args, extract_timeout_ms()) do
-        {:ok, out} -> {:ok, out}
-        {:exit, code, stderr} -> {:error, {:ffmpeg_exit, code, stderr}}
-        {:error, _reason} = error -> error
+    ass_path = temp_path("ass")
+
+    try do
+      with {:ok, {executable, args}} <-
+             low_priority(ffmpeg_bin(), ffmpeg_args(path, index, ass_path)),
+           {:ok, srt} <- run_ffmpeg(executable, args, extract_timeout_ms()) do
+        without_drawings(srt, ass_path)
       end
+    after
+      File.rm(ass_path)
     end
   rescue
     e -> {:error, e}
+  end
+
+  # No cue, so no drawing to remove: the ASS is not read.
+  defp without_drawings("", _ass_path), do: {:ok, ""}
+
+  defp without_drawings(srt, ass_path) do
+    with {:ok, ass} <- read_ass(ass_path) do
+      case AssDrawings.strip(ass) do
+        :unchanged -> {:ok, srt}
+        {:ok, stripped} -> convert_stripped(stripped, ass_path)
+      end
+    end
+  end
+
+  defp read_ass(ass_path) do
+    case File.read(ass_path) do
+      {:ok, ass} -> {:ok, ass}
+      {:error, reason} -> {:error, {:ass_copy, reason}}
+    end
+  end
+
+  defp convert_stripped(stripped, ass_path) do
+    with :ok <- write_ass(ass_path, stripped),
+         {:ok, {executable, args}} <- low_priority(ffmpeg_bin(), stripped_args(ass_path)) do
+      run_ffmpeg(executable, args, drawing_strip_timeout_ms())
+    end
+  end
+
+  defp write_ass(ass_path, stripped) do
+    case File.write(ass_path, stripped) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:ass_copy, reason}}
+    end
+  end
+
+  defp run_ffmpeg(executable, args, timeout_ms) do
+    case run_stderr_apart(executable, args, timeout_ms) do
+      {:ok, out} -> {:ok, out}
+      {:exit, code, stderr} -> {:error, {:ffmpeg_exit, code, stderr}}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  # `unique_integer/1` starts over with each VM, so the time keeps a name apart from a file that a
+  # killed VM left behind.
+  defp temp_path(extension) do
+    name = "cinder-ffmpeg-#{System.os_time()}-#{System.unique_integer([:positive])}.#{extension}"
+    Path.join(System.tmp_dir!(), name)
   end
 
   # Runs the command with its stderr in a temporary file, so stdout holds only what it prints
@@ -218,8 +283,7 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
   # itself, not a shell. The bound kills the whole process group too (#876), which would also
   # reach a reader the shell ran without `exec`.
   defp run_stderr_apart(executable, args, timeout_ms) do
-    stderr_path =
-      Path.join(System.tmp_dir!(), "cinder-ffmpeg-#{System.unique_integer([:positive])}.stderr")
+    stderr_path = temp_path("stderr")
 
     try do
       case run_bounded(
@@ -478,22 +542,15 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
 
   defp packet_count(_stream), do: 0
 
-  defp ffmpeg_args(path, index) do
-    [
-      "-nostdin",
-      "-v",
-      "error",
-      "-i",
-      path,
-      "-map",
-      "0:#{index}",
-      "-c:s",
-      "srt",
-      "-f",
-      "srt",
-      "pipe:1"
-    ]
+  # No `-y`: the ASS path is new, and ffmpeg refuses to write over a file that appeared there.
+  defp ffmpeg_args(path, index, ass_path) do
+    ["-nostdin", "-v", "error", "-i", path] ++
+      ["-map", "0:#{index}", "-c:s", "srt", "-f", "srt", "pipe:1"] ++
+      ["-map", "0:#{index}", "-c:s", "ass", "-f", "ass", ass_path]
   end
+
+  defp stripped_args(ass_path),
+    do: ["-nostdin", "-v", "error", "-i", ass_path, "-c:s", "srt", "-f", "srt", "pipe:1"]
 
   # Deliberately NOT canonicalized through Language.normalize/1: that collapses "chi"/"zho"
   # (ambiguous between "zh" and Cantonese's "cn") down to one value, indistinguishable from an
@@ -538,6 +595,9 @@ defmodule Cinder.Library.MediaInfo.Ffprobe do
 
   defp extract_timeout_ms,
     do: Application.get_env(:cinder, :ffmpeg_extract_timeout_ms, @extract_timeout_ms)
+
+  defp drawing_strip_timeout_ms,
+    do: Application.get_env(:cinder, :ffmpeg_drawing_strip_timeout_ms, @drawing_strip_timeout_ms)
 
   defp shot_changes_timeout_ms,
     do: Application.get_env(:cinder, :ffmpeg_shot_changes_timeout_ms, @shot_changes_timeout_ms)

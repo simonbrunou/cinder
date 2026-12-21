@@ -2,6 +2,8 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
   use ExUnit.Case, async: false
 
   alias Cinder.Acquisition.Language
+  alias Cinder.BoundedCommand
+  alias Cinder.CallTrace
   alias Cinder.ConfigCase
   alias Cinder.Library.{MediaInfo.Ffprobe, PolicyVerifier}
   alias Cinder.Test.OsProcess
@@ -344,6 +346,32 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
     assert_gone_if_recorded(pidfile)
   end
 
+  # #2233: once the extraction finds a drawing in its ASS copy, a second ffmpeg run converts that
+  # copy without the drawing, under its own deadline of one minute. A strip past it is the
+  # extraction's error, never the SRT with the drawing in it, and the copy is removed.
+  @tag :tmp_dir
+  @tag timeout: 30_000
+  test "extract_subtitle/2 kills a hung drawing strip and removes its ASS copy", %{tmp_dir: tmp} do
+    use_drawing_ffmpeg(tmp, "printf stripped")
+
+    {result, calls} =
+      CallTrace.calls({BoundedCommand, :run, 4}, fn ->
+        Ffprobe.extract_subtitle("/media/movie.mkv", 2)
+      end)
+
+    assert result == {:ok, "stripped"}
+    assert [_extraction, %{args: [_executable, _args, 60_000, _opts]}] = calls
+
+    pidfile = Path.join(tmp, "ffmpeg.pid")
+    use_drawing_ffmpeg(tmp, "echo $$ > \"$0.pid\"\nexec sleep 30")
+    ConfigCase.put_env(:ffmpeg_drawing_strip_timeout_ms, @pid_bound_ms)
+
+    assert Ffprobe.extract_subtitle("/media/movie.mkv", 2) == {:error, :timeout}
+
+    assert_gone_if_recorded(pidfile)
+    refute File.exists?(tmp |> Path.join("ffmpeg.ass-path") |> File.read!())
+  end
+
   test "subtitle_tracks/1 surfaces a missing binary as an error instead of crashing" do
     Application.put_env(:cinder, :ffprobe_bin, "definitely-not-a-real-binary")
     assert {:error, %ErlangError{original: :enoent}} = Ffprobe.subtitle_tracks("/media/movie.mkv")
@@ -416,6 +444,25 @@ defmodule Cinder.Library.MediaInfo.FfprobeTest do
     File.write!(path, "#!/bin/sh\n#{script}\n")
     File.chmod!(path, 0o755)
     ConfigCase.put_env(key, path)
+  end
+
+  # An ffmpeg whose extraction prints one cue and writes an ASS copy holding a drawing, with the
+  # copy's path in `ffmpeg.ass-path`. Its second run, the one with no `-map`, runs `strip`. The
+  # stub names its own files through `$0`, which an apostrophe in `tmp_dir` cannot break.
+  defp use_drawing_ffmpeg(tmp, strip) do
+    use_ffmpeg_bin(tmp, """
+    case " $* " in
+      *" -map "*)
+        for arg; do ass=$arg; done
+        printf '%s' "$ass" > "$0.ass-path"
+        printf '1\\n00:00:01,000 --> 00:00:02,000\\nm 0 0 l 1 1\\n\\n'
+        printf 'Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\\\p1}m 0 0 l 1 1\\n' > "$ass"
+        ;;
+      *)
+        #{strip}
+        ;;
+    esac
+    """)
   end
 
   defp use_hanging_ffprobe(tmp) do

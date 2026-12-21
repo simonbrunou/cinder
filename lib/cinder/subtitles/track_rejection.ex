@@ -17,6 +17,10 @@ defmodule Cinder.Subtitles.TrackRejection do
   busy or failing disk makes ffmpeg exit the same way a damaged file does, so the next sweep
   tries again. A change that makes a check accept content it used to reject must delete that
   check's rows in a migration, or the tracks it now accepts are never extracted again.
+
+  One change has no such migration. Since #2233 the extraction leaves ASS vector drawings out, so
+  a track rejected for a drawing with a blank line inside its cue can now pass both checks.
+  Triage decided on #2233 to keep those rows: such a track stays rejected for its file.
   """
   use Ecto.Schema
 

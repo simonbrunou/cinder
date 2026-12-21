@@ -587,6 +587,15 @@ local source needs translation, Cinder calls a separately self-hosted LibreTrans
 its URL and optional API key in **Subtitles**. LibreTranslate is never contacted when OpenSubtitles
 returns a result or an error.
 
+An ASS track can hold vector drawings: shapes written as commands such as `m 0 0 l 100 0`, marked
+by a `\p1` tag. Cinder leaves them out of every track it extracts, whether for the video's own
+track, the embedded fallback or a translation. An event that held only a drawing gives no cue, and
+dialogue in the same event stays. Before a translation, Cinder also drops each cue of the source
+that is only a drawing, a move then more drawing commands. LibreTranslate receives no such cue,
+and the translated sidecar holds none. Cinder does not rewrite a sidecar written before this
+change to take its drawings out. Used as a translation source, such a sidecar still sends a
+drawing that shares its cue with dialogue, since the tag that marked the drawing is gone.
+
 Candidate subtitles are filtered to exclude **hearing-impaired** and **machine-translated**
 results; among what's left, the one with the most downloads wins.
 

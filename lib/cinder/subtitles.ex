@@ -738,7 +738,22 @@ defmodule Cinder.Subtitles do
     end
   end
 
+  # A cue that is only a drawing is neither sent nor written (#2233). The extraction drops drawings
+  # from the default track, but a sidecar written before that can still hold them.
   defp translate_and_commit(video_path, kind, language, moviehash, target, srt) do
+    case Srt.without_drawings(srt) do
+      %Srt{cues: []} ->
+        Logger.info(
+          "subtitle translation for #{video_path} (#{language}) skipped: " <>
+            "its source holds only drawings"
+        )
+
+      srt ->
+        translate_cues(video_path, kind, language, moviehash, target, srt)
+    end
+  end
+
+  defp translate_cues(video_path, kind, language, moviehash, target, srt) do
     case translator().translate(Srt.dialogue(srt), language) do
       {:ok, translated} ->
         case Srt.render(srt, translated) do
