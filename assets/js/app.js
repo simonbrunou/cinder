@@ -177,6 +177,10 @@ window.addEventListener("phx:page-loading-start", ({detail}) => {
   if (detail?.kind === "redirect") document.getElementById("account-menu")?.removeAttribute("open")
 })
 window.addEventListener("phx:page-loading-stop", fadeUncachedPosters)
+window.addEventListener("phx:library-expanded", ({detail: {first}}) => {
+  const grid = document.querySelector("#movies-list, #series-list, #books-list")
+  grid?.children[first - 1]?.querySelector("a")?.focus()
+})
 window.addEventListener("phx:focus-invalid", ({detail: {id}}) => {
   requestAnimationFrame(() => focusInvalid(document, id))
 })

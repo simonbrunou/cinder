@@ -42,6 +42,10 @@
   gap: .45rem;
   border-bottom: 2px solid transparent;
 }
+.app-links a:is(:active, .phx-click-loading) {
+  background: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  box-shadow: inset 0 -3px var(--color-primary);
+}
 .app-links a:focus-visible { outline-offset: -3px; }
 .app-links a:hover, .app-links [aria-current] { border-color: var(--color-primary); color: var(--color-base-content); }
 .operator .app-links [aria-current] { color: var(--color-focus-ring); }

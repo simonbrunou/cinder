@@ -1565,6 +1565,7 @@ msgstr ""
 #: lib/cinder_web/components/core_components.ex
 #: lib/cinder_web/components/indexers_component.ex
 #: lib/cinder_web/components/prowlarr_import_components.ex
+#: lib/cinder_web/live/library_live.ex
 #: lib/cinder_web/live/users_live.ex
 #, elixir-autogen
 msgid "Loading…"
@@ -10098,4 +10099,9 @@ msgstr ""
 #: lib/cinder_web/live/discover_live.ex
 #, elixir-autogen, elixir-format
 msgid "Previous titles"
+msgstr ""
+
+#: lib/cinder_web/live/library_live.ex
+#, elixir-autogen, elixir-format
+msgid "Show more (%{shown} of %{total})"
 msgstr ""

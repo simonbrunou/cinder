@@ -1580,6 +1580,7 @@ msgstr "Chemins des bibliothèques"
 #: lib/cinder_web/components/core_components.ex
 #: lib/cinder_web/components/indexers_component.ex
 #: lib/cinder_web/components/prowlarr_import_components.ex
+#: lib/cinder_web/live/library_live.ex
 #: lib/cinder_web/live/users_live.ex
 #, elixir-autogen
 msgid "Loading…"
@@ -10443,3 +10444,8 @@ msgstr "Nouvelle demande"
 #, elixir-autogen, elixir-format
 msgid "Previous titles"
 msgstr "Titres précédents"
+
+#: lib/cinder_web/live/library_live.ex
+#, elixir-autogen, elixir-format
+msgid "Show more (%{shown} of %{total})"
+msgstr "Afficher plus (%{shown} sur %{total})"

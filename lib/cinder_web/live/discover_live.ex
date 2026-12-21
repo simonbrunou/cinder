@@ -14,6 +14,7 @@ defmodule CinderWeb.DiscoverLive do
   alias Cinder.Acquisition.Language
   alias Cinder.Books
   alias Cinder.Catalog
+  alias Cinder.Catalog.DiscoverCache
   alias Cinder.Catalog.Genres
   alias Cinder.LibraryKind
   alias Cinder.Requests.Target
@@ -76,23 +77,26 @@ defmodule CinderWeb.DiscoverLive do
     {:ok, maybe_load_rails(socket)}
   end
 
-  # The landing rails (trending + popular/top-rated/now-playing) fill the otherwise-empty
-  # grid; each fetched off-process (its own start_async) so a slow TMDB can't hold up mount
-  # and one rail's failure can't block the others, only on the connected mount (one fetch
-  # each, not two).
   defp maybe_load_rails(socket) do
     if connected?(socket) do
-      locale = socket.assigns.locale
-
       socket
-      |> start_async(:trending, fn -> Catalog.trending(locale) end)
-      |> start_async(:popular, fn -> Catalog.popular_movies(locale) end)
-      |> start_async(:top_rated, fn -> Catalog.top_rated_movies(locale) end)
-      |> start_async(:now_playing, fn -> Catalog.now_playing_movies(locale) end)
-      |> start_async(:popular_tv, fn -> Catalog.popular_tv(locale) end)
-      |> start_async(:top_rated_tv, fn -> Catalog.top_rated_tv(locale) end)
+      |> load_rail(:trending, &Catalog.trending/1)
+      |> load_rail(:popular, &Catalog.popular_movies/1)
+      |> load_rail(:top_rated, &Catalog.top_rated_movies/1)
+      |> load_rail(:now_playing, &Catalog.now_playing_movies/1)
+      |> load_rail(:popular_tv, &Catalog.popular_tv/1)
+      |> load_rail(:top_rated_tv, &Catalog.top_rated_tv/1)
     else
       socket
+    end
+  end
+
+  defp load_rail(socket, key, fetch) do
+    locale = socket.assigns.locale
+
+    case DiscoverCache.lookup(key, locale, fn -> fetch.(locale) end) do
+      {:hit, results} -> assign(socket, key, results)
+      {:miss, load} -> start_async(socket, key, load)
     end
   end
 

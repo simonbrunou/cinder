@@ -50,6 +50,8 @@ defmodule CinderWeb.LibraryLive do
   alias Cinder.Catalog
   alias Cinder.Catalog.{Attention, MovieLifecycle}
 
+  @batch_size 24
+
   @impl true
   def mount(params, _session, socket) do
     tab = parse_tab(params["type"])
@@ -81,7 +83,20 @@ defmodule CinderWeb.LibraryLive do
   def handle_params(params, _uri, socket),
     do:
       {:noreply,
-       assign(socket, sort: parse_sort(params["sort"]), status: parse_status(params["status"]))}
+       assign(socket,
+         sort: parse_sort(params["sort"]),
+         status: parse_status(params["status"]),
+         limit: batch_count(params["batches"]) * @batch_size
+       )}
+
+  defp batch_count(value) when is_binary(value) and byte_size(value) <= 9 do
+    case Integer.parse(value) do
+      {count, ""} when count > 0 -> count
+      _ -> 1
+    end
+  end
+
+  defp batch_count(_), do: 1
 
   # --- movies ---
   @impl true
@@ -220,15 +235,35 @@ defmodule CinderWeb.LibraryLive do
   # authority for the PubSub handlers and the cancel/delete lookups. Drops any open confirm:
   # filtering its card away would otherwise strand the aria-live alert, to be re-announced when
   # the filter clears.
-  def handle_event("filter", %{"filter" => filter}, socket) when is_binary(filter),
-    do: {:noreply, assign(socket, filter: filter, confirming: nil, delete_files: false)}
+  def handle_event("filter", %{"filter" => filter}, socket) when is_binary(filter) do
+    %{tab: tab, sort: sort, status: status, limit: limit} = socket.assigns
+    socket = assign(socket, filter: filter, confirming: nil, delete_files: false)
+
+    if limit > @batch_size do
+      {:noreply, push_patch(socket, to: library_path(tab, sort, status), replace: true)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("show_more", _params, socket) do
+    %{tab: tab, sort: sort, status: status, limit: limit} = socket.assigns
+    path = library_path(tab, sort, status) <> "&batches=#{div(limit, @batch_size) + 1}"
+
+    {:noreply,
+     socket
+     |> push_event("library-expanded", %{first: limit + 1})
+     |> push_patch(to: path, replace: true)}
+  end
 
   # Its own form and its own event on purpose: dropped into the filter form, the "filter" clause
   # above still matches (extra map keys are allowed) and the sort change is swallowed silently.
   def handle_event("sort", %{"sort" => value}, socket),
     do:
       {:noreply,
-       push_patch(socket,
+       socket
+       |> assign(confirming: nil, delete_files: false)
+       |> push_patch(
          to: library_path(socket.assigns.tab, parse_sort(value), socket.assigns.status),
          replace: true
        )}
@@ -431,11 +466,8 @@ defmodule CinderWeb.LibraryLive do
   defp library_path(:books, sort), do: ~p"/library?type=books&sort=#{sort}"
   defp library_path(:movies, sort), do: ~p"/library?sort=#{sort}"
 
-  # Same as `library_path/2`, but also threads the books `?status=` through — used only by the
-  # sort patch (`handle_event("sort", …)`), which must preserve the operator's Wanted/Held
-  # filter across a sort change (the same reason `?sort=` itself lives in the URL, per the
-  # moduledoc). The plain tab-nav links below stay `library_path/2`: a tab switch is a
-  # `navigate` (fresh `mount/3`), where dropping the filter is the existing, intentional reset.
+  # Filter, Show more and sort patches keep Wanted or Held on the Books grid.
+  # Switching tabs uses library_path/2 and drops the status filter.
   defp library_path(:books, sort, status) when not is_nil(status),
     do: ~p"/library?type=books&sort=#{sort}&status=#{status_param(status)}"
 
@@ -501,7 +533,8 @@ defmodule CinderWeb.LibraryLive do
 
   @impl true
   def render(assigns) do
-    assigns = assign(assigns, :visible, visible_for_tab(assigns))
+    items = visible_for_tab(assigns)
+    assigns = assign(assigns, visible: Enum.take(items, assigns.limit), total: length(items))
 
     ~H"""
     <Layouts.app
@@ -894,7 +927,21 @@ defmodule CinderWeb.LibraryLive do
             </div>
           </article>
         </div>
+      </section>
 
+      <div :if={@total > @limit} class="mt-6 flex justify-center">
+        <.button
+          id="library-more"
+          type="button"
+          variant="neutral"
+          phx-click="show_more"
+          phx-disable-with={gettext("Loading…")}
+        >
+          {gettext("Show more (%{shown} of %{total})", shown: @limit, total: @total)}
+        </.button>
+      </div>
+
+      <section :if={@tab == :books}>
         <%!-- Read-only: no write affordance here, per the plan. Reloaded wholesale (not
               prepended) on every `{:book_ops_log_entry, _}` broadcast — see `handle_info/2` —
               since the list is already capped at 20 rows, re-querying is cheap and avoids a
