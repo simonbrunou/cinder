@@ -353,10 +353,11 @@ defmodule Cinder.Subtitles do
 
   defp provider_result(result, match, video_path, kind, language, moviehash, state, cache) do
     target = sidecar_path(video_path, language)
-    exists? = sidecar_exists?(target)
+    destination = checked_sidecar_state(target)
+    exists? = destination == :present
 
     cond do
-      not writable?(state, language, exists?) ->
+      not provider_writable?(state, language, destination) ->
         {:ok, cache}
 
       match == :id and exists? and keep_from_id?(state, moviehash, language) ->
@@ -372,6 +373,11 @@ defmodule Cinder.Subtitles do
         download_and_commit(pick, video_path, kind, language, moviehash, state, cache)
     end
   end
+
+  defp provider_writable?(_state, _language, {:unknown, _}), do: false
+
+  defp provider_writable?(state, language, destination),
+    do: writable?(state, language, destination == :present)
 
   defp keep_from_id?(state, moviehash, language) do
     Manifest.origin(state, language) == "opensubtitles_id" or
@@ -1074,17 +1080,16 @@ defmodule Cinder.Subtitles do
 
   # Only a confirmed absence counts as missing. A path that cannot be checked, or that Cinder may
   # not write, may hold the user's subtitle, so it counts as there (#2232).
-  defp sidecar_exists?(target) do
+  defp sidecar_exists?(target), do: checked_sidecar_state(target) != :missing
+
+  defp checked_sidecar_state(target) do
     case sidecar_state(target) do
-      :present ->
-        true
-
-      :missing ->
-        false
-
-      {:unknown, reason} ->
+      {:unknown, reason} = unknown ->
         Logger.warning("subtitle sidecar check failed for #{target}: #{inspect(reason)}")
-        true
+        unknown
+
+      state ->
+        state
     end
   end
 
