@@ -122,13 +122,16 @@ defmodule CinderWeb.RequestHelpers do
     end)
   end
 
-  @doc "Flash + request-state refresh for the `{:add, tmdb_id, title}` async result."
+  @doc """
+  Sets the flash for a request result. For approved and pending requests, it also calls
+  `assign_request_state/1` unless the view is `BookDiscoveryLive`, which handles its own badges.
+  """
   def request_result(socket, title, result) do
     case result do
       {:ok, %{status: :approved}} ->
         socket
         |> put_flash(:info, gettext("%{title} added.", title: title))
-        |> assign_request_state()
+        |> refresh_cards_on_success()
 
       {:ok, %{status: :pending}} ->
         socket
@@ -136,7 +139,7 @@ defmodule CinderWeb.RequestHelpers do
           :info,
           gettext("%{title} requested. Awaiting approval.", title: title)
         )
-        |> assign_request_state()
+        |> refresh_cards_on_success()
 
       {:error, :quota_exceeded} ->
         put_flash(
@@ -166,6 +169,9 @@ defmodule CinderWeb.RequestHelpers do
         )
     end
   end
+
+  defp refresh_cards_on_success(%{view: CinderWeb.BookDiscoveryLive} = socket), do: socket
+  defp refresh_cards_on_success(socket), do: assign_request_state(socket)
 
   @doc """
   Assigns the user's newest request status per target key (`Cinder.Requests.Target.key/1`, so a
