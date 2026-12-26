@@ -27,9 +27,9 @@ defmodule CinderWeb.LibraryLive do
   `Catalog`/`Books` functions. The books tab writes only `Books.pause_target/1` and
   `resume_target/1` — heavier decisions (retry, blocklist, grab) stay on `/books/:id`.
 
-  When connected, `mount/3` subscribes to movies and series on every tab and to book targets
-  only on Books. The `:operator_holds_badge` hook subscribes connected admins to book targets
-  on every tab, so Movies and Series can receive those updates too.
+  The `:operator_holds_badge` hook subscribes connected admins to movie, series and book
+  target notifications on every tab. `mount/3` relies on the hook for movie notifications.
+  When connected, it also subscribes to series on every tab and to book targets only on Books.
   """
   use CinderWeb, :live_view
 
@@ -49,7 +49,6 @@ defmodule CinderWeb.LibraryLive do
     tab = parse_tab(params["type"])
 
     if connected?(socket) do
-      Catalog.subscribe()
       Catalog.subscribe_series()
       if tab == :books, do: Books.subscribe_targets()
     end
