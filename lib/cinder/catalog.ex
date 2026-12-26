@@ -136,6 +136,7 @@ defmodule Cinder.Catalog do
   ## Episode search
 
   defdelegate wanted_episodes(), to: EpisodeSearch
+  defdelegate wanted_episodes(scope), to: EpisodeSearch
   defdelegate count_wanted_episodes(), to: EpisodeSearch
   defdelegate count_wanted_episodes(series_id, season_number), to: EpisodeSearch
   defdelegate manual_search_episodes(series_id, season_number), to: EpisodeSearch

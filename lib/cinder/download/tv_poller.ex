@@ -8,7 +8,7 @@ defmodule Cinder.Download.TvPoller do
      matches immediately, and durably holds unmatched videos on the grab for operator review.
      A clean grab closes normally; transient FS errors are bounded-retried, and content with no
      usable video is parked so its episodes re-search.
-  3. **search** — sweeps `wanted_episodes`, skipping search-parked, backed-off and held
+  3. **search** uses `wanted_episodes(:sweep)` and skips pending, backed-off and held
      episodes, then searches Standard series by season and Anime series by stable episode IDs.
      A season a request approval armed is first checked against the TV library roots
      (`Cinder.Library.SeasonAdoption`), so the episodes already there are adopted, not searched.
@@ -566,11 +566,7 @@ defmodule Cinder.Download.TvPoller do
   defp search_wanted(retry_after) do
     pending = Download.pending_episode_ids()
 
-    candidates =
-      Enum.reject(
-        Catalog.wanted_episodes(),
-        &(MapSet.member?(pending, &1.id) or &1.search_attempts >= Catalog.search_budget())
-      )
+    candidates = Enum.reject(Catalog.wanted_episodes(:sweep), &MapSet.member?(pending, &1.id))
 
     unheld = reject_held_searches(candidates)
     held_series = held_series(candidates, unheld)

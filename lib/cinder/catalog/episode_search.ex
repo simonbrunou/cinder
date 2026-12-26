@@ -1,10 +1,11 @@
 defmodule Cinder.Catalog.EpisodeSearch do
   @moduledoc """
-  What the TV sweep and the manual season panel search for, and how a fruitless search backs off:
-  the wanted set (`wanted_episodes/0`) and its eligibility rules, the operator's manual set, the
-  re-queues (`search_episode_now/1`, `search_season_now/1`, the Rehunter's
-  `rehunt_parked_episodes/1`), and the `search_attempts` bump with its exhaustion notice. The
-  budget itself is `Cinder.Catalog.Episodes.search_budget/0`.
+  The full wanted set (`wanted_episodes/0`), its subset below the search budget
+  (`wanted_episodes(:sweep)`) and the manual season panel's search set.
+
+  The search budget comes from
+  `Cinder.Catalog.Episodes.search_budget/0`. Operators can re-queue episodes with
+  `search_episode_now/1` or `search_season_now/1`. The Rehunter uses `rehunt_parked_episodes/1`.
   """
   import Ecto.Query
   require Logger
@@ -23,11 +24,8 @@ defmodule Cinder.Catalog.EpisodeSearch do
   alias Cinder.{Notifier, Repo, Settings}
 
   @doc """
-  The SQL-expressible wanted set: monitored episodes with no file and no active grab whose
-  `air_date` has passed (set and `<= today`). Preloads `season: :series` for the poller's
-  search + season-grouping. Backoff/bound filtering (search_attempts, retry window) is applied
-  by the TV poller, matching the movie poller's split. Gated on the leaf `episode.monitored`
-  flag (the cascade/add keep it the single source of truth).
+  Episodes with `episode.monitored == true`, no file or active grab and an `air_date` on or before
+  today. Includes episodes that are backing off or search-parked. Preloads `season: :series`.
 
   Regular episodes keep the existing positive season/episode-number gate. Explicitly monitored,
   classified Anime story specials and recaps share the common missing/air-date predicates; an
@@ -40,15 +38,25 @@ defmodule Cinder.Catalog.EpisodeSearch do
   end
 
   @doc """
-  Episodes a season-level manual search may replace or fill: ungrabbed available episodes
-  (monitored or not) plus the normal wanted set. Unlike `wanted_episodes/0`, it is never the set
-  the automatic sweep grabs for. The sweep reads it only through `season_acquisition_contexts/2`,
-  to build the season's numbering bridge from the same episodes the panel does.
+  Wanted episodes below the search budget, with `season: :series` preloaded.
+  The TV poller checks pending downloads, search holds and retry timing.
+  """
+  def wanted_episodes(:sweep) do
+    Repo.all(
+      from e in wanted_episodes_query(),
+        where: e.search_attempts < ^Episodes.search_budget(),
+        preload: [season: :series]
+    )
+  end
 
-  Deliberately does NOT apply the Anime Season-0 story-special/recap classification restriction
-  (`episode_kind_wanted?/3`) that gates automatic search and the upgrade hunter — an operator
-  working a season panel can still target an unclassified special or a pure `:extra` explicitly.
-  The restriction is a policy default for unattended sweeps, not an operator-facing lock (#356).
+  @doc """
+  Episodes a season-level manual search may replace or fill: ungrabbed available episodes
+  (monitored or not) plus the normal wanted set. The automatic sweep reads this manual set only
+  through `season_acquisition_contexts/2` to build the season's numbering bridge from the same
+  episodes the panel does.
+
+  A missing episode still has to pass `episode_searchable?/3`, including the classification
+  check for Anime specials. An episode with a nonempty file path needs no such check.
 
   `today` is the household date an episode must have aired by.
   """
@@ -159,8 +167,7 @@ defmodule Cinder.Catalog.EpisodeSearch do
   end
 
   # An episode a manual search may act on: not owned by another grab, and either already
-  # downloaded (an upgrade candidate) or one the sweep would search. Monitoring gates only the
-  # automatic sweep.
+  # downloaded (an upgrade candidate) or eligible under the general wanted rules.
   defp manual_searchable?(%Episode{} = episode, profile, today),
     do:
       is_nil(episode.grab_id) and
@@ -180,10 +187,8 @@ defmodule Cinder.Catalog.EpisodeSearch do
   end
 
   @doc """
-  Re-queues every search-parked episode whose row has been untouched since `cutoff`, by zeroing
-  its `search_attempts` — the automatic counterpart to `search_episode_now/1`, driven by
-  `Cinder.Catalog.Rehunter`. Eligibility reuses `wanted_episodes_query/0` verbatim, so the set can
-  never drift from what the TV sweep actually searches.
+  The Rehunter resets `search_attempts` on wanted episodes at or above the search budget
+  whose `updated_at` is earlier than `cutoff`. It shares `wanted_episodes_query/0` with the sweep.
 
   One `update_all` (no join — the ids are selected first, since SQLite can't UPDATE ... FROM), then
   one `{:series_updated, id}` broadcast per affected series so open views re-render the state
@@ -307,9 +312,7 @@ defmodule Cinder.Catalog.EpisodeSearch do
   unclassified special or a pure `:extra` never auto-searches, #356), Standard admits any
   numbered S00 row an operator explicitly monitored. Mirrors `wanted_kind_dynamic/0`'s SQL
   predicate exactly, and is reused by `Cinder.Catalog.UpgradeHunter`'s anime candidate
-  selection so the upgrade sweep can't re-open a door `wanted_episodes/0` keeps shut. Manual
-  search (`manual_search_episodes/2`) deliberately does NOT call this — an operator working a
-  season panel may want to search/replace an episode the automatic sweeps would skip.
+  selection. Manual search applies this rule to missing episodes via `episode_searchable?/3`.
   """
   def episode_kind_wanted?(episode, season, profile) do
     regular? = season.season_number > 0 and episode.episode_number > 0
