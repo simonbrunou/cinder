@@ -196,10 +196,23 @@ defmodule CinderWeb.RequestHelpers do
   end
 
   @doc """
-  Series-level availability for the TV badge: the tmdb_ids with ≥1 imported season, or with ≥1
-  season on the media server (a show Cinder never added included). Cheap to recompute on its own
-  so a `series`-topic event needn't rebuild the whole request state.
+  Assigns the set of series TMDB IDs for TV badges. The shared grid requires this set,
+  but the TMDB contract tags movie recommendations and collection parts as `type: :movie`.
+  Those two grids get an empty set without reading season availability.
+
+  Otherwise it combines imported seasons with the inventory for the active media server type.
+  With no type selected, it includes every stored server season.
   """
+  def assign_available_series(%{view: CinderWeb.MovieDiscoveryLive} = socket) do
+    assign(socket, available_series: MapSet.new())
+  end
+
+  def assign_available_series(
+        %{view: CinderWeb.EntityDiscoveryLive, assigns: %{live_action: :collection}} = socket
+      ) do
+    assign(socket, available_series: MapSet.new())
+  end
+
   def assign_available_series(socket) do
     imported = MapSet.new(Catalog.available_season_keys(), fn {tid, _n} -> tid end)
 
