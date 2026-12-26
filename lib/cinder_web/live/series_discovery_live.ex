@@ -56,7 +56,7 @@ defmodule CinderWeb.SeriesDiscoveryLive do
          preferred_language: "original",
          proposed_profile: nil,
          tv_profiles: Catalog.list_profiles(:tv),
-         movie_profiles: Catalog.list_profiles(:movies),
+         movie_profiles: [],
          recommendations: [],
          tmdb_reread: %Reread{}
        )

@@ -168,13 +168,12 @@ defmodule CinderWeb.RequestHelpers do
   end
 
   @doc """
-  The user's newest request status per target key (`Cinder.Requests.Target.key/1`, so a book's
-  work id never badges the movie card that shares its number) plus the global movie pipeline
-  status per tmdb_id; together they drive the per-title movie badge.
+  Assigns the user's newest request status per target key (`Cinder.Requests.Target.key/1`, so a
+  book's work id never badges the movie card that shares its number). For TV cards,
+  `series_request_status` keys the user's newest season request status by series TMDB ID.
 
-  TV cards mirror the movie badge, but a series' state is per-season: `series_request_status`
-  keys the newest season request by its series tmdb_id, and a series reads available once any of
-  its seasons has imported.
+  `assign_available_series/1` and `assign_movie_status/1` supply the availability data for
+  the card types the view can show.
   """
   def assign_request_state(socket) do
     user = socket.assigns.current_scope.user
@@ -222,11 +221,17 @@ defmodule CinderWeb.RequestHelpers do
   end
 
   @doc """
-  Reads the full movie-status map fresh from the DB (authoritative) on the infrequent
-  paths that call this — mount, add, request events — so a just-approved/created movie
-  is reflected even though its `:movie_created` broadcast rides the movies topic with no
-  cross-topic ordering guarantee vs the `:request_*` event.
+  Assigns an empty movie status map on `SeriesDiscoveryLive`. The shared grid requires the
+  map, but the TMDB contract tags each `recommended_tv/2` result as `type: :tv`.
+
+  For other views, reads the full movie status map from the database. A refresh after
+  approval can then use the committed status without relying on the order of `:movie_created`
+  on the movies topic and `:request_*` events on the requests topic.
   """
+  def assign_movie_status(%{view: CinderWeb.SeriesDiscoveryLive} = socket) do
+    assign(socket, movie_status: %{})
+  end
+
   def assign_movie_status(socket) do
     assign(socket, movie_status: Catalog.movie_status_map())
   end
