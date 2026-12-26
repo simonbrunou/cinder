@@ -390,7 +390,7 @@ defmodule CinderWeb.DiscoverLive do
 
     request_states =
       socket.assigns.current_scope.user
-      |> Cinder.Requests.list_for_user()
+      |> Cinder.Requests.list_badges_for_user()
       |> latest_status_by(&Target.key/1)
 
     states =

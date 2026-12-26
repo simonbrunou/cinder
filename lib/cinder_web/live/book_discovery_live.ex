@@ -162,7 +162,11 @@ defmodule CinderWeb.BookDiscoveryLive do
         assign(socket, book_states: %{}, local_work_id: nil)
 
       work_id ->
-        request_states = user |> Requests.list_for_user() |> latest_status_by(&Target.key/1)
+        request_states =
+          user
+          |> Requests.list_badges_for_user()
+          |> latest_status_by(&Target.key/1)
+
         target_states = Books.target_statuses([work_id])
 
         states =

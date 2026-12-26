@@ -48,7 +48,7 @@ defmodule CinderWeb.SeriesDiscoveryLive do
 
       user = socket.assigns.current_scope.user
       tv_profiles = Catalog.list_profiles(:tv)
-      requests = Requests.list_for_user(user)
+      requests = Requests.list_badges_for_user(user)
 
       {:ok,
        socket
@@ -362,7 +362,7 @@ defmodule CinderWeb.SeriesDiscoveryLive do
   end
 
   defp refresh_requests_and_badges(socket) do
-    requests = Requests.list_for_user(socket.assigns.current_scope.user)
+    requests = Requests.list_badges_for_user(socket.assigns.current_scope.user)
 
     socket
     |> refresh_requests(requests)
@@ -458,7 +458,7 @@ defmodule CinderWeb.SeriesDiscoveryLive do
   end
 
   defp refresh_requests(socket) do
-    refresh_requests(socket, Requests.list_for_user(socket.assigns.current_scope.user))
+    refresh_requests(socket, Requests.list_badges_for_user(socket.assigns.current_scope.user))
   end
 
   defp refresh_requests(socket, requests) do
@@ -526,8 +526,7 @@ defmodule CinderWeb.SeriesDiscoveryLive do
   defp season_hint(_availability, _status), do: nil
 
   defp assign_requests_by_season(socket, requests, tmdb_id) do
-    # Bug A: list_for_user returns desc id (newest first); Map.put_new keeps the first
-    # seen value per key, so the newest request status wins over any older ones.
+    # Requests arrive newest first, so latest_status_by/2 keeps the newest status per season.
     requests_by_season =
       requests
       |> Enum.filter(&match?({:season, ^tmdb_id, _n}, Target.key(&1)))

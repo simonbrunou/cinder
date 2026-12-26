@@ -98,8 +98,21 @@ defmodule Cinder.Requests do
   @spec count_requests() :: non_neg_integer()
   def count_requests, do: Repo.aggregate(Request, :count)
 
-  def list_for_user(%User{id: id}) do
-    Repo.all(from r in Request, where: r.user_id == ^id, order_by: [desc: r.id])
+  def list_for_user(%User{} = user) do
+    Repo.all(user_requests_query(user))
+  end
+
+  @doc "Lists the viewer's request targets and statuses as maps, newest request first."
+  @spec list_badges_for_user(User.t()) :: [map()]
+  def list_badges_for_user(%User{} = user) do
+    Repo.all(
+      from r in user_requests_query(user),
+        select: map(r, [:target_type, :target_id, :season_number, :media_kind, :status])
+    )
+  end
+
+  defp user_requests_query(%User{id: id}) do
+    from r in Request, where: r.user_id == ^id, order_by: [desc: r.id]
   end
 
   @doc """

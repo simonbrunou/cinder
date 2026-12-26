@@ -806,8 +806,8 @@ defmodule Cinder.RequestsTest do
                      "not for the household"}}
   end
 
-  describe "export_for_user/1" do
-    test "projects only the caller's own requests to JSON-ready maps" do
+  describe "export_for_user/1 and list_badges_for_user/1" do
+    test "includes only the caller's own requests in the export and badges" do
       user = user_fixture()
       other = user_fixture()
 
@@ -828,6 +828,8 @@ defmodule Cinder.RequestsTest do
         title: "Someone Else",
         status: :pending
       })
+
+      assert [%{target_id: 603, status: :denied}] = Requests.list_badges_for_user(user)
 
       assert [row] = Requests.export_for_user(user)
       assert row.target_id == 603

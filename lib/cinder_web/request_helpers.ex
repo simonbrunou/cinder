@@ -176,7 +176,7 @@ defmodule CinderWeb.RequestHelpers do
   the card types the view can show.
   """
   def assign_request_state(socket) do
-    assign_request_state(socket, Requests.list_for_user(socket.assigns.current_scope.user))
+    assign_request_state(socket, Requests.list_badges_for_user(socket.assigns.current_scope.user))
   end
 
   @doc "Like `assign_request_state/1`, given the current viewer's requests in newest-first order."
