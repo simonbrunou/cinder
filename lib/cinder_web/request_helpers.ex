@@ -176,9 +176,11 @@ defmodule CinderWeb.RequestHelpers do
   the card types the view can show.
   """
   def assign_request_state(socket) do
-    user = socket.assigns.current_scope.user
-    requests = Requests.list_for_user(user)
+    assign_request_state(socket, Requests.list_for_user(socket.assigns.current_scope.user))
+  end
 
+  @doc "Like `assign_request_state/1`, given the current viewer's requests in newest-first order."
+  def assign_request_state(socket, requests) do
     # `requests` is newest first, so the first status kept per series is the newest.
     series_request_status =
       for r <- requests, {:season, tmdb_id, _n} <- [Target.key(r)], reduce: %{} do

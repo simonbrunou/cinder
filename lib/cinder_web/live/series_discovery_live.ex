@@ -17,7 +17,7 @@ defmodule CinderWeb.SeriesDiscoveryLive do
 
   import CinderWeb.DiscoverComponents
   import CinderWeb.LiveHelpers
-  import CinderWeb.RequestHelpers, only: [assign_request_state: 1, normalize_profile: 2]
+  import CinderWeb.RequestHelpers, only: [assign_request_state: 2, normalize_profile: 2]
 
   alias Cinder.Acquisition.Language
   alias Cinder.Catalog
@@ -47,6 +47,8 @@ defmodule CinderWeb.SeriesDiscoveryLive do
       end
 
       user = socket.assigns.current_scope.user
+      tv_profiles = Catalog.list_profiles(:tv)
+      requests = Requests.list_for_user(user)
 
       {:ok,
        socket
@@ -55,15 +57,15 @@ defmodule CinderWeb.SeriesDiscoveryLive do
          current_user: user,
          preferred_language: "original",
          proposed_profile: nil,
-         tv_profiles: Catalog.list_profiles(:tv),
+         tv_profiles: tv_profiles,
          movie_profiles: [],
          recommendations: [],
          tmdb_reread: %Reread{}
        )
        |> assign_series(info)
-       |> refresh_requests()
+       |> refresh_requests(requests)
        |> assign_media_server()
-       |> maybe_load_recommendations()}
+       |> maybe_load_recommendations(requests)}
     else
       # A TMDB outage is not "not found" — telling the user the series doesn't exist
       # sends them away from a title that loads fine once TMDB is back.
@@ -330,9 +332,7 @@ defmodule CinderWeb.SeriesDiscoveryLive do
   @impl true
   def handle_info({event, _request}, socket)
       when event in [:request_created, :request_approved, :request_denied, :request_deleted] do
-    # refresh_requests drives the season list; assign_request_state keeps the "More like this"
-    # rail's per-title badges live too.
-    {:noreply, socket |> refresh_requests() |> assign_request_state()}
+    {:noreply, refresh_requests_and_badges(socket)}
   end
 
   # Episode imports ride the "series" topic, as does a changed media-server season inventory;
@@ -358,7 +358,15 @@ defmodule CinderWeb.SeriesDiscoveryLive do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp refresh_availability(socket) do
-    socket |> refresh_requests() |> assign_request_state() |> assign_media_server()
+    socket |> refresh_requests_and_badges() |> assign_media_server()
+  end
+
+  defp refresh_requests_and_badges(socket) do
+    requests = Requests.list_for_user(socket.assigns.current_scope.user)
+
+    socket
+    |> refresh_requests(requests)
+    |> assign_request_state(requests)
   end
 
   # Season 0 (Specials) can't be requested, so the season list leaves it out.
@@ -432,12 +440,12 @@ defmodule CinderWeb.SeriesDiscoveryLive do
 
   # The "More like this" rail is fetched off-process on the connected mount (one call, not two)
   # so a slow TMDB can't hold up render; a failure leaves the page rail-less (see handle_async).
-  defp maybe_load_recommendations(socket) do
+  defp maybe_load_recommendations(socket, requests) do
     if connected?(socket) do
       %{tmdb_id: tmdb_id, locale: locale} = socket.assigns
 
       socket
-      |> assign_request_state()
+      |> assign_request_state(requests)
       |> start_async(:recommendations, fn -> Catalog.recommended_tv(tmdb_id, locale) end)
     else
       assign(socket,
@@ -450,8 +458,12 @@ defmodule CinderWeb.SeriesDiscoveryLive do
   end
 
   defp refresh_requests(socket) do
+    refresh_requests(socket, Requests.list_for_user(socket.assigns.current_scope.user))
+  end
+
+  defp refresh_requests(socket, requests) do
     socket
-    |> assign_requests_by_season(socket.assigns.current_user, socket.assigns.tmdb_id)
+    |> assign_requests_by_season(requests, socket.assigns.tmdb_id)
     |> assign_availability()
   end
 
@@ -513,12 +525,11 @@ defmodule CinderWeb.SeriesDiscoveryLive do
 
   defp season_hint(_availability, _status), do: nil
 
-  defp assign_requests_by_season(socket, user, tmdb_id) do
+  defp assign_requests_by_season(socket, requests, tmdb_id) do
     # Bug A: list_for_user returns desc id (newest first); Map.put_new keeps the first
     # seen value per key, so the newest request status wins over any older ones.
     requests_by_season =
-      user
-      |> Requests.list_for_user()
+      requests
       |> Enum.filter(&match?({:season, ^tmdb_id, _n}, Target.key(&1)))
       |> latest_status_by(& &1.season_number)
 
