@@ -158,6 +158,24 @@ defmodule Cinder.Catalog.AnimeIdentityTest do
 
       assert Repo.reload!(manual).scope_title == nil
     end
+
+    test "a refused provider classification rolls back the previous batch" do
+      episode = series_fixture() |> season_fixture() |> episode_fixture()
+
+      assert {:ok, :ok} =
+               Identity.put_provider_classifications("tmdb", [{episode.id, :recap, nil}])
+
+      saved = Repo.reload!(episode)
+      assert saved.classification == :recap
+
+      # Fill a whole batch so the refusal comes after its last write.
+      batch = List.duplicate({episode.id, :extra, "Trailer"}, 500)
+      inputs = batch ++ [{episode.id, :invalid, nil}]
+      assert {:error, changeset} = Identity.put_provider_classifications("tmdb", inputs)
+      assert changeset.errors[:classification]
+      assert changeset.data.classification == :extra
+      assert Repo.reload!(episode) == saved
+    end
   end
 
   # A6: alternate-season numbering via an operator-chosen TMDB episode group. Mirrors the

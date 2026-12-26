@@ -205,30 +205,55 @@ defmodule Cinder.Catalog.Identity do
     end)
   end
 
+  @sqlite_rowids -9_223_372_036_854_775_808..9_223_372_036_854_775_807
+
   def put_provider_classifications(source, classifications) do
     Repo.transaction(fn ->
-      Enum.each(classifications, &put_provider_classification(source, &1))
+      if is_list(classifications) do
+        classifications
+        |> Stream.chunk_every(500)
+        |> Enum.each(&put_classification_batch(source, &1))
+      else
+        # A lazy input may fail or read a prior update as it yields the next classification.
+        Enum.each(classifications, &put_provider_classification(source, &1))
+      end
     end)
   end
 
-  defp put_provider_classification(source, {episode_id, classification, label}) do
-    case Repo.get(Episode, episode_id) do
-      %Episode{classification_source: "manual"} ->
-        :ok
+  defp put_classification_batch(source, batch) do
+    if Enum.all?(batch, &match?({id, _, _} when id in @sqlite_rowids, &1)) do
+      ids = Enum.map(batch, &elem(&1, 0))
 
-      %Episode{} = episode ->
-        episode
-        |> Episode.provider_classification_changeset(%{
-          classification: classification,
-          classification_source: source,
-          classification_label: label
-        })
-        |> Episode.keep_search_clock()
-        |> update_or_rollback()
+      episodes =
+        Repo.all(from e in Episode, where: e.id in ^ids)
+        |> Map.new(&{&1.id, &1})
 
-      nil ->
-        :ok
+      # A repeated ID must see the preceding update, including a new manual override.
+      Enum.reduce(batch, episodes, fn {id, _, _} = input, by_id ->
+        Map.put(by_id, id, put_provider_classification(source, input, by_id[id]))
+      end)
+    else
+      # Let Repo.get cast each ID in order so a later bad input cannot mask an earlier refusal.
+      Enum.each(batch, &put_provider_classification(source, &1))
     end
+  end
+
+  defp put_provider_classification(source, {id, _, _} = input) do
+    put_provider_classification(source, input, Repo.get(Episode, id))
+  end
+
+  defp put_provider_classification(_, _, nil), do: nil
+  defp put_provider_classification(_, _, %Episode{classification_source: "manual"} = ep), do: ep
+
+  defp put_provider_classification(source, {_, classification, label}, episode) do
+    episode
+    |> Episode.provider_classification_changeset(%{
+      classification: classification,
+      classification_source: source,
+      classification_label: label
+    })
+    |> Episode.keep_search_clock()
+    |> update_or_rollback()
   end
 
   def classify_tmdb_episode(0, title) do
