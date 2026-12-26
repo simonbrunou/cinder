@@ -194,7 +194,14 @@ defmodule Cinder.Books do
   """
   @spec list_targets() :: [BookTarget.t()]
   def list_targets do
-    Repo.all(from t in BookTarget, order_by: [desc: t.id], preload: [work: [credits: :author]])
+    list_targets_without_work()
+    |> Repo.preload(work: [credits: :author])
+  end
+
+  @doc "Lists all targets in descending ID order without preloading their work."
+  @spec list_targets_without_work() :: [BookTarget.t()]
+  def list_targets_without_work do
+    Repo.all(from t in BookTarget, order_by: [desc: t.id])
   end
 
   @doc """

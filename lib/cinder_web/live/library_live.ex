@@ -26,18 +26,10 @@ defmodule CinderWeb.LibraryLive do
   Only admins can open this page. Every mutation routes through the existing
   `Catalog`/`Books` functions. The books tab writes only `Books.pause_target/1` and
   `resume_target/1` — heavier decisions (retry, blocklist, grab) stay on `/books/:id`.
-  Live via the `movies` + `series` topics unconditionally, matching how both tabs' counts are
-  always visible in the nav regardless of which is active. The books topic is the one exception —
-  subscribed only when `@tab == :books`, not unconditionally like the other two: unlike
-  movies/series, a book target's own broadcasts (`{:book_target_updated, _}`,
-  `{:book_grab_deleted, _}` — see `Cinder.Books.Grabs.delete/1`) are frequent, pipeline-internal
-  events with no in-place-mutation handler here (no `upsert_by_id/2` equivalent for a single
-  target), so staying subscribed while sitting on a different tab would mean re-querying
-  `Books.list_targets/0` in full for updates nothing on screen reflects. The `@books` list and its
-  nav count are still loaded on every mount regardless of tab (cheap, no join), same as
-  `@movies`/`@series`; only the live-update subscription and the size aggregate are tab-gated,
-  the latter mirroring `assign_series/1`'s own existing `series_sizes` gate exactly. A catch-all
-  `handle_info/2` clause absorbs every book broadcast this view doesn't otherwise act on.
+
+  When connected, `mount/3` subscribes to movies and series on every tab and to book targets
+  only on Books. The `:operator_holds_badge` hook subscribes connected admins to book targets
+  on every tab, so Movies and Series can receive those updates too.
   """
   use CinderWeb, :live_view
 
@@ -293,13 +285,8 @@ defmodule CinderWeb.LibraryLive do
 
   def handle_info({:series_deleted, _id}, socket), do: {:noreply, assign_series(socket)}
 
-  # A target's status/language changed, which the rendered badge (and possibly the size
-  # aggregate, if it just reached `:available`) reflects. `@book_grabbing` (the Pause-button
-  # gate) is refreshed here too, since it is recomputed as a whole every `assign_books/1` call —
-  # cheaper than tracking it independently, at the cost of not being pushed live on a bare
-  # `{:book_grab_updated, _}`/`{:book_grab_deleted, _}` (neither changes target status, so
-  # neither reaches this clause); both still fall through to the catch-all below. That gap is
-  # UX-only: `Books.pause_target/1`'s own `:grab_in_progress` refusal is the actual guard.
+  # On Books, a target update also refreshes the grab IDs used to hide Pause.
+  # The catch-all below ignores `:book_grab_updated` and `:book_grab_deleted` messages.
   def handle_info({:book_target_updated, _target}, socket), do: {:noreply, assign_books(socket)}
 
   # `Books.log_duplicate_grab_refused/2`/`Books.log_metadata_drift/1`'s own broadcast (see
@@ -339,20 +326,17 @@ defmodule CinderWeb.LibraryLive do
     assign(socket, series: Catalog.list_series(), series_sizes: sizes)
   end
 
-  # `@books` loads on every mount regardless of tab (cheap: no join, same as `@movies`/`@series`)
-  # so the nav count is always right even without a live subscription to that tab's topic — see
-  # the moduledoc. The size aggregate, `@book_grabbing` (batched, not one `Grabs.for_target/1`
-  # call per rendered row), and `@book_ops_log` (the "Recent activity" panel) are all gated on
-  # the tab exactly like `assign_series/1`'s own `series_sizes` gate, for the same reason:
-  # nothing reads any of them off-tab.
+  # Keep all targets for the Books count and `find_book/2`. Only the Books grid needs
+  # their works and author credits. Switching tabs remounts the view.
   defp assign_books(socket) do
     on_books_tab? = socket.assigns.tab == :books
     sizes = if on_books_tab?, do: Books.target_sizes(), else: %{}
     grabbing = if on_books_tab?, do: Grabs.target_ids_in_progress(), else: MapSet.new()
     ops_log = if on_books_tab?, do: Books.list_recent_ops_log(), else: []
+    books = if on_books_tab?, do: Books.list_targets(), else: Books.list_targets_without_work()
 
     assign(socket,
-      books: Books.list_targets(),
+      books: books,
       book_sizes: sizes,
       book_grabbing: grabbing,
       book_ops_log: ops_log
