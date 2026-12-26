@@ -385,7 +385,13 @@ defmodule CinderWeb.DiscoverLive do
 
   defp assign_book_states(socket) do
     references = Enum.map(socket.assigns.book_results, &{&1.provider, &1.foreign_id})
-    work_ids = Books.work_ids_by_reference(references)
+    assign_book_states(socket, Books.work_ids_by_reference(references))
+  end
+
+  defp assign_book_states(socket, work_ids) when map_size(work_ids) == 0,
+    do: assign(socket, book_states: %{})
+
+  defp assign_book_states(socket, work_ids) do
     target_states = work_ids |> Map.values() |> Books.target_statuses()
 
     request_states =
