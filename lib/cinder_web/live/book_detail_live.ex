@@ -44,7 +44,7 @@ defmodule CinderWeb.BookDetailLive do
   @impl true
   def mount(%{"id" => id}, _session, socket) do
     with {id, ""} <- Integer.parse(id),
-         %Work{} = work <- Books.get_work(id) do
+         %Work{} = work <- Books.get_work_for_detail(id) do
       if connected?(socket), do: Books.subscribe_targets()
 
       {:ok,
@@ -311,7 +311,7 @@ defmodule CinderWeb.BookDetailLive do
   # target's are current, and the in-flight grab map (a target's grab is deleted the moment its
   # target leaves `:monitored`) stays honest.
   defp reload(socket) do
-    case Books.get_work(socket.assigns.work.id) do
+    case Books.get_work_for_detail(socket.assigns.work.id) do
       nil -> socket
       work -> socket |> assign(:work, work) |> assign_grabs() |> assign_blocklists()
     end

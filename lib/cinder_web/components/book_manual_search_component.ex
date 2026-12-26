@@ -15,11 +15,10 @@ defmodule CinderWeb.BookManualSearchComponent do
   row the kinds render differently is an audiobook's narrator credit, shown when the evidence
   carries one.
 
-  Required assigns: `id`, `target` (a `%Cinder.Books.BookTarget{}`), `work` (the fully-preloaded
-  `%Cinder.Books.Work{}` the search wants — editions/credits/series preloaded, e.g. from
-  `Cinder.Books.get_work/1`). A `results:` assign (the raw `candidates/2` map) is consumed
-  directly and skips the async fetch — useful for tests, mirroring
-  `CinderWeb.ManualSearchComponent`'s own `results:` escape hatch.
+  Pass `id`, a `%Cinder.Books.BookTarget{}` as `target` and a `%Cinder.Books.Work{}` as `work`.
+  For search, preload `:series_memberships`, `credits: [:author]` and `editions: [:identifiers]`
+  on the work, as `Cinder.Books.get_work_for_detail/1` does. Pass the raw `candidates/2` map as
+  `results:` to skip the async fetch in tests.
 
   Each accepted and rejected row shows its release's `indexer_name` when it has one. The panel
   reads the search's report from the `:report` key of `results`, when the map has one, through

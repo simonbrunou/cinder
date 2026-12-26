@@ -147,11 +147,12 @@ defmodule Cinder.Books do
   Fetches a work with identifiers, ordered credits and their authors, series memberships,
   targets, and editions with their own identifiers and ordered credits/authors preloaded.
   """
-  def get_work(id) do
-    case Repo.get(Work, id) do
-      nil -> nil
-      work -> Repo.preload(work, @work_preloads)
-    end
+  def get_work(id), do: Work |> Repo.get(id) |> Repo.preload(@work_preloads)
+
+  def get_work_for_detail(id) do
+    Work
+    |> Repo.get(id)
+    |> Repo.preload([:series_memberships, :targets, credits: [:author], editions: [:identifiers]])
   end
 
   @doc """
