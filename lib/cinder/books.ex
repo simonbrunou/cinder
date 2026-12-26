@@ -285,12 +285,13 @@ defmodule Cinder.Books do
     from(t in BookTarget,
       left_join: g in subquery(grabbed),
       on: g.book_target_id == t.id,
-      preload: :work,
       select: {t, type(fragment("? IS NOT NULL", g.book_target_id), :boolean)}
     )
     |> Repo.all()
     |> Enum.map(fn {target, grab?} -> {target, Attention.classify(target, grab?)} end)
     |> Enum.filter(fn {_target, attention} -> attention.phase == :attention end)
+    |> Enum.unzip()
+    |> then(fn {targets, attentions} -> Enum.zip(Repo.preload(targets, :work), attentions) end)
   end
 
   @doc "One target by id, with its work and author credits preloaded, or nil."
