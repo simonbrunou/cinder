@@ -69,17 +69,18 @@ defmodule CinderWeb.DiscoverLive do
         top_rated_tv: [],
         genre_media_type: :movie,
         selected_genre_id: nil,
-        genre_results: [],
-        movie_profiles: Catalog.list_profiles(:movies)
+        genre_results: []
       )
-      |> assign_request_state()
+      |> maybe_load_cards()
 
-    {:ok, maybe_load_rails(socket)}
+    {:ok, socket}
   end
 
-  defp maybe_load_rails(socket) do
+  defp maybe_load_cards(socket) do
     if connected?(socket) do
       socket
+      |> assign(:movie_profiles, Catalog.list_profiles(:movies))
+      |> assign_request_state()
       |> load_rail(:trending, &Catalog.trending/1)
       |> load_rail(:popular, &Catalog.popular_movies/1)
       |> load_rail(:top_rated, &Catalog.top_rated_movies/1)
@@ -87,7 +88,13 @@ defmodule CinderWeb.DiscoverLive do
       |> load_rail(:popular_tv, &Catalog.popular_tv/1)
       |> load_rail(:top_rated_tv, &Catalog.top_rated_tv/1)
     else
-      socket
+      assign(socket,
+        movie_profiles: [],
+        request_status: %{},
+        series_request_status: %{},
+        available_series: MapSet.new(),
+        movie_status: %{}
+      )
     end
   end
 
