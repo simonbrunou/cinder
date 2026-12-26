@@ -63,7 +63,6 @@ defmodule CinderWeb.SeriesDiscoveryLive do
        |> assign_series(info)
        |> refresh_requests()
        |> assign_media_server()
-       |> assign_request_state()
        |> maybe_load_recommendations()}
     else
       # A TMDB outage is not "not found" — telling the user the series doesn't exist
@@ -436,9 +435,17 @@ defmodule CinderWeb.SeriesDiscoveryLive do
   defp maybe_load_recommendations(socket) do
     if connected?(socket) do
       %{tmdb_id: tmdb_id, locale: locale} = socket.assigns
-      start_async(socket, :recommendations, fn -> Catalog.recommended_tv(tmdb_id, locale) end)
-    else
+
       socket
+      |> assign_request_state()
+      |> start_async(:recommendations, fn -> Catalog.recommended_tv(tmdb_id, locale) end)
+    else
+      assign(socket,
+        request_status: %{},
+        series_request_status: %{},
+        available_series: MapSet.new(),
+        movie_status: %{}
+      )
     end
   end
 
