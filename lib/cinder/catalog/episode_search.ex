@@ -62,13 +62,17 @@ defmodule Cinder.Catalog.EpisodeSearch do
   `today` is the household date an episode must have aired by.
   """
   def manual_search_episodes(series_id, season_number, today \\ Settings.household_date()) do
+    manual_search_episodes(series_id, season_number, today, season: :series)
+  end
+
+  defp manual_search_episodes(series_id, season_number, today, preloads) do
     episodes =
       Repo.all(
         from e in Episode,
           join: s in assoc(e, :season),
           where:
             s.series_id == ^series_id and s.season_number == ^season_number and is_nil(e.grab_id),
-          preload: [season: :series]
+          preload: ^preloads
       )
 
     case episodes do
@@ -117,7 +121,7 @@ defmodule Cinder.Catalog.EpisodeSearch do
       Repo.transaction(fn ->
         today = Settings.household_date()
         wanted_seasons = wanted_season_numbers(series_id)
-        mappings = MediaProfiles.acquisition_mappings(series)
+        {mappings, preloads} = search_inputs(series, season_numbers)
 
         Map.new(season_numbers, fn season_number ->
           {season_number,
@@ -125,7 +129,7 @@ defmodule Cinder.Catalog.EpisodeSearch do
              series: series,
              season_number: season_number,
              episode_count: SeriesCatalog.count_episodes(series_id, season_number),
-             episodes: searched_episodes(series_id, season_number, today),
+             episodes: searched_episodes(series_id, season_number, today, preloads),
              native_seasons: MapSet.put(wanted_seasons, season_number),
              mappings: mappings
            }}
@@ -135,9 +139,18 @@ defmodule Cinder.Catalog.EpisodeSearch do
     contexts
   end
 
+  defp search_inputs(series, season_numbers) when is_list(season_numbers) do
+    {mappings, seasons} = MediaProfiles.acquisition_mappings_with_seasons(series)
+    {mappings, [season: fn ids -> Enum.map(ids, &Map.fetch!(seasons, &1)) end]}
+  end
+
+  # A stream can change the series profile as it yields season numbers.
+  defp search_inputs(series, _season_numbers),
+    do: {MediaProfiles.acquisition_mappings(series), [season: :series]}
+
   # One `today` for the filter and the state, so no row reads as `:upcoming`.
-  defp searched_episodes(series_id, season_number, today) do
-    for episode <- manual_search_episodes(series_id, season_number, today) do
+  defp searched_episodes(series_id, season_number, today, preloads) do
+    for episode <- manual_search_episodes(series_id, season_number, today, preloads) do
       %{
         id: episode.id,
         episode_number: episode.episode_number,

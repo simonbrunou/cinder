@@ -300,8 +300,20 @@ defmodule Cinder.Catalog.MediaProfiles do
   reads them (`Cinder.Catalog.EpisodeSearch.season_acquisition_context/2`).
   """
   def acquisition_mappings(%Series{id: series_id}) when not is_nil(series_id) do
-    series = Repo.get!(Series, series_id)
+    Series
+    |> Repo.get!(series_id)
+    |> standard_mappings()
+  end
 
+  @doc false
+  def acquisition_mappings_with_seasons(%Series{id: series_id}) when not is_nil(series_id) do
+    series = Repo.get!(Series, series_id)
+    with_seasons = Repo.preload(series, :seasons)
+    seasons = Map.new(with_seasons.seasons, &{&1.id, %{&1 | series: series}})
+    {standard_mappings(with_seasons), seasons}
+  end
+
+  defp standard_mappings(series) do
     series
     |> coordinate_mappings(acquisition_episodes(series))
     |> Enum.sort_by(&mapping_sort_key/1)
