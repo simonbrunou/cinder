@@ -289,17 +289,17 @@ defmodule Cinder.Catalog.Identity do
 
     episodes_by_id = Map.new(episodes, fn {episode, _} -> {episode.id, episode} end)
 
-    episode_ids
-    |> Enum.with_index()
-    |> Enum.each(fn {episode_id, position} ->
-      put_membership_or_rollback(
-        coordinate.id,
-        Map.fetch!(episodes_by_id, episode_id).id,
-        position
-      )
-    end)
+    memberships =
+      episode_ids
+      |> Enum.with_index()
+      |> Enum.map(fn {episode_id, position} ->
+        episode = Map.fetch!(episodes_by_id, episode_id)
+        membership = put_membership_or_rollback(coordinate.id, episode.id, position)
 
-    Repo.preload(coordinate, memberships: [:episode])
+        %{membership | episode: episode}
+      end)
+
+    %{coordinate | memberships: memberships}
   end
 
   defp put_membership_or_rollback(coordinate_id, episode_id, position) do
