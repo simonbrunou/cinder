@@ -377,7 +377,7 @@ jobs:
             sleep 30
           done
           # Playwright's own Chromium (cdn.playwright.dev), not Google Chrome from dl.google.com (#842).
-          "$RUNNER_TEMP/cinder-browser-smoke/bin/playwright" install chromium
+          "$RUNNER_TEMP/cinder-browser-smoke/bin/playwright" install chromium --only-shell
 
       # #1201: `Disk.exchange/2` swaps two paths outside the library roots with
       # `mv --exchange`, which the `test` job's coreutils 9.4 lacks. This step runs
