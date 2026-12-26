@@ -85,8 +85,12 @@ defmodule Cinder.Catalog.Identity do
     end)
   end
 
-  def list_coordinates(%Series{id: series_id}) do
-    memberships = from m in EpisodeCoordinateMembership, order_by: m.position, preload: [:episode]
+  def list_coordinates(series), do: list_coordinates(series, [:episode])
+
+  def list_acquisition_coordinates(series), do: list_coordinates(series, [])
+
+  defp list_coordinates(%Series{id: series_id}, preloads) do
+    memberships = from m in EpisodeCoordinateMembership, order_by: m.position, preload: ^preloads
 
     Repo.all(
       from c in EpisodeCoordinate,

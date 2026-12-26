@@ -393,7 +393,7 @@ defmodule Cinder.Catalog.MediaProfiles do
 
   defp persisted_mappings(series) do
     series
-    |> Identity.list_coordinates()
+    |> Identity.list_acquisition_coordinates()
     |> Enum.map(fn coordinate ->
       %{
         identity: %{
