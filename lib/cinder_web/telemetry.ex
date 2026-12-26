@@ -2,6 +2,8 @@ defmodule CinderWeb.Telemetry do
   use Supervisor
   import Telemetry.Metrics
 
+  @disk_event [:cinder, :disk]
+
   def start_link(arg) do
     Supervisor.start_link(__MODULE__, arg, name: __MODULE__)
   end
@@ -9,7 +11,6 @@ defmodule CinderWeb.Telemetry do
   @impl true
   def init(_arg) do
     children = [
-      # Telemetry poller emits VM measurements (+ the disk gauge below) every 10_000ms.
       {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}
     ]
 
@@ -19,21 +20,29 @@ defmodule CinderWeb.Telemetry do
   @doc false
   def periodic_measurements do
     [
-      {__MODULE__, :dispatch_disk_measurements, []}
+      {__MODULE__, :poll_disk_measurements, []}
     ]
   end
 
+  # list_handlers/1 includes longer event names. Only exact matches receive a sample.
+  # A listener that joins after this check may wait until the next poll.
+  @doc false
+  def poll_disk_measurements do
+    if Enum.any?(:telemetry.list_handlers(@disk_event), &(&1.event_name == @disk_event)) do
+      dispatch_disk_measurements()
+    end
+
+    :ok
+  end
+
   @doc """
-  Emits `[:cinder, :disk]` for every monitored root (`Cinder.Disk.monitored_roots/0`: the library
-  roots plus the `:database` volume holding `cinder.db` + its `-wal`). A root that can't be read
-  (unmounted, permission denied) is skipped rather than crashing the poller — the next tick tries
-  again.
+  Emits `[:cinder, :disk]` for each monitored root whose configured probe succeeds.
   """
   def dispatch_disk_measurements do
     for {kind, path} <- Cinder.Disk.monitored_roots() do
       case Cinder.Disk.configured_stats(path) do
         {:ok, stats} ->
-          :telemetry.execute([:cinder, :disk], stats, %{root: kind, path: path})
+          :telemetry.execute(@disk_event, stats, %{root: kind, path: path})
 
         {:error, _reason} ->
           :ok
