@@ -695,7 +695,8 @@ defmodule Cinder.Download.TvPoller do
   # under a search hold.
   defp search_series(episodes, held?) do
     series = hd(episodes).season.series
-    summary = Catalog.media_profile_summary(series)
+    # An absolute episode group can suggest Anime without enabling Auto's fallback.
+    summary = MediaProfile.summary(series)
     indexer = IndexerSource.configured()
 
     case summary.effective do

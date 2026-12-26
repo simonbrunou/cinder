@@ -15,6 +15,7 @@ defmodule Cinder.Catalog.EpisodeSearch do
     Episode,
     Episodes,
     Events,
+    MediaProfile,
     MediaProfiles,
     Season,
     Series,
@@ -72,7 +73,7 @@ defmodule Cinder.Catalog.EpisodeSearch do
 
     case episodes do
       [%{season: %{series: series}} | _] ->
-        profile = MediaProfiles.media_profile_summary(series)
+        profile = MediaProfile.summary(series)
         Enum.filter(episodes, &manual_searchable?(&1, profile, today))
 
       [] ->

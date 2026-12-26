@@ -57,6 +57,7 @@ defmodule CinderWeb.ManualSearchComponent do
   alias Cinder.Acquisition.{AnimePreferences, HouseholdPolicy, Language}
   alias Cinder.Acquisition.IndexerSource
   alias Cinder.Acquisition.IndexerSource.Report
+  alias Cinder.Catalog.MediaProfile
 
   @impl true
   def update(assigns, socket) do
@@ -102,7 +103,7 @@ defmodule CinderWeb.ManualSearchComponent do
 
   defp search_context(assigns) do
     target = assigns.target
-    profile = Catalog.media_profile_summary(target).effective
+    profile = MediaProfile.summary(target).effective
 
     policy =
       if profile == :anime,
@@ -159,7 +160,7 @@ defmodule CinderWeb.ManualSearchComponent do
     season = socket.assigns[:season_number]
     # The sweep's own household policy, so the panel's verdicts and order are the sweep's.
     opts = HouseholdPolicy.for_target(target)
-    summary = Catalog.media_profile_summary(target)
+    summary = MediaProfile.summary(target)
 
     # A manual search: its requests to each indexer go ahead of the pollers' (#1655).
     start_async(socket, :search, fn ->
