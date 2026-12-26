@@ -27,7 +27,9 @@ defmodule Cinder.Catalog.MovieCatalog do
   end
 
   @doc "Maps every movie's `tmdb_id` to its pipeline `status`."
-  def movie_status_map, do: Map.new(list_movies(), &{&1.tmdb_id, &1.status})
+  def movie_status_map do
+    Repo.all(from m in Movie, select: {m.tmdb_id, m.status}) |> Map.new()
+  end
 
   @doc "Counts movies grouped by pipeline `status` (`%{status => count}`)."
   def movie_status_counts do
