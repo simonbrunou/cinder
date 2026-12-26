@@ -55,7 +55,7 @@ defmodule CinderWeb.ActivityBeaconLive do
     {:ok,
      socket
      |> assign(
-       movies: movie_map(),
+       movies: Attention.movie_badges_and_phases(),
        grabs: grab_map(),
        series: series_map(Catalog.list_anime_held_series()),
        books: book_map(Books.list_attention_targets()),
@@ -118,7 +118,6 @@ defmodule CinderWeb.ActivityBeaconLive do
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  defp movie_map, do: Map.new(Catalog.list_movies(), &{&1.id, movie_entry(&1)})
   defp grab_map, do: Map.new(Catalog.list_grabs(), &{&1.id, grab_entry(&1)})
   defp series_map(held), do: Map.new(held, &{&1.id, entry(Attention.classify(&1))})
 

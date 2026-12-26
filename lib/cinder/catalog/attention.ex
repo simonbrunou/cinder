@@ -136,6 +136,17 @@ defmodule Cinder.Catalog.Attention do
   @spec offers?(Movie.t() | Grab.t() | Series.t(), action()) :: boolean()
   def offers?(item, action), do: action in classify(item).actions
 
+  @doc "Maps each movie ID to its `{badge, phase}` for the activity beacon, including idle movies."
+  @spec movie_badges_and_phases() :: %{integer() => {atom(), phase()}}
+  def movie_badges_and_phases do
+    from(Movie, select: [:id, :status, :anime_hold_reason, :verification_hold_origin])
+    |> Repo.all()
+    |> Map.new(fn movie ->
+      attention = classify(movie)
+      {movie.id, {attention.badge, attention.phase}}
+    end)
+  end
+
   @doc """
   Movies, grabs, series and book targets per phase, every phase present. SQL groups the rows by
   the fields `classify/1` and `Cinder.Books.Attention.classify/2` read (a movie's status, hold
