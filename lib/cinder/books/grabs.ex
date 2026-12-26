@@ -113,7 +113,7 @@ defmodule Cinder.Books.Grabs do
       from g in BookGrab,
         where: is_nil(g.content_path),
         order_by: [asc: g.id],
-        preload: [book_target: ^target_preload()]
+        preload: [:book_target]
     )
   end
 
