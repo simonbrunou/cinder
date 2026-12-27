@@ -77,7 +77,8 @@ defmodule Cinder.Catalog.SeriesCatalog do
         where:
           e.file_path == ^path or
             fragment(
-              "EXISTS (SELECT 1 FROM json_each(?) WHERE value = ?)",
+              "(? != '[]' AND EXISTS (SELECT 1 FROM json_each(?) WHERE value = ?))",
+              e.part_file_paths,
               e.part_file_paths,
               ^path
             ),
