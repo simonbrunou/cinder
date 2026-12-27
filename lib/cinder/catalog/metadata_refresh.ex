@@ -5,9 +5,8 @@ defmodule Cinder.Catalog.MetadataRefresh do
 
     * `refresh_series/1`: the periodic TMDB refresh and season/episode tree reconciliation of an
       already-added series (the `Cinder.Catalog.Refresher` GenServer's per-tick call). Existing
-      episodes are matched by `tmdb_episode_id` and updated in place (preserving
-      `monitored`/`file_path`/`grab_id`/counters) via a two-pass renumber that tolerates TMDB
-      reorders and shifts.
+      episodes are matched by `tmdb_episode_id`. A two-pass renumber handles TMDB reorders
+      and shifts. An unchanged episode list can skip both passes.
     * `enrich_movie/1`, `enrich_series/1`: a lightweight descriptive refresh of one row.
     * `set_media_info/2`: the media-info backfill's write.
   """
@@ -125,11 +124,8 @@ defmodule Cinder.Catalog.MetadataRefresh do
     end
   end
 
-  # Two-pass renumber. Building season targets first lets `ensure_season` insert any new seasons;
-  # then we partition into matched (an existing row by tmdb_episode_id) vs new. PASS 1 parks every
-  # matched row in a guaranteed-free slot, PASS 2 moves each to its final slot (now collision-free),
-  # PASS 3 inserts the new rows. This handles within-season swaps and mid-season insertion shifts,
-  # which the old one-at-a-time update couldn't (every move collided on the unique index).
+  # Renumber the movable matches as a group so swaps and insertion shifts can use slots
+  # that other matches vacate.
   defp reconcile_tree(series, fetched_seasons) do
     existing_seasons = Map.new(seasons_for(series.id), &{&1.season_number, &1})
     by_tmdb = Map.new(episodes_for(series.id), &{&1.tmdb_episode_id, &1})
@@ -170,26 +166,25 @@ defmodule Cinder.Catalog.MetadataRefresh do
     # grab finishes reconciles it.
     matched = Enum.filter(matched, fn {existing, _fe, _season} -> is_nil(existing.grab_id) end)
 
-    # PASS 1 — park each matched row's real slot with a unique non-colliding sentinel (-id) in its
-    # current season (no season_id change here), so PASS 2 never collides matched-vs-matched. Carry
-    # the parked struct forward: PASS 2's `cast` diffs against the struct's number, and a row whose
-    # final number equals its *original* would otherwise be seen as unchanged and the SET would omit
-    # episode_number, leaving it stuck at the sentinel. Diffing against the (negative) parked number
-    # always fires.
+    # PASS 1. Skip parking only for a complete match that needs no episode changes.
+    # Carry the parked struct forward so PASS 2 diffs against the temporary number even
+    # when the episode returns to its original slot.
     parked =
-      Enum.map(matched, fn {existing, fe, season} ->
-        {park_episode(existing), existing, fe, season}
-      end)
+      if same_seasons?(existing_seasons, fetched_seasons) and
+           unchanged_episodes?(series, by_tmdb, fetched_tmdb_ids, targets, matched) do
+        []
+      else
+        Enum.map(matched, fn {existing, fe, season} ->
+          {park_episode(existing), existing, fe, season}
+        end)
+      end
 
-    # Stable-id matching is complete and every movable row is parked, so a cross-season or
-    # same-season move cannot be mistaken for a vanished episode. Retire only rows with no managed
-    # state before PASS 2, freeing their old slots for genuine renumber targets.
+    # Retire only vanished rows with no managed state before PASS 2, freeing their old slots
+    # for genuine renumber targets.
     retired_monitoring_by_slot = retire_vanished(by_tmdb, fetched_tmdb_ids)
 
-    # PASS 2 — finalize each matched row to its final (season_id, episode_number). All matched slots
-    # are now free, so matched-vs-matched never collides. The only residual is a target slot still
-    # held by a preserved vanished row; finalize_or_restore then puts the row back at its original
-    # positive slot rather than stranding it at the -id park sentinel.
+    # PASS 2. Try each parked row's final slot. If the update returns an error,
+    # try to restore its original slot.
     Enum.each(parked, fn {parked_ep, original, fe, season} ->
       finalize_or_restore(series, parked_ep, original, season, fe)
     end)
@@ -204,6 +199,79 @@ defmodule Cinder.Catalog.MetadataRefresh do
 
       insert_episode(season, fe, monitor_override)
     end)
+  end
+
+  # A failed season insert can leave a whole season out of targets. Keep unusual IDs
+  # on the old path. Parking at -id assumes positive episode IDs and slot numbers.
+  defp same_seasons?(existing, fetched) do
+    numbers = Enum.map(fetched, & &1.season_number)
+
+    Enum.sort(numbers) === Enum.sort(Map.keys(existing)) and
+      Enum.all?(existing, fn {number, season} ->
+        is_integer(number) and number >= 0 and positive?(season.id)
+      end)
+  end
+
+  defp unchanged_episodes?(series, by_tmdb, fetched_ids, targets, matched) do
+    count = map_size(by_tmdb)
+
+    positive?(series.id) and positive?(series.tmdb_id) and count > 0 and
+      length(targets) == count and length(matched) == count and
+      MapSet.size(fetched_ids) == count and
+      Enum.all?(matched, &same_metadata?/1) and Enum.all?(matched, &unchanged_episode?/1) and
+      safe_to_skip_writes?(series.id, count)
+  end
+
+  # Compare raw fields first. A mismatch avoids any extra casts for the series.
+  # Equal input can still change on cast, for example when a blank title becomes nil.
+  defp same_metadata?(
+         {episode,
+          %{episode_number: number, title: title, air_date: date, localizations: localized},
+          season}
+       ) do
+    episode.season_id == season.id and episode.episode_number === number and
+      episode.title === title and episode.air_date === date and
+      (localized == %{} or episode.localizations === localized)
+  end
+
+  defp same_metadata?(_), do: false
+
+  defp unchanged_episode?({existing, fe, season}) do
+    changeset = final_changeset(existing, season, fe)
+
+    positive?(existing.id) and positive?(existing.tmdb_episode_id) and
+      positive?(fe.episode_number) and (is_nil(fe.air_date) or is_struct(fe.air_date, Date)) and
+      changeset.valid? and changeset.changes == %{}
+  rescue
+    # If the comparison raises, let the original passes handle the input in order.
+    _ -> false
+  end
+
+  defp positive?(value), do: is_integer(value) and value > 0
+
+  # Count even rows hidden by the non-null filter or collapsed by Map.new. A park can also
+  # normalize the raw search clock or fire a trigger even when the final changeset is empty.
+  # A later trigger can observe writes through changes() or total_changes(). Any mention
+  # of "changes" in a trigger or view disables the shortcut, even in an unrelated name.
+  defp safe_to_skip_writes?(series_id, count) do
+    sql = """
+    SELECT count(*),
+           count(*) FILTER (WHERE e.updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', e.updated_at))
+    FROM episodes e JOIN seasons s ON s.id = e.season_id
+    WHERE s.series_id = ?
+    HAVING NOT EXISTS (
+      SELECT 1 FROM (
+        SELECT type, tbl_name, sql FROM main.sqlite_schema
+        UNION ALL
+        SELECT type, tbl_name, sql FROM temp.sqlite_schema
+      )
+      WHERE (type = 'trigger' AND tbl_name = 'episodes' COLLATE NOCASE)
+         OR (type IN ('trigger', 'view') AND instr(lower(sql), 'changes') > 0)
+    )
+    """
+
+    Application.get_env(:ecto_sqlite3, :datetime_type, :iso8601) == :iso8601 and
+      match?({:ok, %{rows: [[^count, ^count]]}}, Repo.query(sql, [series_id]))
   end
 
   # Vacate a matched row's real slot before the finalize pass: -id never collides with a positive
@@ -312,18 +380,7 @@ defmodule Cinder.Catalog.MetadataRefresh do
   # positive slot rather than leaving it at the -id park sentinel, which would otherwise leak a
   # negative episode_number into wanted_episodes → the TV poller's search/import.
   defp finalize_or_restore(series, parked_ep, original, season, fe) do
-    changeset =
-      Episode.refresh_changeset(parked_ep, %{
-        season_id: season.id,
-        episode_number: fe.episode_number,
-        title: fe.title,
-        # Merge-over (see merge_localizations/2): a failed non-canonical season
-        # fetch yields %{} here, and replacing would erase the last-synced titles until the next
-        # successful refresh.
-        localizations: merge_localizations(parked_ep.localizations, fe.localizations),
-        air_date: fe.air_date
-      })
-      |> Episode.keep_search_clock()
+    changeset = final_changeset(parked_ep, season, fe)
 
     case Repo.update(changeset) do
       {:ok, _} ->
@@ -352,6 +409,18 @@ defmodule Cinder.Catalog.MetadataRefresh do
         |> Repo.update()
         |> log_reconcile_error("restore episode #{original.id}")
     end
+  end
+
+  defp final_changeset(episode, season, fe) do
+    Episode.refresh_changeset(episode, %{
+      season_id: season.id,
+      episode_number: fe.episode_number,
+      title: fe.title,
+      # A missing translation can reflect a failed fetch. Keep the saved title in that case.
+      localizations: merge_localizations(episode.localizations, fe.localizations),
+      air_date: fe.air_date
+    })
+    |> Episode.keep_search_clock()
   end
 
   defp insert_episode(%Season{} = season, fe, monitor_override) do
