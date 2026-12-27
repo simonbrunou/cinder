@@ -24,9 +24,10 @@ defmodule Cinder.Catalog.LibraryVisibility do
   a `nil` primary with an offending part is still caught, and a clean primary never hides an
   offending part.
 
-  Reads only the already-stored `file_path`/`part_file_paths` columns — no filesystem walk, unlike
-  `Cinder.Library.Adoption.scan/0`. Bounded by catalog size (a household library), so this runs
-  fresh on every `/settings` load rather than needing a cache or a scheduled job.
+  The queries select IDs, primary and part paths, movie and series titles, and season and
+  episode numbers. Two narrow queries over the household catalog avoid a filesystem walk,
+  so Settings can run the report on each mount without a cache or a background job.
+  It lists movies before episodes and keeps each query's row order.
   """
   @spec dot_folder_files() :: [
           %{kind: :movie | :episode, id: integer(), title: String.t(), file_path: String.t()}
@@ -36,7 +37,7 @@ defmodule Cinder.Catalog.LibraryVisibility do
   end
 
   defp dot_folder_movies do
-    Repo.all(from(m in Movie))
+    Repo.all(from(m in Movie, select: struct(m, [:id, :title, :file_path, :part_file_paths])))
     |> Enum.flat_map(fn movie ->
       movie
       |> Movie.file_paths()
@@ -50,7 +51,11 @@ defmodule Cinder.Catalog.LibraryVisibility do
       from e in Episode,
         join: s in assoc(e, :season),
         join: sr in assoc(s, :series),
-        select: {e, sr.title, s.season_number}
+        select: {
+          struct(e, [:id, :episode_number, :file_path, :part_file_paths]),
+          sr.title,
+          s.season_number
+        }
     )
     |> Enum.flat_map(fn {episode, series_title, season_number} ->
       code = Episode.codes_label(season_number, [episode.episode_number])
