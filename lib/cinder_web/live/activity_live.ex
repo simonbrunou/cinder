@@ -51,7 +51,7 @@ defmodule CinderWeb.ActivityLive do
     {:ok,
      socket
      |> assign(
-       movies: Enum.filter(Catalog.list_movies(), &listed?/1),
+       movies: Enum.filter(Attention.activity_movie_candidates(), &listed?/1),
        grabs: grabs,
        grab_file_forms: grab_file_forms(grabs),
        grab_file_errors: %{},

@@ -136,6 +136,16 @@ defmodule Cinder.Catalog.Attention do
   @spec offers?(Movie.t() | Grab.t() | Series.t(), action()) :: boolean()
   def offers?(item, action), do: action in classify(item).actions
 
+  @doc "Lists Activity candidates, newest ID first. Excludes only the two idle movie statuses."
+  @spec activity_movie_candidates() :: [Movie.t()]
+  def activity_movie_candidates do
+    # Keep these exclusions in sync with the idle cases in classify/1. Listing the other
+    # statuses instead made SQLite sort the result in a temporary B-tree.
+    Repo.all(
+      from m in Movie, where: m.status not in [:available, :cancelled], order_by: [desc: m.id]
+    )
+  end
+
   @doc "Maps each movie ID to its `{badge, phase}` for the activity beacon, including idle movies."
   @spec movie_badges_and_phases() :: %{integer() => {atom(), phase()}}
   def movie_badges_and_phases do
