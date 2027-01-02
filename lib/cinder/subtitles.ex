@@ -10,7 +10,7 @@ defmodule Cinder.Subtitles do
   alias Cinder.Catalog
   alias Cinder.Catalog.{Episode, Movie, Series}
   alias Cinder.Library.Sidecars
-  alias Cinder.Subtitles.{Coverage, CoverageRejection, DownloadRejection}
+  alias Cinder.Subtitles.{Coverage, CoverageRejection, DownloadRejection, TitleCard}
   alias Cinder.Subtitles.{Fetcher, Manifest, Moviehash, OwnTrack}
   alias Cinder.Subtitles.{SidecarTransaction, Srt, TrackProbe, TrackRejection, WantedLanguage}
   alias Cinder.Subtitles.Sync.{Timing, TimingGrammar, Worker}
@@ -287,7 +287,7 @@ defmodule Cinder.Subtitles do
 
     case search_each(searches, criteria, video_path, language) do
       {:ok, results} ->
-        case best(results, language, &downloadable(&1, video_path, language, moviehash, cache)) do
+        case best(results, language, &downloadable(&1, video_path, language, moviehash, kind)) do
           {match, result} ->
             provider_result(result, match, video_path, kind, language, moviehash, state, cache)
 
@@ -345,11 +345,12 @@ defmodule Cinder.Subtitles do
     end
   end
 
-  # The ID matches a fetch may download: for a file of several episodes, not one refused for it.
-  defp downloadable(results, _video_path, _language, _moviehash, %{episodes: 1}), do: results
+  defp downloadable([], _video_path, _language, _moviehash, _kind), do: []
 
-  defp downloadable(results, video_path, language, moviehash, _cache),
+  defp downloadable(results, video_path, language, moviehash, :tv),
     do: CoverageRejection.without_held(results, moviehash || video_path, language)
+
+  defp downloadable(results, _video_path, _language, _moviehash, _kind), do: results
 
   defp provider_result(result, match, video_path, kind, language, moviehash, state, cache) do
     target = sidecar_path(video_path, language)
@@ -427,7 +428,7 @@ defmodule Cinder.Subtitles do
 
     case provider().download(pick.file_id) do
       {:ok, content} ->
-        case check_download(content, pick, target, cache.episodes) do
+        case check_download(content, pick, {video_path, kind, language}, cache.episodes) do
           :ok ->
             commit(video_path, kind, language, moviehash, pick.origin, target, content,
               missing?: pick.missing?
@@ -435,8 +436,12 @@ defmodule Cinder.Subtitles do
 
             {:ok, cache}
 
-          {:empty_parts, parts} ->
-            refuse_download(pick.file_id, parts, video_path, language, moviehash, cache.episodes)
+          {:refused, reason} ->
+            Logger.warning(
+              "subtitle download #{pick.file_id} for #{video_path} (#{language}) #{reason}"
+            )
+
+            CoverageRejection.reject(pick.file_id, moviehash || video_path, language)
             fill_missing(video_path, kind, language, moviehash, state, cache)
 
           {:error, _reason} ->
@@ -464,33 +469,32 @@ defmodule Cinder.Subtitles do
     end
   end
 
-  # Only an ID match for a file of several episodes carries `duration_ms`.
-  defp check_download(content, pick, target, episodes) do
-    extension = Path.extname(target)
+  defp check_download(content, pick, file, episodes) do
+    with :ok <- Timing.validate(content, ".srt") do
+      check_episode(content, pick, file, episodes)
+    end
+  end
 
-    with :ok <- Timing.validate(content, extension),
-         %{duration_ms: duration_ms} <- pick,
-         {:ok, cues} <- Timing.cue_times(content, extension),
+  defp check_episode(content, %{origin: "opensubtitles_id"}, {video, :tv, language}, 1) do
+    if TitleCard.mismatch?(content, video, language),
+      do: {:refused, "names another episode on its title card"},
+      else: :ok
+  end
+
+  # Only an ID match for a file of several episodes carries `duration_ms`.
+  defp check_episode(content, %{duration_ms: duration_ms}, _file, episodes) do
+    with {:ok, cues} <- Timing.cue_times(content, ".srt"),
          [_ | _] = parts <- Coverage.empty_parts(cues, duration_ms, episodes) do
-      {:empty_parts, parts}
+      {:refused,
+       "does not cover the file's #{episodes} episodes: no cue starts in part " <>
+         "#{Enum.join(parts, ", ")} of #{Coverage.parts(episodes)}"}
     else
       {:error, _reason} = error -> error
       _passed -> :ok
     end
   end
 
-  # A subtitle that leaves part of the file empty is refused for this video and language only
-  # (`CoverageRejection`). While the refusal holds, no fetch of the pair takes it as an ID match, and
-  # while three hold, none takes any ID match.
-  defp refuse_download(file_id, parts, video_path, language, moviehash, episodes) do
-    Logger.warning(
-      "subtitle download #{file_id} for #{video_path} (#{language}) does not cover the file's " <>
-        "#{episodes} episodes: no cue starts in part #{Enum.join(parts, ", ")} " <>
-        "of #{Coverage.parts(episodes)}"
-    )
-
-    CoverageRejection.reject(file_id, moviehash || video_path, language)
-  end
+  defp check_episode(_content, _pick, _file, _episodes), do: :ok
 
   # While the rejection holds, a fetch considers the other results only (`best/3`). The fetch that
   # stores it tries none of them, so a fetch downloads at most one file per language. The log says

@@ -1,7 +1,7 @@
 defmodule Cinder.Subtitles.CoverageRejection do
   @moduledoc """
-  The OpenSubtitles ID matches `Cinder.Subtitles` downloaded for a video file that holds several
-  episodes and refused because their cues do not cover it (`Cinder.Subtitles.Coverage`, #2236).
+  OpenSubtitles ID matches refused for a video because the cues leave part of a shared file
+  empty (#2236) or an opening title card points to another episode (#2312).
 
   One row per video, language and OpenSubtitles file. The video is its moviehash, or its path when
   it has none: the same subtitle can be right for a file that holds only its episode, so

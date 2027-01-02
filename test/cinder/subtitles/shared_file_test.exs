@@ -2,6 +2,7 @@ defmodule Cinder.Subtitles.SharedFileTest do
   # #2236: a video file that holds several episodes is fetched once for all of them, and an ID match
   # is saved for it only when its cues cover the file. Each test runs the sweep or the import over a
   # real TV library in a temp directory. The videos have no moviehash unless a test gives them one.
+  # #2312 also checks single-episode ID matches against opening title cards.
   use Cinder.DataCase, async: false
 
   import Cinder.CatalogFixtures
@@ -302,6 +303,62 @@ defmodule Cinder.Subtitles.SharedFileTest do
     stub_provider(%{1 => {:error, :quota_exceeded}, 2 => [hash_result(2)]}, %{2 => whole()})
     assert {[search: 1], _log} = sweep()
   end
+
+  test "an ID match with another episode's title card gives way to a local track and then another ID",
+       %{episodes: [first, second], video: video} do
+    set_title(first, "Le déluge de feu")
+    set_title(second, "La course du soleil", file_path: nil)
+    wrong = card("LA COURSE DU SOLEIL")
+    correct = card("LE DÉLUGE DE FEU")
+    stub_provider(%{1 => [result(1, downloads: 10), result(2)]}, %{1 => wrong, 2 => correct})
+    stub_tracks([track(2)])
+
+    assert {[search: 1, download: 1, extract: 2], log} = sweep()
+    refute log =~ "LA COURSE DU SOLEIL"
+    assert saved(video) == {whole(), "embedded"}
+    assert downloads() == [2]
+    assert saved(video) == {correct, "opensubtitles_id"}
+  end
+
+  test "a title card refusal for one episode allows the same ID for its own episode",
+       %{episodes: [first, second], video: video} do
+    other = Path.join(Path.dirname(video), "Other.mkv")
+    File.write!(other, "video")
+    set_title(first, "La course du soleil")
+    set_title(second, "Le déluge de feu", file_path: other)
+    put_managed!(video, "release_sidecar")
+    content = card("LE DÉLUGE DE FEU")
+    stub_provider(%{1 => [result(1)], 2 => [result(1)]}, %{1 => content})
+
+    assert downloads() == [1, 1]
+    assert saved(video) == {half(), "release_sidecar"}
+    assert saved(other) == {content, "opensubtitles_id"}
+    assert downloads() == []
+
+    stub_provider(%{1 => [hash_result(1)]}, %{1 => content})
+    assert downloads() == [1]
+    assert saved(video) == {content, "opensubtitles_hash"}
+  end
+
+  test "a card shared by two other episodes does not block the download",
+       %{episodes: [first, second], video: video, season: season} do
+    set_title(first, "Le déluge de feu")
+    set_title(second, "La course du soleil", file_path: nil)
+    set_title(episode_fixture(season, %{episode_number: 3}), "La course du soleil")
+    content = card("LA COURSE DU SOLEIL")
+    stub_provider(%{1 => [result(1)]}, %{1 => content})
+
+    assert downloads() == [1]
+    assert saved(video) == {content, "opensubtitles_id"}
+  end
+
+  defp set_title(episode, title, attrs \\ []) do
+    Repo.update!(
+      Ecto.Changeset.change(episode, [localizations: %{"fr" => %{"title" => title}}] ++ attrs)
+    )
+  end
+
+  defp card(title), do: String.replace(whole(), "00:04:12,000\nLine", "00:04:12,000\n#{title}")
 
   defp hold!(season, video, numbers) do
     File.mkdir_p!(Path.dirname(video))

@@ -87,6 +87,16 @@ defmodule Cinder.Catalog.SeriesCatalog do
     )
   end
 
+  @doc "Episode IDs and titles in every season of a series, including episodes without files."
+  def episode_titles(series_id) do
+    Repo.all(
+      from e in Episode,
+        join: season in assoc(e, :season),
+        where: season.series_id == ^series_id,
+        select: map(e, [:id, :title, :localizations])
+    )
+  end
+
   @doc "Fetches a series by TMDB id, or `nil`."
   def get_series_by_tmdb_id(tmdb_id), do: Repo.get_by(Series, tmdb_id: tmdb_id)
 
