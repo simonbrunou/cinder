@@ -4,9 +4,8 @@ defmodule Cinder.Acquisition.Indexer.Cardigann.Headers do
   reads them (`b0b5774`): each header's first value is a template, rendered with the request's
   variables, and the other values are ignored. A header with no value is left out.
 
-  `render/3` refuses a header Cinder cannot send as written: a name that is not an HTTP token,
-  or a value with a byte outside printable ASCII and the tab, is `{:error, :definition_error}`.
-  Mint refuses such a value too, but its error holds the value, which can hold a secret.
+  `render/3` returns `{:error, :definition_error}` for a name that is not an HTTP token or
+  a rendered value with a byte outside printable ASCII and the tab.
   It leaves out the names that frame the request, which Cinder sets itself or never sends
   (`content-length`, `transfer-encoding`, `connection`, `keep-alive`, `te`, `trailer`,
   `upgrade`, `expect`, `proxy-connection`). `host` and `accept-encoding` stay in the list, and
